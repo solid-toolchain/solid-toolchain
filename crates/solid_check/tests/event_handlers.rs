@@ -597,9 +597,21 @@ fn names_that_are_no_event() {
         "let el = <div on:foobar={() => {}} />",
         "let el = <div onFoobar={() => {}} />",
         "let el = <Comp onfoobar={() => {}} />",
+        // Review-a B3 (twin `overrides.jsx`): a later writer of the name is what the element
+        // keeps (the last wins), so the function is never written: a later literal spread's
+        // key (in any case), a later attribute, a later spread the rule cannot see.
+        "const handler = () => \"f\";\nlet el = <div {...{ onfoo: handler }} {...{ onfoo: \"configured\" }} />",
+        "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...{ ONFOO: \"configured\" }} />",
+        "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...props} />",
+        "const handler = () => \"f\";\nlet el = <div onclick={handler} {...{ onclick: \"go()\" }} />",
     ] {
         assert_none(RULE, &unchecked(source));
     }
+    // An earlier writer is replaced by the function: still reported.
+    let source = unchecked(
+        "const handler = () => \"f\";\nlet el = <div {...{ onfoo: \"configured\" }} onfoo={handler} />",
+    );
+    assert_eq!(check(RULE, &source).len(), 1, "{source}");
 }
 
 /// Review L3: a spread that is no object literal may carry the handler itself, so a rename
@@ -608,7 +620,6 @@ fn names_that_are_no_event() {
 fn no_fix_with_a_spread_that_may_carry_the_handler() {
     for source in [
         "const go = () => {};\nconst a = <div {...props} onclick={go} />;",
-        "const a = <div onclick={() => {}} {...props} />;",
         "const a = <div {...rest} onDoubleClick={() => {}} />;",
         r#"const a = <div {...rest} onDoubleClick="go()" />;"#,
         r#"const a = <div {...rest} onClick="go()" />;"#,
@@ -619,6 +630,12 @@ fn no_fix_with_a_spread_that_may_carry_the_handler() {
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
+    // A function on an attribute with a spread after it that may write the name: the spread's
+    // value is the one kept (review-a B3), so nothing is reported.
+    assert_none(
+        RULE,
+        &unchecked("const a = <div onclick={() => {}} {...props} />;"),
+    );
     // A later spread may supply the handler: the constant is then never bound.
     let source = unchecked(r#"const a = <div onClick="track()" {...props} />;"#);
     let message = &check(RULE, &source)[0].message;
@@ -666,10 +683,8 @@ fn svg_animation_events_have_no_fix() {
 fn no_fix_when_two_renames_meet() {
     for source in [
         "const a = <div ondblclick={() => a()} onDoubleClick={() => b()} />;",
-        "const a = <div onclick={() => a()} oncLick={() => b()} />;",
         "const a = <div ondoubleclick={() => a()} ondblclick={() => b()} />;",
         "const a = <div {...{ ondblclick: () => a() }} {...{ onDoubleClick: () => b() }} />;",
-        "const a = <div {...{ onclick: () => a(), oncLick: () => b() }} />;",
     ] {
         let source = unchecked(source);
         let diagnostics = check(RULE, &source);
@@ -680,6 +695,17 @@ fn no_fix_when_two_renames_meet() {
                 "{source}: {diagnostic:?}"
             );
         }
+    }
+    // One attribute in two spellings: the later is what the element keeps (review-a B3), and
+    // its rename meets the earlier one's name in another case: reported once, no fix.
+    for source in [
+        "const a = <div onclick={() => a()} oncLick={() => b()} />;",
+        "const a = <div {...{ onclick: () => a(), oncLick: () => b() }} />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
     // The target in another spelling: `onCLICK` is a listener for `click` too.
     for source in [
@@ -736,7 +762,12 @@ fn many_attributes_on_one_element_stay_linear() {
             &format!("attributes on one element, {what}"),
             2_048,
             |n| (Analyzed::new(make(n), SourceType::tsx(), dom_options()), n),
-            |(analyzed, n)| assert_eq!(analyzed.run(RULE).len(), *n, "{what}"),
+            // `renames`: every `onmousedown` but the last is replaced by the next one (the
+            // last writer wins, review-a B3): one report, the later-writer map built once.
+            |(analyzed, n)| {
+                let expected = if what == "renames" { 1 } else { *n };
+                assert_eq!(analyzed.run(RULE).len(), expected, "{what}")
+            },
         );
     }
 }

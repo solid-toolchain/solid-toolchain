@@ -378,6 +378,12 @@ fn compile_options(
     let jsx_elsewhere = root_facts
         .as_ref()
         .is_some_and(|facts| facts.jsx_elsewhere(options.filename.as_deref()));
+    // The module in the program scan's frame, so its rules read the rest of the program from
+    // the scan and this module from the code compiled.
+    let module_path = root_facts
+        .as_ref()
+        .and(options.filename.as_deref())
+        .map(crate::project_facts::absolute);
     CompileOptions {
         filename: options.filename,
         root: options.root,
@@ -438,7 +444,8 @@ fn compile_options(
         check_js: options.check_js,
         render,
         jsx_elsewhere,
-        drag_styles: root_facts.map(|facts| facts.drag_styles.clone()),
+        module_path,
+        program: root_facts.map(|facts| facts.program.clone()),
         // `transform` decodes `checks` itself (an option error is thrown, not compiled).
         checks: Vec::new(),
     }

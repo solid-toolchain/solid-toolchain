@@ -243,6 +243,68 @@ impl Gate {
     }
 }
 
+/// The last writer of each name on an element, for [`Writers::replaced_after`]: per name
+/// (ASCII-lowercased, as an HTML element's attribute names are) the index of the last item
+/// writing it (an attribute, its `prop:` property, a key of an object literal spread), and the
+/// last item that may write any name (another spread, a key it cannot name). `attr:` and
+/// `bool:` are removed in Solid 2 (the compile refuses them).
+struct Writers {
+    last: FxHashMap<String, usize>,
+    any: Option<usize>,
+}
+
+impl Writers {
+    fn of(items: &[JSXAttributeItem<'_>]) -> Writers {
+        let mut last = FxHashMap::default();
+        let mut any = None;
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                JSXAttributeItem::Attribute(attribute) => {
+                    let name = match &attribute.name {
+                        JSXAttributeName::Identifier(name) => Some(name.name.as_str()),
+                        JSXAttributeName::NamespacedName(name) if name.namespace.name == "prop" => {
+                            Some(name.name.name.as_str())
+                        }
+                        JSXAttributeName::NamespacedName(_) => None,
+                    };
+                    if let Some(name) = name {
+                        last.insert(name.to_ascii_lowercase(), index);
+                    }
+                }
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    let Expression::ObjectExpression(object) = unwrap(&spread.argument) else {
+                        any = Some(index);
+                        continue;
+                    };
+                    for property in &object.properties {
+                        match property.key().and_then(|key| key.static_name()) {
+                            Some(key) => match key.as_str() {
+                                Some(key) => {
+                                    last.insert(key.to_ascii_lowercase(), index);
+                                }
+                                None => any = Some(index),
+                            },
+                            None => any = Some(index),
+                        }
+                    }
+                }
+            }
+        }
+        Writers { last, any }
+    }
+
+    /// Whether an item after `index` may write `name`: what the element keeps is the last
+    /// writer (the plan's writer order), so the item's value may never be written (review-a
+    /// B3).
+    fn replaced_after(&self, index: usize, name: &str) -> bool {
+        self.any.is_some_and(|any| any > index)
+            || self
+                .last
+                .get(&name.to_ascii_lowercase())
+                .is_some_and(|&last| last > index)
+    }
+}
+
 /// An attribute value naming a binding of the file, by syntax, or a function written there.
 struct LocalCandidate {
     reference: Option<ReferenceId>,
@@ -290,13 +352,23 @@ impl<'a> Visit<'a> for Candidates<'_> {
         if custom {
             return;
         }
-        for attribute in &element.attributes {
+        let writers = std::cell::OnceCell::new();
+        for (index, attribute) in element.attributes.iter().enumerate() {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 continue;
             };
             let Some(name) = value_attribute(&attribute.name) else {
                 continue;
             };
+            // A later writer of the name (an attribute, a literal spread's key, a spread the
+            // rule cannot see) is what the element keeps: the plan's writer order, the last
+            // wins, so this value may never be written (review-a B3).
+            if writers
+                .get_or_init(|| Writers::of(&element.attributes))
+                .replaced_after(index, &name)
+            {
+                continue;
+            }
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
             };

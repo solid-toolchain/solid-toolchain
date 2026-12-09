@@ -60,8 +60,8 @@ impl CheckCx<'_, '_> {
 
     /// Every key `value`, a JSX spread's argument, may hold, where the module spells them all:
     ///
-    /// - an object literal of plain properties (no spread, getter, setter, computed key or
-    ///   `__proto__`), whatever their values;
+    /// - an object literal of plain data properties (no spread, getter, setter, method,
+    ///   computed key or `__proto__`), each holding a primitive ([`Self::primitive`]);
     /// - `c ? a : b` (either's), `c && a` (`a`'s: `c` falsy is a falsy primitive, which spreads
     ///   no key, the empty string included), `a || b` and `a ?? b` (both's);
     /// - a call with no arguments of a `const` the module declares once, initialized with a
@@ -77,6 +77,34 @@ impl CheckCx<'_, '_> {
         Some(keys)
     }
 
+    /// Whether `value` is a primitive the module writes: a literal (a template with no
+    /// substitution), the global `undefined`, or a value the constants know as a primitive
+    /// without relying on the realm's built-ins. Coercing it to text runs no user code.
+    fn primitive(&self, value: &Expression<'_>) -> bool {
+        let value = crate::rules::unwrap_ts(value).without_parentheses();
+        match value {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            _ => {
+                let values = self.values();
+                !values.relies_on_builtins(value)
+                    && matches!(
+                        values.of(&self.facts.scoping, value),
+                        solid_semantic::values::Value::Known(
+                            solid_semantic::values::Const::Undefined
+                                | solid_semantic::values::Const::Null
+                                | solid_semantic::values::Const::Bool(_)
+                                | solid_semantic::values::Const::Number(_)
+                                | solid_semantic::values::Const::String(_)
+                        )
+                    )
+            }
+        }
+    }
+
     fn keys_of(&self, value: &Expression<'_>, keys: &mut Vec<String>, depth: usize) -> Option<()> {
         match crate::rules::unwrap_ts(value).without_parentheses() {
             Expression::ObjectExpression(object) => {
@@ -84,6 +112,12 @@ impl CheckCx<'_, '_> {
                     let ObjectPropertyKind::ObjectProperty(property) = property else {
                         return None;
                     };
+                    // A data property (an accessor or a method is another kind) holding a
+                    // primitive: no object whose `toString`/`valueOf` the write's coercion
+                    // runs (review-a B4: a `title` object queueing a write of `draggable`).
+                    if !self.primitive(&property.value) {
+                        return None;
+                    }
                     let key = match &property.key {
                         PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
                         PropertyKey::StringLiteral(literal)

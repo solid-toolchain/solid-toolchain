@@ -217,9 +217,13 @@ export const View = (props) => {
 function Shadow(count) { return <b data-title={count} />; }
 ";
     let p = checked(&[("/src/view.tsx", source)]);
+    // `data-d={plain}`: a `const` bound to an arrow, written as the value (lane A's function
+    // report, review-a item 5): on Solid 2.0.4 the official compiler renders
+    // `<div data-d="() => 1">`, the function's source text, never called (runtime twin
+    // `data-fn.jsx`); TypeScript checks no `data-*` attribute's type, so it is reported.
     assert_eq!(
         local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
-        ["count", "doubled", "count"]
+        ["count", "doubled", "count", "plain"]
     );
     assert!(flagged(&p, "/src/view.tsx").is_empty());
     let file = id(&p, "/src/view.tsx");
@@ -234,11 +238,11 @@ function Shadow(count) { return <b data-title={count} />; }
         fixed.contains("<div data-class={count()} data-title={doubled}"),
         "{fixed}"
     );
-    // The fix compiles and removes the diagnostic.
+    // The fix compiles and removes the diagnostic (`plain`'s, which has none, stays).
     let p = checked(&[("/src/view.tsx", &fixed)]);
     assert_eq!(
         local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
-        ["doubled", "count"]
+        ["doubled", "count", "plain"]
     );
     // Not Solid's primitive, or in a `"use server"` module.
     let p = checked(&[
@@ -1123,6 +1127,11 @@ fn functions_written_as_attributes() {
         ),
         ("let el = <div data-x={() => 1} />;", "() => 1"),
         ("class Box {}\nlet el = <div title={Box} />;", "Box"),
+        // An earlier writer is replaced by the function.
+        (
+            "const go = () => {};\nlet el = <div {...{ title: \"configured\" }} title={go} />;",
+            "go",
+        ),
     ] {
         let p = checked(&[("/src/a.jsx", source)]);
         assert_eq!(
@@ -1144,6 +1153,12 @@ fn functions_written_as_attributes() {
         "let el = <div title={make()} />;",
         "let el = <div title={(() => \"a\")()} />;",
         "let el = <div title=\"() => 1\" />;",
+        // Review-a B3 (twin `overrides.jsx`): a later writer of the name is what the element
+        // keeps, so the function is never written.
+        "const go = () => {};\nlet el = <div title={go} {...{ title: \"configured\" }} />;",
+        "const go = () => {};\nlet el = <div title={go} {...{ TITLE: \"configured\" }} />;",
+        "const go = () => {};\nlet el = <div title={go} {...props} />;",
+        "const go = () => {};\nlet el = <div title={go} title=\"x\" />;",
     ] {
         let p = checked(&[("/src/a.jsx", source)]);
         assert!(

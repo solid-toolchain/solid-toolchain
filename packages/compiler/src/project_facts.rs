@@ -1,19 +1,20 @@
 //! What the project's own files at `projectRoot` say beyond the compile, read as the command
 //! line and the language server read them (`solid_project::config::Config::with_root_facts`,
 //! the one reader): whether the pages' browser checks spelling (a VS Code extension's
-//! manifest), the packages another JSX runtime owns, and the stylesheets' rules that keep a
-//! press from starting a drag. Read once per root and kept until [`invalidate_project_facts`].
+//! manifest), the packages another JSX runtime owns, and the program scan (the style picture,
+//! whether the builds render the same tree). Read once per root and kept until
+//! [`invalidate_project_facts`].
 //!
-//! Without a `projectRoot` none is read and each fact stays what a host without a root has:
-//! `RenderConfig::spell_checker` unknown, Solid's JSX, no stylesheet (never the working
-//! directory: it need not be the project's).
+//! Without a `projectRoot` none is read and each fact is unknown, as in a host without a root:
+//! a rule whose report one of them could silence is silent (never the working directory: it
+//! need not be the project's).
 
 use std::sync::{Arc, Mutex};
 
 use napi_derive::napi;
 use rustc_hash::FxHashMap;
 use solid_compile::host::{Known, RenderConfig};
-use solid_compile::styles::DragStyles;
+use solid_compile::program::ProgramScan;
 
 /// One root's facts.
 pub(crate) struct RootFacts {
@@ -23,8 +24,9 @@ pub(crate) struct RootFacts {
     /// The packages under and above the root, sorted, with whether another JSX runtime owns
     /// each (`solid_project::installs::jsx_packages`).
     pub jsx_packages: Vec<(String, bool)>,
-    /// The stylesheets' drag rules (`solid_project::installs::drag_styles`).
-    pub drag_styles: Arc<DragStyles>,
+    /// What the program under the root says beyond each module
+    /// (`solid_project::installs::program_scan`).
+    pub program: Arc<ProgramScan>,
 }
 
 impl RootFacts {
@@ -34,7 +36,7 @@ impl RootFacts {
         Self {
             spell_checker: config.render.0.spell_checker,
             jsx_packages: config.jsx_packages,
-            drag_styles: Arc::new(config.drag_styles.unwrap_or_default()),
+            program: Arc::new(config.program.unwrap_or_default()),
         }
     }
 
@@ -67,7 +69,7 @@ fn roots() -> std::sync::MutexGuard<'static, Option<FxHashMap<String, Arc<RootFa
 /// `path` against the binding's working directory (what its reads resolve a relative path
 /// against), normalized as the store normalizes paths: the root and a module's filename in one
 /// frame, so a package directory under the root is a prefix of the modules it holds.
-fn absolute(path: &str) -> String {
+pub(crate) fn absolute(path: &str) -> String {
     let absolute = std::path::absolute(path);
     let path = absolute
         .as_ref()
@@ -93,8 +95,9 @@ pub(crate) fn of(root: &str) -> Arc<RootFacts> {
 }
 
 /// Drops every root's facts read for `projectRoot`: the next compile with one reads the
-/// project's manifests and stylesheets again (a dev server calls it when a `package.json` or a
-/// stylesheet changes).
+/// project's manifests, stylesheets, pages and modules again (a dev server calls it when a
+/// `package.json`, a stylesheet, a page, a style tool's configuration or a module is added,
+/// changed or removed).
 #[napi(js_name = "invalidateProjectFacts")]
 pub fn invalidate_project_facts() {
     *roots() = None;

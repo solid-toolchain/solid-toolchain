@@ -454,10 +454,9 @@ fn check(
     if !reported || !host_decides(cx, tag, attribute.span) {
         return;
     }
-    // A press never starts a drag on the element (`pointer-events: none` on it or an ancestor,
-    // `user-drag: none` on it, from the project's stylesheets or its own markup): whether it
-    // is draggable changes nothing.
-    if name == "draggable" && cx.styles_drag_nothing(element) {
+    // The state matters only where a drag may start: the style picture known, and the press
+    // reaching an element with a box (an image that loads, an element with text).
+    if name == "draggable" && !drag_happens(cx, element, tag, value) {
         return;
     }
     if !kept_everywhere(cx, element, name, attribute.span, value, false, None) {
@@ -594,6 +593,218 @@ fn role_of<'r>(
         .or(Some(None))
 }
 
+/// Void elements: no content, so never an ancestor of another element.
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// Breakout tags whose text content gives no box a press reaches: `<table>` fosters it out,
+/// `<head>`, `<meta>` and `<body>` are no content of the page's flow.
+const NO_TEXT_BOX: [&str; 4] = ["table", "head", "meta", "body"];
+
+/// Whether a drag may start on the element in the state the keyword names, so the state the
+/// boolean leaves differs in what the page does (the 2026-12-09 verdicts: a `draggable`
+/// removal is a real bug only where dragging actually happens):
+///
+/// - **The style picture is known** (`CheckCx::program_facts`, `ProgramScan::styles_known`):
+///   the host read the program from its root, and nothing in it may keep a press from the
+///   element, take its box away or cover it (every stylesheet plain CSS of paint-only
+///   declarations; no style tool; no module naming a style, `inert`, `hidden`, a modal, a
+///   drag or press listener, an anchor or a button, a portal; no package that may inject
+///   one). Unknown: silent, never a default.
+/// - **No other element of the module may drag instead**: each `draggable` this module
+///   writes is a JSX attribute (the text names it no other way), on a void element or on an
+///   element with no inserted content that does not hold this one (another module naming
+///   `draggable` makes the picture unknown).
+/// - **The element has a box**: no `width` or `height` attribute; an `<img>` (the `false`
+///   case, or a boolean of unknown value) whose `src` loads: a `data:image/` URL, an absolute
+///   path to an image file of the project (`public/` or the root), or the default import of
+///   one beside the module; another element (`true`) with text of its own.
+fn drag_happens(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, value: Written) -> bool {
+    let Some(facts) = cx.program_facts() else {
+        return false;
+    };
+    if !facts.styles_known {
+        return false;
+    }
+    if facts.module_draggable && !own_draggables_settled(cx, element) {
+        return false;
+    }
+    let attributes = &element.opening_element.attributes;
+    let named = |wanted: &str| {
+        attributes.iter().find_map(|item| match item {
+            JSXAttributeItem::Attribute(attribute) => match &attribute.name {
+                JSXAttributeName::Identifier(name) if name.name.eq_ignore_ascii_case(wanted) => {
+                    Some(&**attribute)
+                }
+                _ => None,
+            },
+            JSXAttributeItem::SpreadAttribute(_) => None,
+        })
+    };
+    if named("width").is_some() || named("height").is_some() {
+        return false;
+    }
+    let needs_load = tag == "img";
+    let needs_text = match value {
+        Written::Const(true) => true,
+        Written::Const(false) => false,
+        Written::Either => !needs_load,
+    };
+    if needs_load && !named("src").is_some_and(|src| image_loads(cx, src)) {
+        return false;
+    }
+    if needs_text
+        && (NO_TEXT_BOX.contains(&tag)
+            || !element.children.iter().any(|child| {
+                matches!(child, oxc_ast::ast::JSXChild::Text(text)
+                    if !text.value.trim().is_empty())
+            }))
+    {
+        return false;
+    }
+    true
+}
+
+/// Whether every `draggable` the module's text names is a JSX attribute ([`count_draggable`])
+/// of a void element, of `element` itself, or of an element that inserts nothing (no
+/// expression, no component in its subtree) and does not hold `element`.
+fn own_draggables_settled(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>) -> bool {
+    let mut walk = Draggables {
+        target: element.span,
+        attributes: 0,
+        unsettled: false,
+    };
+    walk.visit_program(&cx.module.program);
+    let mentions = cx
+        .source()
+        .to_ascii_lowercase()
+        .matches("draggable")
+        .count();
+    !walk.unsettled && mentions == walk.attributes
+}
+
+/// [`own_draggables_settled`]'s walk.
+struct Draggables {
+    target: Span,
+    /// The `draggable` attributes (any case) seen.
+    attributes: usize,
+    /// One may make an ancestor of the target drag instead.
+    unsettled: bool,
+}
+
+impl<'a> Visit<'a> for Draggables {
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        let writes = element
+            .opening_element
+            .attributes
+            .iter()
+            .filter(|item| {
+                matches!(item, JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name)
+                        if name.name.eq_ignore_ascii_case("draggable")))
+            })
+            .count();
+        self.attributes += writes;
+        if writes > 0 && element.span != self.target {
+            let void = matches!(&element.opening_element.name,
+                JSXElementName::Identifier(tag) if VOID.contains(&tag.name.as_str()));
+            let holds = element.span.start <= self.target.start
+                && self.target.end <= element.span.end;
+            if !void && (holds || inserts(element)) {
+                self.unsettled = true;
+            }
+        }
+        walk::walk_jsx_element(self, element);
+    }
+}
+
+/// Whether anything in `element`'s subtree is inserted rather than written: an expression,
+/// a spread child, a fragment's or a component's content (any tag but a lowercase name).
+fn inserts(element: &JSXElement<'_>) -> bool {
+    element.children.iter().any(|child| match child {
+        oxc_ast::ast::JSXChild::Text(_) => false,
+        oxc_ast::ast::JSXChild::Element(child) => {
+            !matches!(&child.opening_element.name,
+                JSXElementName::Identifier(tag)
+                    if tag.name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+                || inserts(child)
+        }
+        _ => true,
+    })
+}
+
+/// Whether an `<img>`'s `src` loads an image: a `data:image/` URL with a payload, an absolute
+/// path (`/logo.png`, no query) to an image file of the project, under `public/` (Vite's) or
+/// the root, or an identifier the module binds as the default import of an image file beside
+/// it (`import logo from "./logo.png"`, which the bundler serves). A remote URL, a relative
+/// one (resolved against the page's URL, whatever route it is), or any other value: unknown.
+fn image_loads(cx: &CheckCx<'_, '_>, src: &JSXAttribute<'_>) -> bool {
+    let Some(scan) = cx.options.host.program else {
+        return false;
+    };
+    let Some(value) = src.value.as_ref() else {
+        return false;
+    };
+    if let Value::Known(Const::String(url)) = cx.attribute_value(value) {
+        if let Some(data) = url.strip_prefix("data:image/") {
+            return data.split_once(',').is_some_and(|(_, payload)| !payload.is_empty());
+        }
+        let Some(path) = url.strip_prefix('/') else {
+            return false;
+        };
+        if path.starts_with('/') || path.contains(['?', '#', '%', '\\']) {
+            return false;
+        }
+        let root = scan.root.trim_end_matches('/');
+        return scan.image(&format!("{root}/public/{path}")) || scan.image(&format!("{root}/{path}"));
+    }
+    let JSXAttributeValue::ExpressionContainer(container) = value else {
+        return false;
+    };
+    let Some(Expression::Identifier(identifier)) = container
+        .expression
+        .as_expression()
+        .map(Expression::without_parentheses)
+    else {
+        return false;
+    };
+    let scoping = &cx.facts.scoping;
+    let Some(symbol) = identifier
+        .reference_id
+        .get()
+        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+    else {
+        return false;
+    };
+    let Some(module) = cx.options.host.module_path else {
+        return false;
+    };
+    let Some(directory) = module.rsplit_once('/').map(|(directory, _)| directory) else {
+        return false;
+    };
+    cx.module.program.body.iter().any(|statement| {
+        let oxc_ast::ast::Statement::ImportDeclaration(import) = statement else {
+            return false;
+        };
+        let Some(specifier) = import.source.value.as_str() else {
+            return false;
+        };
+        import.import_kind.is_value()
+            && (specifier.starts_with("./") || specifier.starts_with("../"))
+            && !specifier.contains(['?', '#'])
+            && import.specifiers.as_ref().is_some_and(|specifiers| {
+                specifiers.iter().any(|specifier| {
+                    matches!(specifier,
+                        oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(default)
+                            if default.local.symbol_id.get() == Some(symbol))
+                })
+            })
+            && scan.image(&format!("{directory}/{specifier}"))
+    })
+}
+
 /// The host facts every report rests on: a DOM tag of the renderer, Solid's JSX, and a build
 /// that may render it. Where the client may hydrate (neither `hydratable` nor `server_render` known
 /// `false`), it adopts the element the server printed at the same place, which may be another
@@ -607,6 +818,13 @@ fn host_decides(cx: &mut CheckCx<'_, '_>, tag: &str, span: Span) -> bool {
     if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
         return false;
     }
+    // The root's facts: whether another JSX runtime owns the module's package (and the rest
+    // of the program, below) are unknown where the host read no root, unless the host itself
+    // compiles the module with Solid's transform.
+    let facts = cx.program_facts();
+    if facts.is_none() && !cx.options.host.compiles {
+        return false;
+    }
     // Solid's transform compiles the JSX (`Calls::solid_jsx`): no `@jsx…` pragma naming
     // another runtime, no package of React's or Preact's (`Host::jsx_elsewhere`), whose
     // transform prints a boolean as `"true"`/`"false"`.
@@ -618,7 +836,13 @@ fn host_decides(cx: &mut CheckCx<'_, '_>, tag: &str, span: Span) -> bool {
         config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false);
     let reach = cx.reach(span);
     if hydrates {
-        return reach.client == Run::Runs && reach.server == Run::Runs;
+        // The client adopts the element the server printed at the same place: this JSX's only
+        // where no module of the program renders another tree per build (`isServer`,
+        // `import.meta.env.SSR`, `typeof window`, ...: `ProgramScan::builds_agree`, read from
+        // the root; review-a B1, `isServer ? Server : Client`).
+        return facts.is_some_and(|facts| facts.builds_agree)
+            && reach.client == Run::Runs
+            && reach.server == Run::Runs;
     }
     // One build, the client's (`RenderConfig::module_build`: no server render): a condition
     // that may depend on the build through state the facts do not follow (`Why::Entangled`, a
@@ -949,8 +1173,11 @@ fn spellcheck(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
     if written(cx, attribute, false) != Some(Written::Const(false)) {
         return;
     }
-    // A host whose browser checks no spelling (a VS Code webview) shows nothing either way.
-    if cx.render_config().spell_checker == Known::Known(false) {
+    // A host whose browser checks no spelling (a VS Code webview) shows nothing either way;
+    // where the host read no root, whether the manifests make it one is unknown.
+    if cx.render_config().spell_checker == Known::Known(false)
+        || (cx.program_facts().is_none() && cx.render_config().spell_checker.known().is_none())
+    {
         return;
     }
     if !host_decides(cx, tag, attribute.span) {

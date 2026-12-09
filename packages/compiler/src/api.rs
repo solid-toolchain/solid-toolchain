@@ -161,10 +161,12 @@ pub struct CompileOptions {
     /// jsx_elsewhere`, what a project host reads of the project's manifests). `false` (the
     /// default): Solid's, as in a host that read no manifest.
     pub jsx_elsewhere: bool,
-    /// The project's stylesheets' rules that keep a press from starting a drag
-    /// (`solid_semantic::host::Host::drag_styles`, what a project host reads under the
-    /// project's root). `None` (the default): no stylesheet read, as in a host without a root.
-    pub drag_styles: Option<std::sync::Arc<solid_compile::styles::DragStyles>>,
+    /// What the program under the project's root says beyond each module
+    /// (`solid_semantic::host::Host::program`, what a project host reads). `None` (the
+    /// default): no root read, every fact of it unknown.
+    pub program: Option<std::sync::Arc<solid_compile::program::ProgramScan>>,
+    /// This module's path in the scan's frame (`Host::module_path`): absolute, normalized.
+    pub module_path: Option<String>,
     /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
     /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
     /// without them. Empty (the default) runs none.
@@ -242,7 +244,8 @@ impl Default for CompileOptions {
             check_js: None,
             render: solid_compile::host::RenderConfig::UNKNOWN,
             jsx_elsewhere: false,
-            drag_styles: None,
+            program: None,
+            module_path: None,
             checks: Vec::new(),
         }
     }
@@ -768,7 +771,8 @@ fn with_transform_options<R>(
             // What the host read of the project's files (`projectRoot`), as a project host reads
             // them.
             jsx_elsewhere: options.jsx_elsewhere,
-            drag_styles: options.drag_styles.as_deref(),
+            program: options.program.as_deref(),
+            module_path: options.module_path.as_deref(),
             // A compile: its bundler's aliases say where Solid resolves, its `generate` its
             // build.
             ..solid_compile::host::Host::default()

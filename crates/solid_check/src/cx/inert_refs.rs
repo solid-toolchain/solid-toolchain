@@ -18,7 +18,6 @@ use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::calls::SolidPrimitive;
-use solid_semantic::intrinsics::Builtin;
 
 use crate::CheckCx;
 
@@ -37,10 +36,6 @@ pub(crate) struct Bindings {
     /// The spans of the JSX elements with a `ref` not answered by
     /// [`CheckCx::ref_writes_nothing`], in source order of their start.
     unanswered: OnceCell<Vec<Span>>,
-    /// The module replaces no timer ([`Builtin::Timer`] intact) and writes no member named
-    /// `focus`, `blur` or `select` (nor one it cannot name, nor every group's, which leaves
-    /// none intact): a timer's global and an element's [`FOCUS_METHODS`] are the platform's.
-    builtins: bool,
 }
 
 impl CheckCx<'_, '_> {
@@ -100,10 +95,8 @@ impl CheckCx<'_, '_> {
                 found: FxHashSet::default(),
                 objects: FxHashMap::default(),
                 members: FxHashSet::default(),
-                focus_written: false,
             };
             walk.visit_program(&self.module.program);
-            let focus_written = walk.focus_written;
             let scoping = &self.facts.scoping;
             let members = walk.members;
             let objects = walk
@@ -141,15 +134,6 @@ impl CheckCx<'_, '_> {
                 setters,
                 objects,
                 unanswered: OnceCell::new(),
-                builtins: {
-                    // A group intact: no route writes every group's (a key the module cannot
-                    // tell, `Object.defineProperty`, a prototype held), so a method is replaced
-                    // only by its name written.
-                    let intrinsics = self.intrinsics();
-                    intrinsics.intact(Builtin::Timer)
-                        && Builtin::ALL.iter().any(|&group| intrinsics.intact(group))
-                        && !focus_written
-                },
             }
         })
     }
@@ -271,103 +255,17 @@ fn stores_one(
             })
         }
         Expression::CallExpression(call) => {
-            (!call.optional
+            !call.optional
                 && matches!(&call.arguments[..], [argument]
                     if argument.as_expression().is_some_and(is_element))
                 && match call.callee.without_parentheses() {
                     Expression::Identifier(callee) => resolve(scoping, callee)
                         .is_some_and(|symbol| bindings.setters.contains(&symbol)),
                     _ => false,
-                })
-                || (bindings.builtins
-                    && (focuses(scoping, call, element) || deferred_focus(scoping, call, element)))
+                }
         }
         _ => false,
     }
-}
-
-/// `element.focus()`, `element.focus({ preventScroll: true })`, `element.blur()`,
-/// `element.select()`: the platform's methods (the module patches no built-in), which move the
-/// focus or the selection and write no attribute. What a focus listener does is the
-/// listener's, as on a user's own focus.
-fn focuses(scoping: &Scoping, call: &oxc_ast::ast::CallExpression<'_>, element: SymbolId) -> bool {
-    let Expression::StaticMemberExpression(member) = call.callee.without_parentheses() else {
-        return false;
-    };
-    let Expression::Identifier(object) = member.object.without_parentheses() else {
-        return false;
-    };
-    !call.optional
-        && !member.optional
-        && resolve(scoping, object) == Some(element)
-        && match member.property.name.as_str() {
-            "blur" | "select" => call.arguments.is_empty(),
-            "focus" => match &call.arguments[..] {
-                [] => true,
-                [argument] => argument.as_expression().is_some_and(|argument| {
-                    matches!(argument.without_parentheses(), Expression::ObjectExpression(options)
-                        if options.properties.iter().all(|property| matches!(property,
-                            ObjectPropertyKind::ObjectProperty(property)
-                                if matches!(property.key, PropertyKey::StaticIdentifier(_))
-                                    && matches!(property.value.without_parentheses(),
-                                        Expression::BooleanLiteral(_)))))
-                }),
-                _ => false,
-            },
-            _ => false,
-        }
-}
-
-/// `setTimeout(() => element.focus(), 0)`, `queueMicrotask(…)`, `requestAnimationFrame(…)`:
-/// the global timer (no binding of the module shadows it) running an arrow that only
-/// [`focuses`] the element.
-fn deferred_focus(
-    scoping: &Scoping,
-    call: &oxc_ast::ast::CallExpression<'_>,
-    element: SymbolId,
-) -> bool {
-    let Expression::Identifier(callee) = call.callee.without_parentheses() else {
-        return false;
-    };
-    if call.optional || resolve(scoping, callee).is_some() {
-        return false;
-    }
-    let (callback, rest) = match (callee.name.as_str(), &call.arguments[..]) {
-        ("setTimeout", [callback, rest @ ..]) if rest.len() <= 1 => (callback, rest),
-        ("queueMicrotask" | "requestAnimationFrame", [callback]) => (callback, &[][..]),
-        _ => return false,
-    };
-    let delay = rest.iter().all(|delay| {
-        matches!(
-            delay.as_expression().map(Expression::without_parentheses),
-            Some(Expression::NumericLiteral(_))
-        )
-    });
-    let Some(Expression::ArrowFunctionExpression(arrow)) = callback
-        .as_expression()
-        .map(Expression::without_parentheses)
-    else {
-        return false;
-    };
-    let only_focus = |expression: &Expression<'_>| {
-        matches!(expression.without_parentheses(), Expression::CallExpression(call)
-            if focuses(scoping, call, element))
-    };
-    delay
-        && !arrow.r#async
-        && arrow.params.items.is_empty()
-        && arrow.params.rest.is_none()
-        && match &arrow.body {
-            ArrowFunctionBody::FunctionBody(body) => {
-                !body.statements.is_empty()
-                    && body.directives.is_empty()
-                    && body.statements.iter().all(|statement| {
-                        matches!(statement, Statement::ExpressionStatement(statement)
-                            if only_focus(&statement.expression))
-                    })
-            }
-            body => body.as_expression().is_some_and(only_focus),
-        }
 }
 
 fn resolve(
@@ -396,30 +294,9 @@ struct Unset {
     objects: FxHashMap<SymbolId, Vec<String>>,
     /// The references read as the object of a static member.
     members: FxHashSet<ReferenceId>,
-    /// A member named like one of [`FOCUS_METHODS`] is written on some receiver
-    /// (`HTMLElement.prototype.focus = …`).
-    focus_written: bool,
 }
 
-/// The element methods a `ref` may call ([`focuses`]).
-const FOCUS_METHODS: [&str; 3] = ["focus", "blur", "select"];
-
 impl<'a> Visit<'a> for Unset {
-    fn visit_simple_assignment_target(
-        &mut self,
-        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
-    ) {
-        if let Some(member) = target.as_member_expression()
-            && member.static_property_name().is_none_or(|name| {
-                name.as_str()
-                    .is_none_or(|name| FOCUS_METHODS.contains(&name))
-            })
-        {
-            self.focus_written = true;
-        }
-        walk::walk_simple_assignment_target(self, target);
-    }
-
     fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
         self.namespaces += 1;
         walk::walk_ts_module_block(self, block);

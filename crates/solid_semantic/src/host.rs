@@ -724,10 +724,15 @@ pub struct Host<'h> {
     /// premise, Solid's JSX ([`crate::calls::Host::solid_jsx`]), does not hold there. `false`
     /// by default.
     pub jsx_elsewhere: bool,
-    /// The project's stylesheets' rules that keep a press from starting a drag
-    /// ([`crate::styles::DragStyles`]): a project host reads them. `None` where no stylesheet
-    /// was read: then none is the premise.
-    pub drag_styles: Option<&'h crate::styles::DragStyles>,
+    /// What the host read of the whole program from the project's root
+    /// ([`crate::program::ProgramScan`]: the style picture, whether the builds render the
+    /// same tree). `None` where no root was read: every fact of it is unknown, and a rule
+    /// whose report it could silence is silent.
+    pub program: Option<&'h crate::program::ProgramScan>,
+    /// The checked module's path as the host's [`Host::program`] keys it, so a rule reads the
+    /// rest of the program from the scan and this module from the text it checks. `None`:
+    /// unknown (the scan's copy of the module, if any, counts too).
+    pub module_path: Option<&'h str>,
 }
 
 impl Host<'_> {
@@ -913,7 +918,8 @@ impl Default for Host<'_> {
             answers_loaded: false,
             answers_types: false,
             jsx_elsewhere: false,
-            drag_styles: None,
+            program: None,
+            module_path: None,
         }
     }
 }

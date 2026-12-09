@@ -174,9 +174,9 @@ pub struct Config {
     /// The packages under and above the root, with whether another JSX runtime owns each
     /// ([`Config::with_jsx_packages`], [`crate::store::Checks::jsx_packages`]).
     pub jsx_packages: Vec<(String, bool)>,
-    /// The project's stylesheets' rules that keep a press from starting a drag
-    /// ([`Config::with_drag_styles`], [`crate::store::Checks::drag_styles`]).
-    pub drag_styles: Option<solid_semantic::styles::DragStyles>,
+    /// What the program under the root says beyond each module
+    /// ([`Config::with_program_scan`], [`crate::store::Checks::program`]).
+    pub program: Option<solid_semantic::program::ProgramScan>,
 }
 
 /// The `render` section of `solid-check.json`: what the project builds, as a bundler plugin
@@ -769,23 +769,23 @@ impl Config {
         self.jsx_packages = crate::installs::jsx_packages(root);
     }
 
-    /// The rules of the stylesheets under `root` that keep a press from starting a drag
-    /// ([`crate::installs::drag_styles`]). The command line and the language server call it
-    /// with the project's root.
-    pub fn with_drag_styles(&mut self, root: &Path) {
-        self.drag_styles = Some(crate::installs::drag_styles(root));
+    /// What the program under `root` says beyond each module: its style picture, whether
+    /// its builds render the same tree ([`crate::installs::program_scan`]). The command line
+    /// and the language server call it with the project's root.
+    pub fn with_program_scan(&mut self, root: &Path) {
+        self.program = Some(crate::installs::program_scan(root));
     }
 
     /// What the project's own files at `root` say beyond its configuration, the facts every
     /// project host reads with the project's root: whether the pages' browser checks spelling
     /// ([`Config::with_spell_checker`]), the packages another JSX runtime owns
-    /// ([`Config::with_jsx_packages`]) and the stylesheets' drag rules
-    /// ([`Config::with_drag_styles`]). The command line, the language server and the napi
+    /// ([`Config::with_jsx_packages`]) and the program scan
+    /// ([`Config::with_program_scan`]). The command line, the language server and the napi
     /// binding (`projectRoot`) call it, so the three hosts read the same facts.
     pub fn with_root_facts(&mut self, root: &Path) {
         self.with_spell_checker(root);
         self.with_jsx_packages(root);
-        self.with_drag_styles(root);
+        self.with_program_scan(root);
     }
 
     /// The project's checks: `render` (and `serverDirective`), then what the Vite config
@@ -934,7 +934,7 @@ impl Config {
             server_functions,
             outside,
             jsx_packages: self.jsx_packages.clone(),
-            drag_styles: self.drag_styles.clone(),
+            program: self.program.clone(),
             workspace: workspace.map(|mut workspace| {
                 for app in &mut workspace.apps {
                     app.render = stated(true)(app.render.clone());

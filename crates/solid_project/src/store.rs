@@ -83,9 +83,9 @@ pub struct Checks {
     /// package is such a one is checked with `Host::jsx_elsewhere` (its JSX is not Solid's).
     /// Empty: every module's JSX is Solid's, the check host's premise.
     pub jsx_packages: Vec<(String, bool)>,
-    /// The project's stylesheets' rules that keep a press from starting a drag
-    /// (`crate::installs::drag_styles`), for `Host::drag_styles`; `None` where none was read.
-    pub drag_styles: Option<solid_semantic::styles::DragStyles>,
+    /// What the program under the root says beyond each module
+    /// (`crate::installs::program_scan`), for `Host::program`; `None` where no root was read.
+    pub program: Option<solid_semantic::program::ProgramScan>,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
@@ -131,7 +131,7 @@ impl Default for Checks {
             outside: None,
             workspace: None,
             jsx_packages: Vec::new(),
-            drag_styles: None,
+            program: None,
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -289,7 +289,8 @@ impl Checks {
                 test_module: solid_semantic::host::test_module(path),
                 answers_types: self.answers_types,
                 jsx_elsewhere: self.jsx_elsewhere(path),
-                drag_styles: self.drag_styles.as_ref(),
+                program: self.program.as_ref(),
+                module_path: Some(path),
                 ..Host::default()
             },
             ..analysis_options(path, &self.built_ins)

@@ -27,7 +27,9 @@ struct Setup {
     hydratable: Known<bool>,
     /// The host attests one build, the client's (`serverRender: false`).
     one_build: bool,
-    /// The project's stylesheets the host read (`Host::drag_styles`); `None`: none read.
+    /// What the host read of the program (`Host::program`): `None`, no root; `Some("")`, a
+    /// program with nothing but the module (the style picture known); `Some(css)`, one with
+    /// that stylesheet.
     styles: Option<&'static str>,
 }
 
@@ -38,7 +40,7 @@ const JSX: Setup = Setup {
     accepted: None,
     hydratable: Known::Known(false),
     one_build: false,
-    styles: None,
+    styles: Some(""),
 };
 
 const TSX: Setup = Setup {
@@ -48,7 +50,7 @@ const TSX: Setup = Setup {
     accepted: None,
     hydratable: Known::Known(false),
     one_build: false,
-    styles: None,
+    styles: Some(""),
 };
 
 /// What the rule asks TypeScript about the attribute (sol-pr22-r2 B3).
@@ -74,11 +76,11 @@ fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
         },
         None => RenderConfig::UNKNOWN,
     };
-    let styles = setup.styles.map(|text| {
-        let mut styles = solid_semantic::styles::DragStyles::default();
-        styles.add_stylesheet(text, true);
-        styles.finish();
-        styles
+    let program = setup.styles.map(|text| {
+        let mut program = solid_semantic::program::ProgramScan::bare("/app");
+        program.styles_unknown = solid_semantic::program::stylesheet_unknown(text, &|_| false);
+        program.images = vec!["/app/public/logo.png".into(), "/app/src/logo.png".into()];
+        program
     });
     let options = AnalysisOptions {
         built_ins: &built_ins,
@@ -86,7 +88,8 @@ fn run(setup: &Setup, source: &str) -> (Vec<Diagnostic>, usize) {
         host: Host {
             programs: setup.programs,
             render: &render,
-            drag_styles: styles.as_ref(),
+            program: program.as_ref(),
+            module_path: Some("/app/src/view.jsx"),
             ..Host::default()
         },
         ..AnalysisOptions::default()
@@ -164,8 +167,8 @@ fn silent(jsx: &str) {
 #[test]
 fn true_on_elements_not_draggable_by_default() {
     for (jsx, span) in [
-        ("<div draggable />", "draggable"),
-        ("<div draggable={true} />", "draggable={true}"),
+        ("<div draggable>x</div>", "draggable"),
+        ("<div draggable={true}>x</div>", "draggable={true}"),
         ("<li draggable={YES}>x</li>", "draggable={YES}"),
         ("<span draggable={!0}>x</span>", "draggable={!0}"),
         ("<p draggable={1 < 2}>x</p>", "draggable={1 < 2}"),
@@ -178,24 +181,30 @@ fn true_on_elements_not_draggable_by_default() {
 
 #[test]
 fn false_on_img() {
-    reported("<img draggable={false} />", &["draggable={false}"]);
-    reported("<img src=\"a.png\" draggable={NO} />", &["draggable={NO}"]);
+    reported(
+        "<img src=\"/logo.png\" draggable={false} />",
+        &["draggable={false}"],
+    );
+    reported(
+        "<img src=\"/logo.png\" draggable={NO} />",
+        &["draggable={NO}"],
+    );
 }
 
 #[test]
 fn states_that_agree_are_silent() {
     for jsx in [
         // `auto` is not draggable: the same as `false`.
-        "<div draggable={false} />",
-        "<div draggable={NO} />",
+        "<div draggable={false}>x</div>",
+        "<div draggable={NO}>x</div>",
         // `auto` on an `<img>` is draggable: the same as `true`.
-        "<img draggable />",
-        "<img draggable={true} />",
+        "<img src=\"/logo.png\" draggable />",
+        "<img src=\"/logo.png\" draggable={true} />",
         "<embed draggable />",
         // Keywords.
-        "<div draggable=\"true\" />",
-        "<img draggable=\"false\" />",
-        "<div draggable={\"true\"} />",
+        "<div draggable=\"true\">x</div>",
+        "<img src=\"/logo.png\" draggable=\"false\" />",
+        "<div draggable={\"true\"}>x</div>",
     ] {
         silent(jsx);
     }
@@ -204,15 +213,15 @@ fn states_that_agree_are_silent() {
 #[test]
 fn values_not_proven_silent() {
     for jsx in [
-        "<div draggable={c()} />",
-        "<div draggable={props.d} />",
-        "<div draggable={c() ? true : \"true\"} />",
-        "<div draggable={isServer && !isServer ? true : \"true\"} />",
-        "<div draggable={isServer} />",
-        "<img draggable={c() && false} />",
+        "<div draggable={c()}>x</div>",
+        "<div draggable={props.d}>x</div>",
+        "<div draggable={c() ? true : \"true\"}>x</div>",
+        "<div draggable={isServer && !isServer ? true : \"true\"}>x</div>",
+        "<div draggable={isServer}>x</div>",
+        "<img src=\"/logo.png\" draggable={c() && false} />",
         // A fold through a built-in a program may replace.
-        "<div draggable={Boolean(1)} />",
-        "<div draggable={String(true) === \"true\"} />",
+        "<div draggable={Boolean(1)}>x</div>",
+        "<div draggable={String(true) === \"true\"}>x</div>",
     ] {
         silent(jsx);
     }
@@ -232,7 +241,7 @@ fn a_script_the_module_grammar_reads_apart_is_silent() {
         ..JSX
     };
     let count = |path: &str, source: &str| run(&setup(path), source).0.len();
-    let plain = "let y = 1; const on = false;\nconst v = <img draggable={on} />;";
+    let plain = "let y = 1; const on = false;\nconst v = <img src=\"/logo.png\" draggable={on} />;";
     // The premise holds: reported.
     assert_eq!(count("drag.jsx", plain), 1);
     assert_eq!(count("drag.tsx", plain), 1);
@@ -240,11 +249,11 @@ fn a_script_the_module_grammar_reads_apart_is_silent() {
     assert_eq!(count("drag.js", plain), 0);
     for source in [
         // Babel reads `false < !--y ? "true" : 0`, and renders `draggable="true"`.
-        "let y = 1; const on = false\n<!--y ? \"true\" : 0; const v = <img draggable={on} />;",
+        "let y = 1; const on = false\n<!--y ? \"true\" : 0; const v = <img src=\"/logo.png\" draggable={on} />;",
         // `-->` at the start of a line: a comment in a script, a syntax error in a module.
-        "const on = false;\n--> y\nconst v = <img draggable={on} />;",
+        "const on = false;\n--> y\nconst v = <img src=\"/logo.png\" draggable={on} />;",
         // `await` an identifier in a script, a top-level `await` in a module.
-        "const on = false;\nconst t = await + \"\";\nconst v = <img draggable={on} />;",
+        "const on = false;\nconst t = await + \"\";\nconst v = <img src=\"/logo.png\" draggable={on} />;",
     ] {
         assert_eq!(count("drag2.jsx", source), 0, "{source}");
     }
@@ -258,9 +267,9 @@ fn types_prove_nothing() {
         ..TSX
     };
     for jsx in [
-        "<div draggable={props.d as true} />",
-        "<div draggable={(props.d as any) satisfies boolean} />",
-        "<div draggable={props.d!} />",
+        "<div draggable={props.d as true}>x</div>",
+        "<div draggable={(props.d as any) satisfies boolean}>x</div>",
+        "<div draggable={props.d!}>x</div>",
     ] {
         assert!(reported_in(&accepted, jsx).is_empty(), "{jsx}");
     }
@@ -270,40 +279,40 @@ fn types_prove_nothing() {
 fn elements_not_checked() {
     for jsx in [
         // Not breakout tags: their namespace or `auto` state depends on where they are.
-        "<a href=\"/\" draggable />",
-        "<a HREF=\"/\" draggable />",
-        "<button draggable />",
-        "<svg><g draggable /></svg>",
-        "<svg><path draggable /></svg>",
-        "<math><mi draggable /></math>",
+        "<a href=\"/\" draggable>x</a>",
+        "<a HREF=\"/\" draggable>x</a>",
+        "<button draggable>x</button>",
+        "<svg><g draggable>x</g></svg>",
+        "<svg><path draggable>x</path></svg>",
+        "<math><mi draggable>x</mi></math>",
         // An HTML element in foreign content: the parser may rebuild the family.
-        "<svg><div draggable /></svg>",
+        "<svg><div draggable>x</div></svg>",
         // Custom elements and components.
         "<my-el draggable />",
-        "<div is=\"my-el\" draggable />",
+        "<div is=\"my-el\" draggable>x</div>",
         "<Box draggable />",
         // Something else may write the attribute.
-        "<div {...props} draggable />",
-        "<div draggable {...props} />",
-        "<div ref={props.r} draggable />",
-        "<div draggable prop:draggable={true} />",
-        "<div Draggable draggable />",
+        "<div {...props} draggable>x</div>",
+        "<div draggable {...props}>x</div>",
+        "<div ref={props.r} draggable>x</div>",
+        "<div draggable prop:draggable={true}>x</div>",
+        "<div Draggable draggable>x</div>",
         // Not built as written: dropped in a `<textarea>` (which the compile refuses) or after
         // its `value`, in a `<select>`'s `<option>`, replaced by `innerHTML`, inert in a
         // `<template>`, text in a `<noscript>`.
-        "<textarea><div draggable /></textarea>",
-        "<textarea value=\"ok\"><div draggable /></textarea>",
-        "<select><option><b draggable /></option></select>",
-        "<div innerHTML={props.h}><b draggable /></div>",
-        "<template><b draggable /></template>",
-        "<noscript><b draggable /></noscript>",
+        "<textarea><div draggable>x</div></textarea>",
+        "<textarea value=\"ok\"><div draggable>x</div></textarea>",
+        "<select><option><b draggable>x</b></option></select>",
+        "<div innerHTML={props.h}><b draggable>x</b></div>",
+        "<template><b draggable>x</b></template>",
+        "<noscript><b draggable>x</b></noscript>",
         // An ancestor's spread may hold content that replaces it; a client property that may
         // replace children makes the family's tree unknown.
-        "<div {...props}><b draggable /></div>",
-        "<div><select prop:length={0} /><b draggable /></div>",
+        "<div {...props}><b draggable>x</b></div>",
+        "<div><select prop:length={0} /><b draggable>x</b></div>",
         // Another spelling.
         "<div Draggable />",
-        "<div attr:draggable />",
+        "<div attr:draggable>x</div>",
     ] {
         silent(jsx);
     }
@@ -318,26 +327,34 @@ fn elements_not_checked() {
 #[test]
 fn code_at_mount_elsewhere_is_not_asked() {
     for (jsx, span) in [
-        ("<div><i ref={props.r} /><b draggable /></div>", "draggable"),
-        ("<div><my-el /><b draggable /></div>", "draggable"),
-        ("<div><i {...props} /><b draggable /></div>", "draggable"),
+        (
+            "<div><i ref={props.r} /><b draggable>x</b></div>",
+            "draggable",
+        ),
+        ("<div><my-el /><b draggable>x</b></div>", "draggable"),
+        ("<div><i {...props} /><b draggable>x</b></div>", "draggable"),
         // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built, never
         // give it another value.
+        // (A `spellcheck` there: a module writing HTML may write a stylesheet, and the
+        // `draggable` report needs the style picture known.)
         (
-            "<div><i innerHTML={props.h} /><b draggable /></div>",
+            "<div><i innerHTML={props.h} /><input spellcheck={false} /></div>",
+            "spellcheck={false}",
+        ),
+        (
+            "<div><script>{\"x\"}</script><b draggable>x</b></div>",
             "draggable",
         ),
         (
-            "<div><script>{\"x\"}</script><b draggable /></div>",
-            "draggable",
-        ),
-        ("<div><b is=\"my-b\" /><b draggable /></div>", "draggable"),
-        (
-            "<div><i ref={(el) => el.parentNode.querySelector(\"b\").setAttribute(\"draggable\", \"true\")} /><b draggable /></div>",
+            "<div><b is=\"my-b\" /><b draggable>x</b></div>",
             "draggable",
         ),
         (
-            "<><i ref={props.r} /><img draggable={false} /></>",
+            "<div><i ref={(el) => el.parentNode.querySelector(\"input\").setAttribute(\"spellcheck\", \"true\")} /><input spellcheck={false} /></div>",
+            "spellcheck={false}",
+        ),
+        (
+            "<><i ref={props.r} /><img src=\"/logo.png\" draggable={false} /></>",
             "draggable={false}",
         ),
     ] {
@@ -346,13 +363,13 @@ fn code_at_mount_elsewhere_is_not_asked() {
     for jsx in [
         // An ancestor's own `ref` may write its content (`REF_MAY_WRITE`), which its JSX
         // children then are not.
-        "<div ref={props.r}><b draggable /></div>",
-        "<div ref={props.r}><b draggable ref={props.s} /></div>",
-        "<div><i ref={props.r} /><b {...props} draggable /></div>",
-        "<div {...props}><i ref={props.r} /><b draggable /></div>",
-        "<div><i ref={props.r} /><select><option><b draggable /></option></select></div>",
-        "<div><i ref={props.r} /><template><b draggable /></template></div>",
-        "<div><i ref={props.r} /><div innerHTML={props.h}><b draggable /></div></div>",
+        "<div ref={props.r}><b draggable>x</b></div>",
+        "<div ref={props.r}><b draggable ref={props.s}>x</b></div>",
+        "<div><i ref={props.r} /><b {...props} draggable>x</b></div>",
+        "<div {...props}><i ref={props.r} /><b draggable>x</b></div>",
+        "<div><i ref={props.r} /><select><option><b draggable>x</b></option></select></div>",
+        "<div><i ref={props.r} /><template><b draggable>x</b></template></div>",
+        "<div><i ref={props.r} /><div innerHTML={props.h}><b draggable>x</b></div></div>",
     ] {
         silent(jsx);
     }
@@ -361,11 +378,11 @@ fn code_at_mount_elsewhere_is_not_asked() {
 #[test]
 fn builds_that_never_render_it() {
     let source = format!(
-        "{PRELUDE}export const App = () => {{ if (true) return null; return <div draggable />; }};\n"
+        "{PRELUDE}export const App = () => {{ if (true) return null; return <div draggable>x</div>; }};\n"
     );
     assert!(run(&JSX, &source).0.is_empty());
     let source = format!(
-        "{PRELUDE}function unused() {{ return <div draggable />; }}\nexport const App = () => null;\n"
+        "{PRELUDE}function unused() {{ return <div draggable>x</div>; }}\nexport const App = () => null;\n"
     );
     assert!(run(&JSX, &source).0.is_empty());
 }
@@ -376,13 +393,13 @@ fn universal_renderers_silent() {
         generate: Some(OutputMode::Universal),
         ..JSX
     };
-    assert!(reported_in(&setup, "<div draggable />").is_empty());
+    assert!(reported_in(&setup, "<div draggable>x</div>").is_empty());
 }
 
 #[test]
 fn typescript() {
     // `true` is TS2322 under Solid 2.0.4's types: never reported without the layer's answer.
-    assert!(reported_in(&TSX, "<div draggable />").is_empty());
+    assert!(reported_in(&TSX, "<div draggable>x</div>").is_empty());
     let accepted = Setup {
         accepted: Some(Answer::Yes),
         ..TSX
@@ -391,35 +408,38 @@ fn typescript() {
         accepted: Some(Answer::No),
         ..TSX
     };
-    assert_eq!(reported_in(&accepted, "<div draggable />"), ["draggable"]);
-    assert!(reported_in(&rejected, "<div draggable />").is_empty());
+    assert_eq!(
+        reported_in(&accepted, "<div draggable>x</div>"),
+        ["draggable"]
+    );
+    assert!(reported_in(&rejected, "<div draggable>x</div>").is_empty());
     // `false` written in place goes through the gate too: a project's JSX types may reject it
     // (sol-pr22-r2 B3, `draggable?: "true" | "false"`), and nothing is reported without the
     // layer's answer.
-    assert!(reported_in(&TSX, "<img draggable={false} />").is_empty());
-    assert!(reported_in(&rejected, "<img draggable={false} />").is_empty());
+    assert!(reported_in(&TSX, "<img src=\"/logo.png\" draggable={false} />").is_empty());
+    assert!(reported_in(&rejected, "<img src=\"/logo.png\" draggable={false} />").is_empty());
     assert_eq!(
-        reported_in(&accepted, "<img draggable={false} />"),
+        reported_in(&accepted, "<img src=\"/logo.png\" draggable={false} />"),
         ["draggable={false}"]
     );
     // sol-pr22-r2 B3: TS2367 (`1 === 2`) and TS2352 (`false as "false"`) in the attribute are
     // among the codes asked (`REJECTED`, asserted in `run`): a rejected answer is silent.
     for jsx in [
-        "<img draggable={1 === 2 ? \"true\" : false} />",
-        "<img draggable={(false as \"false\")} />",
+        "<img src=\"/logo.png\" draggable={1 === 2 ? \"true\" : false} />",
+        "<img src=\"/logo.png\" draggable={(false as \"false\")} />",
     ] {
         assert!(reported_in(&TSX, jsx).is_empty(), "{jsx}");
         assert!(reported_in(&rejected, jsx).is_empty(), "{jsx}");
     }
     // A `false` through a binding goes through the gate.
-    assert!(reported_in(&TSX, "<img draggable={NO} />").is_empty());
+    assert!(reported_in(&TSX, "<img src=\"/logo.png\" draggable={NO} />").is_empty());
     assert_eq!(
-        reported_in(&accepted, "<img draggable={NO} />"),
+        reported_in(&accepted, "<img src=\"/logo.png\" draggable={NO} />"),
         ["draggable={NO}"]
     );
     // Pragmas: the last leading directive is TypeScript's (the coverage fact).
     let source = format!(
-        "// @ts-nocheck\n// @ts-check\n{PRELUDE}export const App = () => <div draggable />;\n"
+        "// @ts-nocheck\n// @ts-check\n{PRELUDE}export const App = () => <div draggable>x</div>;\n"
     );
     let js = Setup {
         programs: TypeScope::Unknown,
@@ -436,7 +456,8 @@ fn typescript() {
         ("// @ts-nocheck-typo\n", 0),
         ("\"use strict\";\n// @ts-nocheck\n", 0),
     ] {
-        let source = format!("{pragmas}{PRELUDE}export const App = () => <div draggable />;\n");
+        let source =
+            format!("{pragmas}{PRELUDE}export const App = () => <div draggable>x</div>;\n");
         assert_eq!(run(&TSX, &source).0.len(), reported, "{pragmas}");
     }
 }
@@ -446,7 +467,15 @@ fn hydration() {
     // sol-pr22-r2 B1: a hydrating client adopts the server's element, which another branch may
     // have printed with the keyword: silent unless the host says nothing hydrates.
     let source = "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <div id=\"t\" draggable>Drag target</div>\n  : <div id=\"t\" draggable=\"true\">Drag target</div>;\n";
-    let inverse = "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <img draggable={false} />\n  : <img draggable=\"false\" />;\n";
+    let inverse = "// @ts-nocheck\nexport const App = props => props.hydrating\n  ? <img src=\"/logo.png\" draggable={false} />\n  : <img src=\"/logo.png\" draggable=\"false\" />;\n";
+    // Review-a B1 (twin `hydration-check.mjs`): the server renders `Server`, the client
+    // `Client` at the same place; the hydrated `<img>` keeps the server's `draggable="false"`.
+    let split = "import { isServer } from \"@solidjs/web\";\nexport function Client() { return <img src=\"/logo.png\" id=\"split\" draggable={false} />; }\nexport function Server() { return <img src=\"/logo.png\" id=\"split\" draggable=\"false\" />; }\nexport const Split = isServer ? Server : Client;\n";
+    let plain = |jsx: &str| {
+        format!(
+            "import {{ createSignal }} from \"solid-js\";\nconst [c] = createSignal(false);\nexport const App = (props) => {jsx};\n"
+        )
+    };
     for hydratable in [Known::Known(true), Known::Unknown] {
         let setup = Setup {
             dialect: SourceType::tsx(),
@@ -455,33 +484,55 @@ fn hydration() {
         };
         assert!(run(&setup, source).0.is_empty());
         assert!(run(&setup, inverse).0.is_empty());
-        // The element's JSX runs whenever its function does, on the server and the client:
-        // the server prints this element, the client adopts it (lane A's TRUE rows in apps
-        // that render on the server).
         let setup = Setup {
             hydratable: hydratable.clone(),
             ..JSX
         };
-        assert_eq!(
-            reported_in(&setup, "<div draggable />"),
-            ["draggable"],
-            "{hydratable:?}"
-        );
-        assert_eq!(
-            reported_in(
-                &setup,
-                "<section><label><input spellcheck={false} /></label></section>"
+        assert!(run(&setup, split).0.is_empty(), "{hydratable:?}");
+        // The element's JSX runs whenever its function does, on the server and the client,
+        // and no module of the program branches on the build (`ProgramScan::builds_agree`):
+        // the server prints this element, the client adopts it (lane A's TRUE rows in apps
+        // that render on the server).
+        for (jsx, span) in [
+            ("<div draggable>x</div>", "draggable"),
+            (
+                "<section><label><input spellcheck={false} /></label></section>",
+                "spellcheck={false}",
             ),
-            ["spellcheck={false}"],
-            "{hydratable:?}"
-        );
+        ] {
+            let source = plain(jsx);
+            assert_eq!(
+                spans(&source, &run(&setup, &source).0),
+                [span],
+                "{hydratable:?}"
+            );
+            // A module naming a build branch, this one or another (`isServer`,
+            // `typeof window`, `import.meta.env.SSR`): the server may print another tree.
+            for branch in [
+                "import { isServer } from \"@solidjs/web\";\n",
+                "const browser = typeof window !== \"undefined\";\n",
+                "const ssr = import.meta.env.SSR;\n",
+            ] {
+                let source = format!("{branch}{}", plain(jsx));
+                assert!(run(&setup, &source).0.is_empty(), "{branch}");
+            }
+            let mut elsewhere = Setup { ..setup.clone() };
+            elsewhere.styles = None;
+            assert!(
+                run(&elsewhere, &source).0.is_empty(),
+                "no root read: whether the builds agree is unknown"
+            );
+        }
         // A condition or a component between them: what the server printed there is not known.
         for jsx in [
-            "<div>{c() && <div draggable />}</div>",
-            "<div>{c() ? <img draggable={false} /> : null}</div>",
-            "<Card><div draggable /></Card>",
+            "<div>{c() && <div draggable>x</div>}</div>",
+            "<div>{c() ? <img src=\"/logo.png\" draggable={false} /> : null}</div>",
+            "<Card><div draggable>x</div></Card>",
         ] {
-            assert!(reported_in(&setup, jsx).is_empty(), "{hydratable:?} {jsx}");
+            assert!(
+                run(&setup, &plain(jsx)).0.is_empty(),
+                "{hydratable:?} {jsx}"
+            );
         }
     }
     let off = Setup {
@@ -494,18 +545,10 @@ fn hydration() {
 
 #[test]
 fn messages_state_the_printed_value() {
-    // sol-pr22-r2 B2: CSS (`-webkit-user-drag`) may decide the drag either way; the report says
-    // only what Solid prints. (Where the styles keep any press from dragging, `user-drag:
-    // none`, whether it is draggable changes nothing: silent, `styles_that_keep_a_press_from_dragging`.)
+    // sol-pr22-r2 B2: the report says only what Solid prints, and claims no drag of its own.
     for (jsx, keyword) in [
-        (
-            "<div draggable style=\"-webkit-user-drag: element\" />",
-            "\"true\"",
-        ),
-        (
-            "<img draggable={false} style=\"opacity: 0.5\" />",
-            "\"false\"",
-        ),
+        ("<div draggable>x</div>", "\"true\""),
+        ("<img src=\"/logo.png\" draggable={false} />", "\"false\""),
     ] {
         let source = module(jsx);
         let (diagnostics, _) = run(&JSX, &source);
@@ -533,9 +576,9 @@ fn messages_state_the_printed_value() {
 fn eslint_plugin_cases() {
     // eslint-plugin-solid 0.20.1's cases for the rule: what it reports by name, and what the
     // state makes of it here.
-    reported("<div draggable={true} />", &["draggable={true}"]);
-    reported("<div draggable />", &["draggable"]);
-    silent("<div draggable={false} />");
+    reported("<div draggable={true}>x</div>", &["draggable={true}"]);
+    reported("<div draggable>x</div>", &["draggable"]);
+    silent("<div draggable={false}>x</div>");
     // Not a text field: what an ancestor's `false` turns off is its descendants', which no
     // fact here follows.
     silent("<div spellcheck={false} />");
@@ -555,14 +598,14 @@ fn eslint_plugin_cases() {
         "<button aria-pressed={c() > 0} />",
         &["aria-pressed={c() > 0}"],
     );
-    reported("<div draggable={!c()} />", &["draggable={!c()}"]);
+    reported("<div draggable={!c()}>x</div>", &["draggable={!c()}"]);
     // Its valid cases.
     for jsx in [
-        "<div draggable=\"true\" />",
-        "<div draggable=\"false\" />",
+        "<div draggable=\"true\">x</div>",
+        "<div draggable=\"false\">x</div>",
         "<span aria-expanded=\"false\" />",
         "<p translate=\"no\" />",
-        "<div draggable={c()} />",
+        "<div draggable={c()}>x</div>",
         "<button aria-pressed={c()} />",
         "<button aria-expanded={c() ? \"true\" : \"false\"} />",
         "<div contenteditable />",
@@ -586,7 +629,7 @@ fn linear() {
             let elements: String = (0..n)
                 .map(|i| match i % 3 {
                     0 => "<li draggable>x</li>".to_owned(),
-                    1 => "<img draggable={false} />".to_owned(),
+                    1 => "<img src=\"/logo.png\" draggable={false} />".to_owned(),
                     _ => format!("<li draggable={{props.d{i}}}>x</li>"),
                 })
                 .collect();
@@ -602,7 +645,7 @@ fn linear() {
 /// fact C's `CheckCx::reach`).
 #[test]
 fn a_server_function_that_writes_changes_nothing_outside_its_body() {
-    let jsx = "(props.on ? <div draggable={true} /> : null)";
+    let jsx = "(props.on ? <div draggable={true}>x</div> : null)";
     for after in [
         "",
         "export async function save() { \"use server\"; return 1; }\n",
@@ -635,17 +678,17 @@ fn inside_components_children_and_props() {
         )
     };
     for (jsx, span) in [
-        ("<Card><div draggable /></Card>", "draggable"),
-        ("<Card header={<div draggable />} />", "draggable"),
+        ("<Card><div draggable>x</div></Card>", "draggable"),
+        ("<Card header={<div draggable>x</div>} />", "draggable"),
         (
             "<Card><ul><li draggable={YES}>a</li></ul></Card>",
             "draggable={YES}",
         ),
         (
-            "<Card><img draggable={false} /></Card>",
+            "<Card><img src=\"/logo.png\" draggable={false} /></Card>",
             "draggable={false}",
         ),
-        ("<Local><div draggable /></Local>", "draggable"),
+        ("<Local><div draggable>x</div></Local>", "draggable"),
         (
             "<div><Card><span draggable>x</span></Card></div>",
             "draggable",
@@ -653,15 +696,21 @@ fn inside_components_children_and_props() {
         ("<Card><Card><p draggable>x</p></Card></Card>", "draggable"),
         // Review: inserted where an element renders (the parser's rearranging aside: the
         // client inserts through the DOM, the server's foster parenting keeps the element).
-        ("<p><Card><div draggable /></Card></p>", "draggable"),
-        ("<table><Card><div draggable /></Card></table>", "draggable"),
+        ("<p><Card><div draggable>x</div></Card></p>", "draggable"),
         (
-            "<ul><For each={props.l}>{(i) => <li draggable>{i}</li>}</For></ul>",
+            "<table><Card><div draggable>x</div></Card></table>",
             "draggable",
         ),
-        ("<Card>{c() && <b draggable />}</Card>", "draggable"),
-        ("<Show when={c()}><div draggable /></Show>", "draggable"),
-        ("<div>{c() && <b draggable />}</div>", "draggable"),
+        (
+            "<ul><For each={props.l}>{(i) => <li draggable>item {i}</li>}</For></ul>",
+            "draggable",
+        ),
+        ("<Card>{c() && <b draggable>x</b>}</Card>", "draggable"),
+        (
+            "<Show when={c()}><div draggable>x</div></Show>",
+            "draggable",
+        ),
+        ("<div>{c() && <b draggable>x</b>}</div>", "draggable"),
         (
             "<Card><div autocorrect={false} /></Card>",
             "autocorrect={false}",
@@ -673,58 +722,58 @@ fn inside_components_children_and_props() {
     }
     for jsx in [
         // Not built as written within the template.
-        "<Card><select><option><b draggable /></option></select></Card>",
-        "<Card><template><b draggable /></template></Card>",
-        "<Card><noscript><b draggable /></noscript></Card>",
-        "<Card><div innerHTML={props.h}><b draggable /></div></Card>",
-        "<Card><div {...props}><b draggable /></div></Card>",
+        "<Card><select><option><b draggable>x</b></option></select></Card>",
+        "<Card><template><b draggable>x</b></template></Card>",
+        "<Card><noscript><b draggable>x</b></noscript></Card>",
+        "<Card><div innerHTML={props.h}><b draggable>x</b></div></Card>",
+        "<Card><div {...props}><b draggable>x</b></div></Card>",
         // Something else on the element may write it.
-        "<Card><div {...props} draggable /></Card>",
-        "<Card><div ref={props.r} draggable /></Card>",
+        "<Card><div {...props} draggable>x</div></Card>",
+        "<Card><div ref={props.r} draggable>x</div></Card>",
         // A value not proven; the states agree.
-        "<Card><div draggable={c()} /></Card>",
-        "<Card><div draggable={false} /></Card>",
-        "<Card><img draggable /></Card>",
+        "<Card><div draggable={c()}>x</div></Card>",
+        "<Card><div draggable={false}>x</div></Card>",
+        "<Card><img src=\"/logo.png\" draggable /></Card>",
         // The component's own prop, not an element's attribute.
         "<Card draggable />",
         // Review: inserted where it may not render as built, as an element written there
         // would not be (an inert `<template>`, a `<noscript>`, a classic `<select>`, SVG
         // content, a custom element that may not slot it, an ancestor's spread, `ref` or
         // content writer), through a component, a conditional or a `<Show>`.
-        "<template><Card><div draggable /></Card></template>",
-        "<template>{c() && <b draggable />}</template>",
-        "<template><Show when={c()}><div draggable /></Show></template>",
-        "<noscript><Card><div draggable /></Card></noscript>",
-        "<select><Card><li draggable /></Card></select>",
-        "<select>{c() && <li draggable />}</select>",
-        "<select><Show when={c()}><li draggable /></Show></select>",
-        "<select><option>{c() && <b draggable />}</option></select>",
-        "<svg>{c() && <div draggable />}</svg>",
-        "<svg><g>{c() && <div draggable />}</g></svg>",
-        "<svg>{c() && <g>{c() && <div draggable />}</g>}</svg>",
-        "<svg><Card><div draggable /></Card></svg>",
-        "<my-el><Card><div draggable /></Card></my-el>",
-        "<my-el>{c() && <b draggable />}</my-el>",
-        "<div {...props}><Card><div draggable /></Card></div>",
-        "<div {...props}>{c() && <b draggable />}</div>",
-        "<div ref={props.r}><Card><div draggable /></Card></div>",
-        "<div ref={props.r}>{c() && <b draggable />}</div>",
-        "<div textContent={props.t}><Card><b draggable /></Card></div>",
-        "<div textContent={props.t}>{c() && <b draggable />}</div>",
-        "<Card><template><Card><b draggable /></Card></template></Card>",
+        "<template><Card><div draggable>x</div></Card></template>",
+        "<template>{c() && <b draggable>x</b>}</template>",
+        "<template><Show when={c()}><div draggable>x</div></Show></template>",
+        "<noscript><Card><div draggable>x</div></Card></noscript>",
+        "<select><Card><li draggable>x</li></Card></select>",
+        "<select>{c() && <li draggable>x</li>}</select>",
+        "<select><Show when={c()}><li draggable>x</li></Show></select>",
+        "<select><option>{c() && <b draggable>x</b>}</option></select>",
+        "<svg>{c() && <div draggable>x</div>}</svg>",
+        "<svg><g>{c() && <div draggable>x</div>}</g></svg>",
+        "<svg>{c() && <g>{c() && <div draggable>x</div>}</g>}</svg>",
+        "<svg><Card><div draggable>x</div></Card></svg>",
+        "<my-el><Card><div draggable>x</div></Card></my-el>",
+        "<my-el>{c() && <b draggable>x</b>}</my-el>",
+        "<div {...props}><Card><div draggable>x</div></Card></div>",
+        "<div {...props}>{c() && <b draggable>x</b>}</div>",
+        "<div ref={props.r}><Card><div draggable>x</div></Card></div>",
+        "<div ref={props.r}>{c() && <b draggable>x</b>}</div>",
+        "<div textContent={props.t}><Card><b draggable>x</b></Card></div>",
+        "<div textContent={props.t}>{c() && <b draggable>x</b>}</div>",
+        "<Card><template><Card><b draggable>x</b></Card></template></Card>",
     ] {
         let source = module(jsx);
         assert!(run(&JSX, &source).0.is_empty(), "{jsx}");
     }
     // Where the project may hydrate (a component between: what the server printed there is not
     // known), or no build renders it: silent.
-    let source = module("<Card><div draggable /></Card>");
+    let source = module("<Card><div draggable>x</div></Card>");
     for hydratable in [Known::Known(true), Known::Unknown] {
         let setup = Setup { hydratable, ..JSX };
         assert!(run(&setup, &source).0.is_empty());
     }
     let source = format!(
-        "{PRELUDE}import {{ Card }} from \"./card\";\nexport const App = () => {{ if (true) return null; return <Card><div draggable /></Card>; }};\n"
+        "{PRELUDE}import {{ Card }} from \"./card\";\nexport const App = () => {{ if (true) return null; return <Card><div draggable>x</div></Card>; }};\n"
     );
     assert!(run(&JSX, &source).0.is_empty());
 }
@@ -790,15 +839,15 @@ fn autocorrect_false_where_no_form_owner_decides() {
 #[test]
 fn tag_names_in_any_case() {
     for jsx in [
-        "<div><tEMPLATE><div draggable /></tEMPLATE></div>",
-        "<div><nOSCRIPT><div draggable /></nOSCRIPT></div>",
-        "<div><tEXTAREA><div draggable /></tEXTAREA></div>",
-        "<div><tITLE><div draggable /></tITLE></div>",
-        "<div><pLAINTEXT><div draggable /></pLAINTEXT></div>",
-        "<div><sELECT><div draggable /></sELECT></div>",
-        "<div><select><oPTION><div draggable /></oPTION></select></div>",
-        "<div><sELECT><oPTION><div draggable /></oPTION></sELECT></div>",
-        "<div><sVG><b /><div draggable /></sVG></div>",
+        "<div><tEMPLATE><div draggable>x</div></tEMPLATE></div>",
+        "<div><nOSCRIPT><div draggable>x</div></nOSCRIPT></div>",
+        "<div><tEXTAREA><div draggable>x</div></tEXTAREA></div>",
+        "<div><tITLE><div draggable>x</div></tITLE></div>",
+        "<div><pLAINTEXT><div draggable>x</div></pLAINTEXT></div>",
+        "<div><sELECT><div draggable>x</div></sELECT></div>",
+        "<div><select><oPTION><div draggable>x</div></oPTION></select></div>",
+        "<div><sELECT><oPTION><div draggable>x</div></oPTION></sELECT></div>",
+        "<div><sVG><b /><div draggable>x</div></sVG></div>",
         "<div><dIV draggable /></div>",
         "<div><iMG draggable /></div>",
     ] {
@@ -896,8 +945,11 @@ fn aria_states_that_change_nothing_or_are_not_known_silent() {
 #[test]
 fn draggable_booleans_of_unknown_value() {
     for (jsx, span) in [
-        ("<div draggable={!c()} />", "draggable={!c()}"),
-        ("<img draggable={c() > 1} />", "draggable={c() > 1}"),
+        ("<div draggable={!c()}>x</div>", "draggable={!c()}"),
+        (
+            "<img src=\"/logo.png\" draggable={c() > 1} />",
+            "draggable={c() > 1}",
+        ),
         (
             "<span draggable={c() === 1 || !c()}>x</span>",
             "draggable={c() === 1 || !c()}",
@@ -906,10 +958,10 @@ fn draggable_booleans_of_unknown_value() {
         reported(jsx, &[span]);
     }
     for jsx in [
-        "<div draggable={c() && true} />",
-        "<div draggable={c() ? true : false} />",
-        "<div draggable={c() ? \"true\" : \"false\"} />",
-        "<button draggable={!c()} />",
+        "<div draggable={c() && true}>x</div>",
+        "<div draggable={c() ? true : false}>x</div>",
+        "<div draggable={c() ? \"true\" : \"false\"}>x</div>",
+        "<button draggable={!c()}>x</button>",
     ] {
         silent(jsx);
     }
@@ -1023,10 +1075,17 @@ fn spellcheck_where_the_browser_checks_no_spelling() {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
-    for (spell_checker, count) in [
-        (Known::Unknown, 1),
-        (Known::Known(true), 1),
-        (Known::Known(false), 0),
+    // With no root read (`Host::program` none), whether the manifests make the host a VS Code
+    // extension is unknown: silent unless the project says (`render.spellChecker`).
+    let read = solid_semantic::program::ProgramScan::bare("/app");
+    for (spell_checker, program, count) in [
+        (Known::Unknown, Some(&read), 1),
+        (Known::Unknown, None, 0),
+        // Nor any report with no root read: whether another JSX runtime owns the module's
+        // package is unknown (a host that compiles it with Solid's transform knows).
+        (Known::Known(true), None, 0),
+        (Known::Known(true), Some(&read), 1),
+        (Known::Known(false), Some(&read), 0),
     ] {
         let render = RenderConfig {
             generate: Known::Known(OutputMode::Dom),
@@ -1039,6 +1098,7 @@ fn spellcheck_where_the_browser_checks_no_spelling() {
             host: Host {
                 programs: TypeScope::Unchecked,
                 render: &render,
+                program,
                 ..Host::default()
             },
             ..AnalysisOptions::default()
@@ -1056,8 +1116,9 @@ fn spellcheck_where_the_browser_checks_no_spelling() {
         assert_eq!(
             checked.diagnostics.len(),
             count,
-            "{:?}",
-            render.spell_checker
+            "{:?} {}",
+            render.spell_checker,
+            program.is_some()
         );
     }
 }
@@ -1097,7 +1158,7 @@ fn typescript_gates_the_new_attributes() {
 /// transform prints a boolean as `"true"`/`"false"`: silent.
 #[test]
 fn another_jsx_runtime_is_silent() {
-    let jsx = "<div draggable><button role=\"radio\" aria-checked={c() === 1} /></div>";
+    let jsx = "<div draggable>x<span role=\"radio\" aria-checked={c() === 1} /></div>";
     assert_eq!(run(&JSX, &module(jsx)).0.len(), 2);
     for pragma in ["/** @jsxImportSource react */\n", "/** @jsx h */\n"] {
         let source = format!("{pragma}{}", module(jsx));
@@ -1131,21 +1192,17 @@ fn a_ref_that_only_keeps_the_element() {
         "const [el, setEl] = createSignal();\nreturn <input ref={setEl} spellcheck={false} />;",
         "const [el, setEl] = createSignal();\nreturn <input ref={(e) => setEl(e)} spellcheck={false} />;",
         "let a, b;\nreturn <input ref={(el) => { a = el; b = el; }} spellcheck={false} />;",
-        "let input;\nreturn <><i ref={input} /><img ref={input} draggable={false} /></>;",
+        "let input;\nreturn <><i ref={input} /><img src=\"/logo.png\" ref={input} draggable={false} /></>;",
         // A key of a `const` object literal read only as `r.key`.
-        "const r = { current: null };\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { current: null };\nconst f = () => r.current;\nreturn <img ref={(el) => { r.current = el; }} draggable={false} />;",
+        "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { current: null };\nconst f = () => r.current;\nreturn <img src=\"/logo.png\" ref={(el) => { r.current = el; }} draggable={false} />;",
         // Below an ancestor whose `ref` only keeps its element: in its children, in a nested
         // root inserted there.
-        "let stage;\nreturn <div ref={stage}><img draggable={false} /></div>;",
-        // A literal kept in a `let`; the platform's focus, now or from the global timers.
+        "let stage;\nreturn <div ref={stage}><img src=\"/logo.png\" draggable={false} /></div>;",
+        // A literal kept in a `let`.
         "let named = false;\nreturn <input ref={(el) => { named = true; }} spellcheck={false} />;",
-        "let named = false;\nreturn <input ref={(el) => { named = true; setTimeout(() => el.focus({ preventScroll: true }), 0); }} spellcheck={false} />;",
-        "return <input ref={(el) => el.focus()} spellcheck={false} />;",
-        "return <input ref={(el) => queueMicrotask(() => { el.select(); })} spellcheck={false} />;",
-        "return <input ref={(el) => requestAnimationFrame(() => el.blur())} spellcheck={false} />;",
-        "const r = { current: null };\nreturn <div ref={(el) => (r.current = el)}>{c() ? null : <div><img draggable={false} /></div>}</div>;",
-        "let a, b;\nreturn <div ref={a}><p ref={b}><Show when={c()}><img draggable={false} /></Show></p></div>;",
+        "const r = { current: null };\nreturn <div ref={(el) => (r.current = el)}>{c() ? null : <div><img src=\"/logo.png\" draggable={false} /></div>}</div>;",
+        "let a, b;\nreturn <div ref={a}><p ref={b}><Show when={c()}><img src=\"/logo.png\" draggable={false} /></Show></p></div>;",
     ] {
         assert_eq!(answers(body).len(), 1, "{body}");
     }
@@ -1167,14 +1224,22 @@ fn a_ref_that_only_keeps_the_element() {
         "let input;\nreturn <input ref={(el = props.f) => { input = el; }} spellcheck={false} />;",
         "let input;\nreturn <input ref={(el) => { input = el; }} ref={props.r} spellcheck={false} />;",
         // An object that escapes, a key it does not hold, an accessor or a spread in it.
-        "const r = { current: null };\nprops.take(r);\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { current: null };\nreturn <img ref={(el) => (r.other = el)} draggable={false} />;",
-        "const r = { set current(v) {} };\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { ...props.o, current: null };\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { __proto__: props.p, current: null };\nreturn <img ref={(el) => (r.other = el)} draggable={false} />;",
-        "let r = { current: null };\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
-        "const r = { current: null };\nreturn <img ref={(el) => (r[\"current\"] = el)} draggable={false} />;",
-        "const r = { current: null };\nprops.o = { r };\nreturn <img ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { current: null };\nprops.take(r);\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.other = el)} draggable={false} />;",
+        "const r = { set current(v) {} };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { ...props.o, current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { __proto__: props.p, current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.other = el)} draggable={false} />;",
+        "let r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        "const r = { current: null };\nreturn <img src=\"/logo.png\" ref={(el) => (r[\"current\"] = el)} draggable={false} />;",
+        "const r = { current: null };\nprops.o = { r };\nreturn <img src=\"/logo.png\" ref={(el) => (r.current = el)} draggable={false} />;",
+        // The platform's focus, blur or select, now or from a timer (review-a B4): another
+        // module or script may have replaced the method, and the focus events it fires run
+        // the element's or an ancestor's listeners (or a delegated one), which may write it.
+        "let named = false;\nreturn <input ref={(el) => { named = true; setTimeout(() => el.focus({ preventScroll: true }), 0); }} spellcheck={false} />;",
+        "return <input ref={(el) => el.focus()} spellcheck={false} />;",
+        "return <input ref={(el) => queueMicrotask(() => { el.select(); })} spellcheck={false} />;",
+        "return <input ref={(el) => requestAnimationFrame(() => el.blur())} spellcheck={false} />;",
+        "return <input onFocus={(e) => e.currentTarget.setAttribute(\"spellcheck\", \"false\")} ref={(el) => queueMicrotask(() => el.focus())} spellcheck={false} />;",
         // A focus the module may have replaced, a timer it shadows, another method or
         // argument, a literal kept in a `const` or a member.
         "HTMLElement.prototype.focus = props.f;\nreturn <input ref={(el) => el.focus()} spellcheck={false} />;",
@@ -1186,8 +1251,8 @@ fn a_ref_that_only_keeps_the_element() {
         "return <input ref={(el) => setTimeout(() => { el.focus(); props.f(); }, 0)} spellcheck={false} />;",
         "const r = { a: 1 };\nreturn <input ref={(el) => { r.a = 2; }} spellcheck={false} />;",
         // Below an ancestor whose `ref` may write it.
-        "return <div ref={props.r}>{c() ? null : <img draggable={false} />}</div>;",
-        "let a;\nreturn <div ref={a}><p ref={props.r}>{c() && <img draggable={false} />}</p></div>;",
+        "return <div ref={props.r}>{c() ? null : <img src=\"/logo.png\" draggable={false} />}</div>;",
+        "let a;\nreturn <div ref={a}><p ref={props.r}>{c() && <img src=\"/logo.png\" draggable={false} />}</p></div>;",
     ] {
         assert_eq!(answers(body), Vec::<String>::new(), "{body}");
     }
@@ -1274,16 +1339,24 @@ fn closed_spreads() {
         run(&JSX, &source).0.len()
     };
     for body in [
-        "const tool = () => props.words ? { toolparamdescription: props.words } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
-        "const tool = () => { return props.on && { \"data-tool\": props.name }; };\nreturn <input {...tool()} spellcheck={false} />;",
+        "const tool = () => props.words ? { toolparamdescription: \"on\" } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
+        "const tool = () => { return props.on && { \"data-tool\": `tool` }; };\nreturn <input {...tool()} spellcheck={false} />;",
         "return <input type=\"search\" {...{ \"data-x\": \"1\" }} spellcheck={false} />;",
-        "return <input spellcheck={false} {...{ \"aria-label\": props.label }} />;",
-        "const form = () => (props.tool ? { toolname: props.tool } : {});\nreturn <form {...form()}><input spellcheck={false} /></form>;",
-        "return <section {...{ \"data-a\": 1 }}><img draggable={false} /></section>;",
+        "const LABEL = \"Name\";\nreturn <input spellcheck={false} {...{ \"aria-label\": LABEL }} />;",
+        "const form = () => (props.tool ? { toolname: null } : {});\nreturn <form {...form()}><input spellcheck={false} /></form>;",
+        "return <section {...{ \"data-a\": 1 }}><img src=\"/logo.png\" draggable={false} /></section>;",
     ] {
         assert_eq!(answers(body), 1, "{body}");
     }
     for body in [
+        // A value that is not a known primitive (review-a B4): writing it coerces it to text,
+        // which runs an object's `toString`, whose code may write the element (a queued
+        // `setAttribute`); a getter runs at every read.
+        "const tool = () => props.words ? { toolparamdescription: props.words } : {};\nreturn <input type=\"search\" {...tool()} spellcheck={false} />;",
+        "return <input spellcheck={false} {...{ \"aria-label\": props.label }} />;",
+        "return <input spellcheck={false} {...{ title: { toString() { return \"t\"; } } }} />;",
+        "return <input spellcheck={false} {...{ get title() { return \"t\"; } }} />;",
+        "return <input spellcheck={false} {...{ title: [\"a\"] }} />;",
         // A key that writes the sink in another spelling, any key, a `ref`, content, an
         // event handler, a key the checks read, a function the module may change.
         "const tool = () => ({ spellCheck: \"true\" });\nreturn <input {...tool()} spellcheck={false} />;",
@@ -1314,80 +1387,168 @@ fn spellcheck_on_a_url_field() {
     silent("<input type=\"email\" spellcheck={false} />");
 }
 
-/// Recall round's precision: a press never starts a drag on an element whose own (or, for
-/// `pointer-events`, an ancestor's) styles say `pointer-events: none` or `user-drag: none`,
-/// read from the project's stylesheets (`Host::drag_styles`) and the markup: whether it is
-/// draggable changes nothing.
+/// The 2026-12-09 verdicts count a `draggable` removal (or `""`) as a real bug only where a
+/// drag actually starts, and CSS, the page's state or an overlay may keep it from starting
+/// (review-a B2, twins `lint/behavior.jsx`, `chromium-branch.json`): the report needs the
+/// style picture known (`ProgramScan::styles_known`, read from the project's root) and the
+/// element a box a press reaches. Anything unknown is silent, never a default.
 #[test]
-fn styles_that_keep_a_press_from_dragging() {
-    let with = |css: &'static str, jsx: &str| {
-        let setup = Setup {
-            styles: Some(css),
-            ..JSX
-        };
-        reported_in(&setup, jsx).len()
+fn the_style_picture_must_be_known() {
+    let with = |css: Option<&'static str>, source: &str| {
+        let setup = Setup { styles: css, ..JSX };
+        run(&setup, source).0.len()
     };
-    let css = ".chanwin .kplate .kart-img { pointer-events: none }
-        .chanwin .kna > * { pointer-events: none }
-        .board-card__link { -webkit-user-drag: none }
-        @layer c { .frame { .picture { pointer-events: none } } }
-        .drag-off { user-drag: none }";
-    for jsx in [
-        "<img class=\"kart-img\" src={props.s} draggable={false} />",
-        "<div class=\"kplate\"><img class=\"kart-img\" draggable={false} /></div>",
-        "<a class=\"board-card__link\" href=\"/x\" draggable={false}>x</a>",
-        "<div class=\"kna\"><img draggable={false} /></div>",
-        "<div class=\"kna\"><Show when={props.s}>{(s) => <img src={s()} draggable={false} />}</Show></div>",
-        "<img class={[\"x\", \"kart-img\"]} draggable={false} />",
-        "<img class={props.big ? \"kart-img big\" : \"kart-img\"} draggable={false} />",
-        "<div class=\"picture\"><img draggable={false} /></div>",
-        // The markup's own: a utility class, an inline style.
-        "<img class=\"pointer-events-none\" draggable={false} />",
-        "<div class=\"pointer-events-none\"><img draggable={false} /></div>",
-        "<img style={{ \"pointer-events\": \"none\" }} draggable={false} />",
-        "<img style=\"-webkit-user-drag: none\" draggable={false} />",
+    let app = |jsx: &str| {
+        format!("import {{ Show }} from \"solid-js\";\nexport const App = (props) => {jsx};\n")
+    };
+    let img = "<img src=\"/logo.png\" draggable={false} />";
+    // A program of paint-only stylesheets: known.
+    for css in [
+        "",
+        ".a { color: red; background: url(x.png) } :root { --gap: 4px }",
+        "@media (prefers-color-scheme: dark) { body { color: white } }",
     ] {
-        let source =
-            format!("import {{ Show }} from \"solid-js\";\nexport const App = (props) => {jsx};\n");
-        let setup = Setup {
-            styles: Some(css),
-            ..JSX
-        };
-        assert_eq!(run(&setup, &source).0.len(), 0, "{jsx}");
+        assert_eq!(with(Some(css), &app(img)), 1, "{css}");
+        assert_eq!(with(Some(css), &app("<li draggable>Item</li>")), 1, "{css}");
     }
-    for jsx in [
-        // A class only some renders write; another parent; `user-drag` is not inherited; a
-        // pseudo-element's rule; another class.
-        "<img class={props.off ? \"kart-img\" : \"\"} draggable={false} />",
-        "<img classList={{ \"kart-img\": props.off }} draggable={false} />",
-        "<div class=\"kcard-art\"><img draggable={false} /></div>",
-        "<div class=\"drag-off\"><img draggable={false} /></div>",
-        "<img class=\"mbx-art\" draggable={false} />",
-        "<img style={{ \"pointer-events\": props.p }} draggable={false} />",
-        "<img class=\"hover:pointer-events-none\" draggable={false} />",
+    // No root read: unknown.
+    assert_eq!(with(None, &app(img)), 0);
+    // Any declaration that may decide a press, a box or an overlay, whatever it selects, a
+    // style tool's at-rule, an import the scan does not read (review-a: a winning
+    // `!important`, an inactive media or hover rule, an unmatched attribute selector, an
+    // unloaded or imported stylesheet, a child's `pointer-events: auto` under a `none`
+    // ancestor all need the cascade decided; none is decided here).
+    for css in [
+        ".other { pointer-events: none }",
+        "#override { pointer-events: none !important } img { pointer-events: auto }",
+        "@media (min-width: 1px) { #media { pointer-events: none } }",
+        ".hover-trigger:hover + img { pointer-events: none }",
+        "[data-drag=\"no\"] { -webkit-user-drag: none }",
+        ".box { display: none }",
+        ".overlay { position: fixed; inset: 0 }",
+        ".a { margin-top: -10px }",
+        "@tailwind utilities;",
+        "@import \"https://cdn.example/x.css\";",
     ] {
-        assert_eq!(with(css, jsx), 1, "{jsx}");
+        assert_eq!(with(Some(css), &app(img)), 0, "{css}");
     }
-    // A pseudo-element's rule, a state the markup does not show: nothing for the element.
-    assert_eq!(
-        with(
-            ".a::before { pointer-events: none } .b:disabled { pointer-events: none }",
-            "<img class=\"a b\" draggable={false} />"
+    // The module's own constructs (review-a's `behavior.jsx` rows): a `<style>` element, an
+    // inline style (even a paint-only one: no cascade is decided), `inert`, `hidden`, a
+    // utility class's stylesheet the scan never sees (its tool is unknown above), a listener
+    // that may cancel the drag, an anchor or a button that drags or takes the press, HTML
+    // written at run time, a package that may inject styles.
+    for jsx in [
+        "<section><style>{\"#no-drag { pointer-events: none }\"}</style><img src=\"/logo.png\" id=\"no-drag\" draggable={false} /></section>",
+        "<div style=\"pointer-events: none\"><img src=\"/logo.png\" style=\"pointer-events: auto\" draggable={false} /></div>",
+        "<img src=\"/logo.png\" style={{ opacity: 0.5 }} draggable={false} />",
+        "<div inert><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div hidden><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div onDragStart={(e) => e.preventDefault()}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<div onMouseDown={(e) => e.preventDefault()}><img src=\"/logo.png\" draggable={false} /></div>",
+        "<a href=\"/\"><img src=\"/logo.png\" draggable={false} /></a>",
+        "<button><img src=\"/logo.png\" draggable={false} /></button>",
+        "<div><i innerHTML={props.h} /><img src=\"/logo.png\" draggable={false} /></div>",
+        "<dialog open><img src=\"/logo.png\" draggable={false} /></dialog>",
+    ] {
+        assert_eq!(with(Some(""), &app(jsx)), 0, "{jsx}");
+    }
+    for source in [
+        format!("import \"@kobalte/core/styles.css\";\n{}", app(img)),
+        format!(
+            "import {{ styled }} from \"solid-styled-components\";\n{}",
+            app(img)
         ),
-        1
+        format!("const m = await import(props.name);\n{}", app(img)),
+        // Another of the module's elements that may hold this one drags instead.
+        format!(
+            "const Wrap = (p) => <div draggable=\"true\">{{p.children}}</div>;\n{}",
+            app(img)
+        ),
+        format!(
+            "export const set = (el) => {{ el.draggable = true; }};\n{}",
+            app(img)
+        ),
+    ] {
+        assert_eq!(with(Some(""), &source), 0, "{source}");
+    }
+    // Other `draggable` elements that hold nothing inserted, or void ones: settled.
+    let source = format!(
+        "const Row = () => <li draggable=\"true\">Row</li>;\nconst Pic = () => <img src=\"/logo.png\" draggable=\"false\" />;\n{}",
+        app(img)
     );
-    // No stylesheet read: the markup alone.
-    reported(
-        "<img class=\"kart-img\" draggable={false} />",
-        &["draggable={false}"],
-    );
-    // A stylesheet module's class, by its member's name.
-    let source = "import styles from \"./Sampler.module.css\";\nexport const App = () => <img class={styles.picture} draggable={false} />;\n";
-    let setup = Setup {
-        styles: Some(".picture { pointer-events: none }"),
-        ..JSX
-    };
-    assert_eq!(run(&setup, source).0.len(), 0);
-    let source = "import styles from \"./Sampler.module.css\";\nexport const App = () => <img class={styles.other} draggable={false} />;\n";
-    assert_eq!(run(&setup, source).0.len(), 1);
+    assert_eq!(with(Some(""), &source), 1);
+    // Another module of the program: its flags (`ProgramScan::modules`).
+    for flags in [
+        solid_semantic::program::flags::STYLE,
+        solid_semantic::program::flags::DRAGGABLE,
+    ] {
+        let allocator = Allocator::default();
+        let source = app(img);
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+        let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+        let render = RenderConfig {
+            generate: Known::Known(OutputMode::Dom),
+            hydratable: Known::Known(false),
+            ..dom_render()
+        };
+        let mut program = solid_semantic::program::ProgramScan::bare("/app");
+        program.images = vec!["/app/public/logo.png".into()];
+        program.modules = vec![
+            ("/app/src/view.jsx".into(), 0),
+            ("/app/src/other.jsx".into(), flags),
+        ];
+        for (other, count) in [(flags, 0), (0, 1)] {
+            program.modules[1].1 = other;
+            let options = AnalysisOptions {
+                built_ins: &built_ins,
+                host: Host {
+                    programs: TypeScope::Unchecked,
+                    render: &render,
+                    program: Some(&program),
+                    module_path: Some("/app/src/view.jsx"),
+                    ..Host::default()
+                },
+                ..AnalysisOptions::default()
+            };
+            let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+            let checked = solid_check::run_typed(
+                &module,
+                &facts,
+                None,
+                &options,
+                &[solid_check::RuleSetting::new(
+                    solid_check::rule(RULE).unwrap(),
+                    Severity::Error,
+                )],
+                &solid_check::Shared::default(),
+            );
+            assert_eq!(checked.diagnostics.len(), count, "{other}");
+        }
+    }
+    // The element's box: an image that loads (a `data:image/` URL, a project image by its
+    // absolute path or its default import beside the module), an element with its own text.
+    for jsx in [
+        "<img src=\"data:image/png;base64,iVBORw0KGgo=\" draggable={false} />",
+        "<img src=\"/logo.png\" draggable={false} />",
+        "<img src={logo} draggable={false} />",
+        "<div draggable>Drag me</div>",
+    ] {
+        let source = format!("import logo from \"./logo.png\";\n{}", app(jsx));
+        assert_eq!(with(Some(""), &source), 1, "{jsx}");
+    }
+    for jsx in [
+        // No `src`, one that may not load (remote, relative to the page's route, missing, a
+        // value not known), a size written on it; an element with no text, or only inserted.
+        "<img draggable={false} />",
+        "<img src=\"https://example.com/a.png\" draggable={false} />",
+        "<img src=\"logo.png\" draggable={false} />",
+        "<img src=\"/missing.png\" draggable={false} />",
+        "<img src={props.src} draggable={false} />",
+        "<img src=\"/logo.png\" width=\"0\" draggable={false} />",
+        "<div draggable />",
+        "<div draggable>{props.label}</div>",
+        "<table draggable>x</table>",
+    ] {
+        assert_eq!(with(Some(""), &app(jsx)), 0, "{jsx}");
+    }
 }

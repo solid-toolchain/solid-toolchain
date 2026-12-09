@@ -293,7 +293,7 @@ impl DevProject {
                 .as_ref()
                 .map(|facts| facts.jsx_packages.clone())
                 .unwrap_or_default(),
-            drag_styles: root_facts.map(|facts| (*facts.drag_styles).clone()),
+            program: root_facts.map(|facts| (*facts.program).clone()),
             ..defaults
         };
         let mut project = Project::with_checks(

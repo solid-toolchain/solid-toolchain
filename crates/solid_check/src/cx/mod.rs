@@ -12,7 +12,6 @@ mod components;
 mod dead;
 mod delivery;
 mod depth;
-mod drag_styles;
 mod effects;
 mod escapes;
 mod evaluation;
@@ -29,6 +28,7 @@ mod literal_consts;
 mod modes;
 mod once_reads;
 mod origins;
+mod program;
 mod props;
 mod raw_text;
 mod render;
@@ -77,6 +77,7 @@ pub struct Shared {
     rows: rows::Cells,
     imports: imports::Cells,
     inert_refs: inert_refs::Cells,
+    program: program::Cells,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     listeners: listeners::Cells,

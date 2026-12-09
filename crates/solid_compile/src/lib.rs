@@ -30,8 +30,8 @@ pub use solid_plan::Unsupported;
 pub use solid_semantic::AnalysisOptions;
 use solid_semantic::ServerOptions;
 pub use solid_semantic::host;
-/// The project's stylesheets as the rules read them (`host::Host::drag_styles`).
-pub use solid_semantic::styles;
+/// What a project host reads of the whole program from its root (`host::Host::program`).
+pub use solid_semantic::program;
 pub use solid_syntax::Module;
 
 pub struct Output {

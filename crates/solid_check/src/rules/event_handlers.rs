@@ -159,6 +159,7 @@ impl Check for EventHandlers {
             opaque_spread: element.attributes.iter().rposition(is_opaque_spread),
             names: std::cell::OnceCell::new(),
             set_by_spreads: std::cell::OnceCell::new(),
+            last_writers: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
         for (index, item) in element.attributes.iter().enumerate() {
@@ -342,6 +343,11 @@ struct Element<'e, 'a> {
     /// Per name an object literal spread sets, the index of the last such spread; built only
     /// for a constant on the spread path.
     set_by_spreads: std::cell::OnceCell<FxHashMap<&'e str, usize>>,
+    /// Per name (lowercased) the last writer's position (item index, start), and the last
+    /// item that may write any name ([`Element::replaced_later`]); built only for a function
+    /// on an attribute.
+    #[allow(clippy::type_complexity)]
+    last_writers: std::cell::OnceCell<(FxHashMap<String, (usize, u32)>, Option<(usize, u32)>)>,
 }
 
 impl<'e> Element<'e, '_> {
@@ -377,6 +383,61 @@ impl<'e> Element<'e, '_> {
             })
             .get(name)
             .is_some_and(|&last| last > index)
+    }
+
+    /// Whether anything after the found item may write its name in any case (an HTML
+    /// element's attribute names are ASCII case-insensitive; a listener, `onClick`, binds an
+    /// event and writes none): a later attribute of that name,
+    /// a later property of an object literal spread (in the same spread too), or a later
+    /// spread the rule cannot see. The last writer is what the element keeps (the plan's
+    /// writer order), so the item's value may never be written (review-a B3:
+    /// `{...{ onfoo: fn }} {...{ onfoo: "x" }}`). One map per element.
+    fn replaced_later(&self, found: &Found<'_>) -> bool {
+        let (last, any) = self.last_writers.get_or_init(|| {
+            let mut last: FxHashMap<String, (usize, u32)> = FxHashMap::default();
+            let mut any = None;
+            for (index, item) in self.attributes.iter().enumerate() {
+                solid_kernel::work::tick();
+                match item {
+                    JSXAttributeItem::Attribute(attribute) => {
+                        // A listener (`onClick`) binds an event, never the attribute.
+                        if let JSXAttributeName::Identifier(name) = &attribute.name
+                            && binding(&name.name) == Binding::Attribute
+                        {
+                            last.insert(
+                                name.name.to_ascii_lowercase(),
+                                (index, attribute.span.start),
+                            );
+                        }
+                    }
+                    JSXAttributeItem::SpreadAttribute(spread) => {
+                        let Expression::ObjectExpression(object) =
+                            crate::rules::unwrap_ts(&spread.argument)
+                        else {
+                            any = Some((index, spread.span.start));
+                            continue;
+                        };
+                        for property in &object.properties {
+                            let start = oxc_span::GetSpan::span(property).start;
+                            match property.key().and_then(crate::rules::static_key) {
+                                Some(key) => {
+                                    if binding(key) == Binding::Attribute {
+                                        last.insert(key.to_ascii_lowercase(), (index, start));
+                                    }
+                                }
+                                None => any = Some((index, start)),
+                            }
+                        }
+                    }
+                }
+            }
+            (last, any)
+        });
+        let at = (found.index, found.span.start);
+        any.is_some_and(|any| any > at)
+            || last
+                .get(&found.name.to_ascii_lowercase())
+                .is_some_and(|&last| last > at)
     }
 
     /// Whether a rename to the handler for `event` is safe: no spread that may carry the
@@ -539,6 +600,10 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
     match binding(name) {
         Binding::Attribute => {
             if !is_lowercase_handler_name(name) || !found.value.is_handler() {
+                return None;
+            }
+            // A later writer of the name replaces the function before Solid writes it.
+            if element.replaced_later(found) {
                 return None;
             }
             let event = name[2..].to_ascii_lowercase();

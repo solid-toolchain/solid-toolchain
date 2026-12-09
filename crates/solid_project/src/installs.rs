@@ -157,40 +157,219 @@ pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
     packages
 }
 
-/// The rules of the stylesheets under `root` (walked as [`jsx_packages`] walks it) that keep a
-/// press from starting a drag ([`solid_semantic::styles::DragStyles`]): `.css`, `.pcss`,
-/// `.postcss`, `.scss` and `.less` files of at most 2 MiB. A file that cannot be read adds
-/// nothing.
-pub fn drag_styles(root: &Path) -> solid_semantic::styles::DragStyles {
-    let mut styles = solid_semantic::styles::DragStyles::default();
+/// The directories the program scan never enters: dependencies, the repository, and the
+/// build outputs a project writes (`dist`, `.output`, ...), which copy its own sources.
+const UNSCANNED: [&str; 9] = [
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    ".output",
+    ".vinxi",
+    ".solid",
+    "coverage",
+    ".turbo",
+];
+
+/// The source modules the program scan reads ([`solid_semantic::program::scan_source`]).
+const SOURCES: [&str; 9] = ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "tsrx"];
+
+/// Files whose styles the scan does not evaluate: a preprocessor's, another framework's
+/// component (its own `<style>`), a style tool's configuration (PostCSS, Tailwind, UnoCSS,
+/// Windi, Panda, Twind: they generate CSS the scan never sees).
+fn unread_style(name: &str, extension: &str) -> bool {
+    matches!(
+        extension,
+        "scss"
+            | "sass"
+            | "less"
+            | "styl"
+            | "stylus"
+            | "pcss"
+            | "postcss"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "mdx"
+    ) || name.starts_with(".postcssrc")
+        || [
+            "postcss.config.",
+            "tailwind.config.",
+            "uno.config.",
+            "unocss.config.",
+            "windi.config.",
+            "panda.config.",
+            "twind.config.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a relative `specifier` of a module in `directory` names a file under `root` that
+/// [`program_scan`] reads (as written, with a source extension, or a directory's `index`),
+/// outside its [`UNSCANNED`] directories. A query (`?raw`) is read as its file.
+fn resolves_inside(root: &Path, directory: &Path, specifier: &str) -> bool {
+    let specifier = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    let base = directory.join(specifier);
+    let mut candidates = vec![base.clone()];
+    for extension in SOURCES {
+        candidates.push(base.with_extension(extension));
+        let mut appended = base.clone().into_os_string();
+        appended.push(".");
+        appended.push(extension);
+        candidates.push(appended.into());
+        candidates.push(base.join(format!("index.{extension}")));
+    }
+    candidates.into_iter().any(|candidate| {
+        candidate.is_file()
+            && std::path::absolute(&candidate).is_ok_and(|candidate| {
+                let normal = crate::normalize_path(candidate.to_str().unwrap_or_default());
+                let root = std::path::absolute(root)
+                    .ok()
+                    .and_then(|root| root.to_str().map(crate::normalize_path))
+                    .unwrap_or_default();
+                normal.strip_prefix(&root).is_some_and(|rest| {
+                    rest.starts_with('/') && !rest.split('/').any(|part| UNSCANNED.contains(&part))
+                })
+            })
+    })
+}
+
+/// What the program under `root` says beyond each module ([`ProgramScan`]): every file
+/// under it but in [`UNSCANNED`] directories (ignore files are not followed: a generated
+/// stylesheet the build imports must be read too), each source module's flags
+/// (`scan_source`), each plain stylesheet's and HTML page's declarations, the style tools'
+/// configurations and the manifests' `postcss` field. A file larger than 2 MiB or that cannot
+/// be read is unknown.
+///
+/// [`ProgramScan`]: solid_semantic::program::ProgramScan
+pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
+    use solid_semantic::program;
+    // Paths in the store's frame (absolute, normalized), so a host finds the module it checks.
+    let frame = |path: &Path| {
+        std::path::absolute(path)
+            .ok()
+            .and_then(|path| path.to_str().map(crate::normalize_path))
+    };
+    let mut scan = program::ProgramScan::bare(&frame(root).unwrap_or_default());
+    let unknown = |why: String, scan: &mut program::ProgramScan| {
+        scan.styles_unknown.get_or_insert(why);
+    };
     for entry in ignore::WalkBuilder::new(root)
-        .require_git(false)
+        .standard_filters(false)
         .hidden(false)
-        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .filter_entry(|entry| {
+            !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| UNSCANNED.contains(&name))
+        })
         .build()
         .flatten()
     {
         solid_kernel::work::tick();
-        let path = entry.path();
-        let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
-            continue;
-        };
-        let line_comments = match extension {
-            "css" | "pcss" | "postcss" => false,
-            "scss" | "less" => true,
-            _ => continue,
-        };
-        if !entry.file_type().is_some_and(|kind| kind.is_file())
-            || entry.metadata().map_or(true, |meta| meta.len() > 2 << 20)
-        {
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(path) {
-            styles.add_stylesheet(&text, line_comments);
+        let path = entry.path();
+        let name = entry.file_name().to_str().unwrap_or_default();
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let display = path.display();
+        if unread_style(name, &extension) {
+            unknown(
+                format!("{display}: styles the scan does not evaluate"),
+                &mut scan,
+            );
+            continue;
+        }
+        let read = || {
+            (entry.metadata().is_ok_and(|meta| meta.len() <= 2 << 20))
+                .then(|| std::fs::read_to_string(path).ok())
+                .flatten()
+        };
+        let local = |target: &str, from: &Path| -> bool {
+            if target.contains("//") || target.contains(':') {
+                return false;
+            }
+            let resolved = match target.strip_prefix('/') {
+                Some(absolute) => [root.join("public").join(absolute), root.join(absolute)]
+                    .into_iter()
+                    .find(|candidate| candidate.is_file()),
+                None => Some(from.join(target)).filter(|candidate| candidate.is_file()),
+            };
+            resolved.is_some_and(|resolved| {
+                resolved.starts_with(root)
+                    && resolved
+                        .extension()
+                        .is_some_and(|extension| extension == "css")
+                    && !resolved
+                        .components()
+                        .any(|part| part.as_os_str() == "node_modules")
+            })
+        };
+        let directory = path.parent().unwrap_or(root);
+        if program::IMAGES.contains(&extension.as_str()) {
+            if let Some(path) = frame(path) {
+                scan.images.push(path.into());
+            }
+        } else if SOURCES.contains(&extension.as_str()) {
+            let flags = match read() {
+                Some(text) => {
+                    // A relative import must land on a file the scan reads: under the root,
+                    // outside the unscanned directories.
+                    let (specifiers, _) = program::specifiers(&text);
+                    if let Some(outside) = specifiers.into_iter().find(|specifier| {
+                        (specifier.starts_with("./") || specifier.starts_with("../"))
+                            && !resolves_inside(root, directory, specifier)
+                    }) {
+                        unknown(format!("{display}: `{outside}` is not read"), &mut scan);
+                    }
+                    program::scan_source(&text)
+                }
+                None => program::flags::STYLE | program::flags::BUILD,
+            };
+            if let Some(path) = frame(path) {
+                scan.modules.push((path.into(), flags));
+            } else {
+                unknown(format!("{display}: a path the scan cannot name"), &mut scan);
+            }
+        } else if extension == "css" {
+            match read() {
+                Some(text) => {
+                    if let Some(why) =
+                        program::stylesheet_unknown(&text, &|target| local(target, directory))
+                    {
+                        unknown(format!("{display}: {why}"), &mut scan);
+                    }
+                }
+                None => unknown(format!("{display}: not read"), &mut scan),
+            }
+        } else if extension == "html" || extension == "htm" {
+            match read() {
+                Some(text) => {
+                    if let Some(why) =
+                        program::page_unknown(&text, &|target| local(target, directory))
+                    {
+                        unknown(format!("{display}: {why}"), &mut scan);
+                    }
+                }
+                None => unknown(format!("{display}: not read"), &mut scan),
+            }
+        } else if name == "package.json"
+            && read()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_none_or(|package| package.get("postcss").is_some())
+        {
+            unknown(format!("{display}: a PostCSS configuration"), &mut scan);
         }
     }
-    styles.finish();
-    styles
+    scan.modules.sort_unstable();
+    scan.images.sort_unstable();
+    scan
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's
