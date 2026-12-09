@@ -1052,14 +1052,18 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
             "import { createMemo } from \"solid-js\";\nconst label = createMemo(() => \"hi\");\nlet el = <input value={label} />;",
             Some("label"),
         ),
-        // A plain function, or an arrow written there: not a signal, the rule's subject. Whether
-        // the author meant to call it is not something the file says (a `prop:` or a custom
-        // element's property may take a function).
+        // A plain function, or an arrow written there (invalid #2, #3; lane A, proven on
+        // Solid 2.0.4: the attribute holds the arrow's source): the function is written as the
+        // value, never called. Reported with no fix (its result, or a handler, is what the
+        // author may have meant). A `prop:` or a custom element's property is not checked.
         (
             "const getTitle = () => \"hello\";\nlet el = <div title={getTitle} />;",
-            None,
+            Some("getTitle"),
         ),
-        ("let el = <div title={() => \"hello\"} />;", None),
+        (
+            "let el = <div title={() => \"hello\"} />;",
+            Some("() => \"hello\""),
+        ),
     ];
     for (source, expected) in invalid {
         let p = checked(&[("/src/a.jsx", source)]);
@@ -1072,6 +1076,14 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
                 .iter()
                 .find(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
                 .unwrap();
+            if diagnostic.suggestions.is_empty() {
+                assert!(
+                    diagnostic.message.contains("source text"),
+                    "{}",
+                    diagnostic.message
+                );
+                continue;
+            }
             let fixed = diagnostic.suggestions[0].apply(source);
             let p = checked(&[("/src/a.jsx", &fixed)]);
             assert!(
@@ -1087,6 +1099,52 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
         );
         assert_eq!(p.type_plan().questions(), 0, "{source}");
     }
+}
+
+/// A function written as a native element's value attribute: the binding is one the value
+/// origins know holds a function (a `function` or class declared, a `const` bound to one), or a
+/// function written in place. Near-misses stay silent: a handler, a ref, a component's prop, a
+/// custom element's, a `prop:`, `class`/`style` (follow-up), a value not known to be a
+/// function, an `on…` name (`solid/event-handlers`' own).
+#[test]
+fn functions_written_as_attributes() {
+    for (source, expected) in [
+        ("function label() { return \"a\"; }\nlet el = <div title={label} />;", "label"),
+        ("const make = function () { return 1; };\nlet el = <input value={make} />;", "make"),
+        ("let el = <img alt={function () { return \"a\"; }} />;", "function () { return \"a\"; }"),
+        ("let el = <div data-x={() => 1} />;", "() => 1"),
+        ("class Box {}\nlet el = <div title={Box} />;", "Box"),
+    ] {
+        let p = checked(&[("/src/a.jsx", source)]);
+        assert_eq!(
+            local(&p, "/src/a.jsx", "solid/no-accessor-as-prop"),
+            [expected],
+            "{source}"
+        );
+    }
+    for source in [
+        "const go = () => {};\nlet el = <div onClick={go} />;",
+        "const go = () => {};\nlet el = <div onfoo={go} />;",
+        "const go = () => {};\nlet el = <div ref={go} />;",
+        "const go = () => {};\nlet el = <Comp title={go} />;",
+        "const go = () => {};\nlet el = <my-el title={go} />;",
+        "const go = () => {};\nlet el = <div is=\"my-el\" title={go} />;",
+        "const go = () => {};\nlet el = <div prop:title={go} />;",
+        "let el = <div class={() => \"a\"} style={() => ({})} />;",
+        "let el = <div title={props.f} />;",
+        "let el = <div title={make()} />;",
+        "let el = <div title={(() => \"a\")()} />;",
+        "let el = <div title=\"() => 1\" />;",
+    ] {
+        let p = checked(&[("/src/a.jsx", source)]);
+        assert!(
+            local(&p, "/src/a.jsx", "solid/no-accessor-as-prop").is_empty(),
+            "{source}"
+        );
+    }
+    // TypeScript checks `title`: left to it (TS2322).
+    let p = checked(&[("/src/a.tsx", "let el = <div title={() => \"hello\"} />;")]);
+    assert!(local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty());
 }
 
 /// A resolver whose configuration turns `checkJs` on or off (`RelativeResolver` otherwise).

@@ -19,7 +19,10 @@
 //!   attribute (`setAttribute(el, "onclick", fn)`, the server's HTML too): it never runs (2.0.4's
 //!   dev build warns at run time, `lowercaseEventAttribute`; this is its static counterpart).
 //!   Fix: the declared spelling (`onClick`), unless the element already has it. A name that
-//!   merely starts with `on` (`once`, `online`, `onfoobar`) is no event: not reported.
+//!   merely starts with `on` (`once`, `only`, `onfoobar`) is no event Solid's types declare, but
+//!   the function is still written as its text (eslint-plugin-solid's invalid #1 and #18, proven
+//!   on Solid 2.0.4: the attribute holds the arrow's source, a dispatched `foobar` runs nothing):
+//!   reported with no fix, but on a custom element (whose code may read it as a property).
 //! - **React's spellings**: `onDoubleClick` (Solid listens for `doubleclick`; the DOM's event is
 //!   `dblclick`: fix `onDblClick`) and `on<Event>Capture` (Solid listens for `clickcapture`; no
 //!   capture-phase prop exists in Solid 2: no fix, a `ref` that calls `addEventListener` with
@@ -549,8 +552,18 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                         "Solid 2 has no capture-phase handler prop: add the listener in a `ref` (`el.addEventListener(\"{base}\", handler, true)`)"
                     ),
                 ),
-                // `once`, `online`: no event, an attribute the author may mean.
-                None if events::declared_handler(&event).is_none() => return None,
+                // `once`, `only`, `onfoobar`: no event Solid's types declare, but the function
+                // is still written as the attribute's text. No fix (no declared name to write);
+                // not on a custom element, whose own code may read it as a property.
+                None if events::declared_handler(&event).is_none() => {
+                    if element.custom {
+                        return None;
+                    }
+                    (
+                        None,
+                        "For a listener, write `on` and an upper-case letter (`onFoo`)".to_owned(),
+                    )
+                }
                 None if is_animation_event(&event) => (
                     None,
                     format!(

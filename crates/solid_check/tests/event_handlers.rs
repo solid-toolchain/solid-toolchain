@@ -505,6 +505,16 @@ fn eslint_plugin_solid_suite() {
     for (source, expected) in fixed_to {
         assert_eq!(renamed(source), expected, "{source}");
     }
+    // `only`, `onfoobar` (invalid #1, #18): no event Solid's JSX types declare, but the function
+    // is written as the attribute's text (lane A, proven on Solid 2.0.4): reported, no fix.
+    for source in [
+        "let el = <div only={() => {}} />",
+        "let el = <div onfoobar={() => {}} />;",
+    ] {
+        let diagnostics = check(RULE, &unchecked(source));
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
     // Intentionally not reported.
     for source in [
         // `static-handler-v2`: without a spread the compiler writes the constant into the
@@ -520,11 +530,6 @@ fn eslint_plugin_solid_suite() {
         "const string = 'string';\nlet el = <div onLy={string} />",
         // Solid 1's `capitalization`: Solid 2 binds `click` for any upper-case third letter.
         "let el = <div onClIcK={() => {}} />",
-        // `onfoobar`, `only`: no event Solid's JSX types declare nor a React spelling. The
-        // function is written as the attribute, but the name may be meant as one (`once`,
-        // `online`): not reported (review L2).
-        "let el = <div onfoobar={() => {}} />;",
-        "let el = <div only={() => {}} />",
         // `warnOnSpread` (Solid < 1.6): a spread's handlers are bound in Solid 2.
         "const handleClick = () => 42;\nlet el = <div {...{ onClick: handleClick, foo }} />;",
     ] {
@@ -552,15 +557,43 @@ fn pragmas_typescript_ignores() {
     assert_eq!(check_as(source, SourceType::tsx(), false).len(), 1);
 }
 
-/// Review L2: a name that merely starts with `on` and names no event (`once`, `online`,
-/// `onfoobar`) is an attribute the author may mean: not reported.
+/// A name that merely starts with `on` and names no event (`once`, `online`, `onfoobar`) is an
+/// attribute: a function written there is its source text, whatever the author meant the name
+/// as (lane A of the eslint-plugin-solid evaluation, which overrides review L2's silence: the
+/// attribute never holds anything but the function's text). Reported with no fix (no declared
+/// name to write). Silent on a custom element (its code may read a property), for a value not
+/// known to be a function, and for a string (the attribute's text, as written).
 #[test]
 fn names_that_are_no_event() {
+    for (source, count) in [
+        ("const go = () => {};\nconst a = <div once={go} online={go} />;", 2),
+        ("const a = <div onfoobar={() => {}} />;", 1),
+        ("let el = <div only={() => {}} />", 1),
+        ("function go() {}\nlet el = <span onfoo={go} />", 1),
+        ("let el = <div onfoo={[() => {}, 1]} />", 1),
+        ("let el = <div {...{ onfoo: () => {} }} />", 1),
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), count, "{source}");
+        for diagnostic in &diagnostics {
+            assert!(diagnostic.suggestions.is_empty(), "{source}");
+            assert!(
+                diagnostic.message.contains("as text, and it never runs"),
+                "{}",
+                diagnostic.message
+            );
+        }
+    }
     for source in [
-        "const go = () => {};\nconst a = <div once={go} online={go} />;",
-        "const a = <div onfoobar={() => {}} />;",
         "const a = <my-el oncustom={() => {}} />;",
-        "let el = <div only={() => {}} />",
+        "const a = <div is=\"my-el\" oncustom={() => {}} />;",
+        "let el = <div only={only} />",
+        "let el = <div only={props.f} />",
+        "let el = <div only=\"() => {}\" />",
+        "let el = <div on:foobar={() => {}} />",
+        "let el = <div onFoobar={() => {}} />",
+        "let el = <Comp onfoobar={() => {}} />",
     ] {
         assert_none(RULE, &unchecked(source));
     }
@@ -677,7 +710,7 @@ fn many_attributes_on_one_element_stay_linear() {
     let renames = |n: usize| {
         let mut source = String::from("const h = () => {};\nconst a = <div\n");
         for index in 0..n {
-            source.push_str(&format!("  onclick{index}={{h}}\n  onmousedown={{h}}\n"));
+            source.push_str(&format!("  onClick{index}={{h}}\n  onmousedown={{h}}\n"));
         }
         source.push_str("/>;\n");
         unchecked(&source)

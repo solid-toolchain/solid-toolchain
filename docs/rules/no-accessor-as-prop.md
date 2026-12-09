@@ -44,3 +44,28 @@ under the project's `render.generate` (`"universal"`, or a tag a `{ dynamic }` l
 out), the output mode the root's Vite config passes Solid's plugin (read where
 `render.generate` is unset), and, the mode unknown, on a lower-case name without a dash that
 no HTML, SVG or MathML element has (`<mesh title={count}>`).
+
+## Functions written as attributes (lane A, 2026-12-09)
+
+eslint-plugin-solid 0.20.1's invalid #2 and #3, proven on Solid 2.0.4 (runtime twins on the
+official compiler and ours: `title` holds `() => "hello"`, the function's source text):
+
+```jsx
+const getTitle = () => "hello";
+<div title={getTitle} />             // reported: a function, written as the value, never called
+<div title={() => "hello"} />        // reported
+function label() { return "a"; }
+<div title={label} />                // reported
+
+<div title={getTitle()} />           // fine
+<div onClick={getTitle} />           // `solid/event-handlers`' (any `on…` name)
+<div ref={getTitle} />               // fine: a ref callback
+<Comp title={getTitle} />            // fine: a component's prop
+<my-el title={getTitle} />           // fine: a custom element's property may hold a function
+<div class={() => "a"} />            // not checked (its helper is not read for a function: a follow-up)
+```
+
+The fact: the value origins (`Origins::holds`: a `function` or class declared, a `const` bound
+to one, never written) or a function or arrow written in place. No fix: whether the author meant
+its result or a handler under another name is not known. TypeScript checks `title` and every
+plain name (TS2322): in a checked file the rule leaves them to it, as for a signal.

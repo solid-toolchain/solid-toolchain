@@ -11,10 +11,12 @@ handler). Solid 2.0.4's dev build warns about the first at run time
 browser, once the code runs); the rule is its static counterpart, in server code's HTML and
 in code that never ran too, narrowed to the names that are events.
 
-**Which names.** A lower-case name is reported only when it is an event Solid's JSX types
+**Which names.** Any lower-case `on…` name holding a function: an event Solid's JSX types
 declare (`onclick`, `oninput`, 143 names) or a React spelling (`ondoubleclick`,
-`onclickcapture`): `once`, `online`, `onfoobar` are attributes the author may mean, not
-reported. **Fixes** only where the rename keeps the author's handler: no spread other than an
+`onclickcapture`), fixed to its handler; any other (`once`, `only`, `onfoobar`: eslint-plugin-solid
+0.20.1's invalid #1 and #18, proven on Solid 2.0.4 by the 2026-12-09 evaluation: the attribute
+holds the arrow's source, a dispatched `foobar` runs nothing) reported with no fix, whatever the
+author meant the name as, but on a custom element (its code may read a property). **Fixes** only where the rename keeps the author's handler: no spread other than an
 object literal on the element (`{...props}` may carry the handler, which `onClick` after it
 would replace, or `onclick` beside it run as well), and not SVG animation events
 (`onbegin`/`onend`/`onrepeat`: Solid binds `onEnd` to `end`, the browser fires `endEvent`, so

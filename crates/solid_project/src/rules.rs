@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 use solid_check::types::{Answer, Ask, ImportedToken, Pending, Question, Settled};
 use solid_check::{ServerOnly, Shared};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
-use solid_semantic::origins::Accessor;
+use solid_semantic::origins::{Accessor, Holds};
 use solid_summary::{ExportKind, Imported};
 use solid_syntax::Module;
 
@@ -42,6 +42,10 @@ pub enum ProjectRule {
     /// through re-exports; no fix, a tuple is not called) or declared in the file itself (an
     /// accessor from Solid's primitives, `solid_check::primitive`: `const [count] =
     /// createSignal(0)`, `createMemo`, ...; fixed to `count()`, decided from the file alone).
+    /// A function written there is the same bug (eslint-plugin-solid's invalid #2 and #3,
+    /// proven on Solid 2.0.4: an attribute holds its source text): a binding the value origins
+    /// know holds one (`const getTitle = () => "a"`, a `function` or class declared), or a
+    /// function or arrow written in place (not on `class` or `style`), reported with no fix.
     ///
     /// It never duplicates TypeScript's check (D12): in a file TypeScript checks
     /// ([`TypeScope`]), only attributes whose value TypeScript accepts are looked at
@@ -66,8 +70,8 @@ impl ProjectRule {
     pub fn description(self) -> &'static str {
         match self {
             ProjectRule::NoAccessorAsProp => {
-                "a signal set as a native element's attribute without being called, where \
-                 TypeScript accepts it"
+                "a signal or a function set as a native element's attribute without being \
+                 called, where TypeScript accepts it"
             }
         }
     }
@@ -239,9 +243,11 @@ impl Gate {
     }
 }
 
-/// An attribute value naming a binding of the file, by syntax.
+/// An attribute value naming a binding of the file, by syntax, or a function written there.
 struct LocalCandidate {
     reference: Option<ReferenceId>,
+    /// The value is a function or arrow expression written in place (`title={() => "a"}`).
+    inline: bool,
     name: String,
     attribute: String,
     tag: String,
@@ -321,6 +327,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                             }
                             self.locals.push(LocalCandidate {
                                 reference: identifier.reference_id.get(),
+                                inline: false,
                                 name: identifier.name.to_string(),
                                 attribute: name,
                                 tag: tag.to_owned(),
@@ -353,6 +360,26 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         format!("{}.{}", object.name, member.property.name),
                         member.property.span,
                     )
+                }
+                // A function written in place: Solid writes it as the value (its source text
+                // as an attribute), never calls it. Not on `class` or `style`, whose helpers
+                // this rule does not read for a function (a follow-up).
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    if name != "class" && name != "style" =>
+                {
+                    if in_server() {
+                        return;
+                    }
+                    self.locals.push(LocalCandidate {
+                        reference: None,
+                        inline: true,
+                        name: String::new(),
+                        attribute: name,
+                        tag: tag.to_owned(),
+                        span: expression.span(),
+                        gate,
+                    });
+                    continue;
                 }
                 _ => continue,
             };
@@ -432,7 +459,8 @@ pub fn collect_uses(
             (scoping.symbol_name(symbol), (&*import.source, imported))
         })
         .collect();
-    if bindings.is_empty() {
+    // A function written as a value needs no import: a module with neither has no candidate.
+    if bindings.is_empty() && !["=>", "function", "class"].iter().any(|word| module.source().contains(word)) {
         return UseCandidates::none();
     }
     let server = || shared.server_code(module, scoping, directive);
@@ -498,7 +526,26 @@ impl UseCandidates {
         let origins = shared.origins(module, scoping);
         let mut found = Vec::new();
         let mut asked = Vec::new();
+        let function = |local: &LocalCandidate, found: &mut Vec<Diagnostic>, asked: &mut Vec<Pending>| {
+            let Some(gate) = local.gate.decide(programs) else {
+                return;
+            };
+            let diagnostic = self.function_diagnostic(local);
+            match gate.map(|name| Question::new(Ask::AcceptsFunction, name)) {
+                None => found.push(diagnostic),
+                Some(gate) => asked.push(Pending::new(
+                    vec![gate],
+                    vec![diagnostic],
+                    Vec::new(),
+                    Vec::new(),
+                )),
+            }
+        };
         for local in &self.locals {
+            if local.inline {
+                function(local, &mut found, &mut asked);
+                continue;
+            }
             let Some(symbol) = local
                 .reference
                 .and_then(|reference| scoping.get_reference(reference).symbol_id())
@@ -506,6 +553,12 @@ impl UseCandidates {
                 continue;
             };
             let accessor = origins.accessor(symbol, imports);
+            // A binding the origins know holds a function (a `function` or class declared, a
+            // `const` bound to one): written as the value, never called.
+            if accessor != Accessor::Yes && origins.holds(symbol) == Some(Holds::Function) {
+                function(local, &mut found, &mut asked);
+                continue;
+            }
             if accessor == Accessor::No
                 || (accessor == Accessor::Unknown && scoping.symbol_flags(symbol).is_import())
             {
@@ -538,6 +591,27 @@ impl UseCandidates {
             }
         }
         (found, asked)
+    }
+
+    /// A function written as an attribute's value: no fix (what the author meant to write is
+    /// not known: its result, or a handler under another name).
+    fn function_diagnostic(&self, found: &LocalCandidate) -> Diagnostic {
+        let what = if found.inline {
+            "This function".to_owned()
+        } else {
+            format!("`{}` is a function:", found.name)
+        };
+        let mut diagnostic = Diagnostic::error(
+            ProjectRule::NoAccessorAsProp.id(),
+            found.span,
+            format!(
+                "{what} as the value of `{attribute}` on `<{tag}>` the function itself is set                  (an attribute holds its source text), never called; write the value it                  returns",
+                attribute = found.attribute,
+                tag = found.tag,
+            ),
+        );
+        diagnostic.severity = self.severity;
+        diagnostic
     }
 
     fn local_diagnostic(&self, found: &LocalCandidate, what: &str) -> Diagnostic {
