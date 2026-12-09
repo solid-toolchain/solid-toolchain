@@ -771,3 +771,116 @@ impl TreeSink for Watched {
         self.dom.maybe_clone_an_option_into_selectedcontent(option);
     }
 }
+
+/// The text a `<textarea>`'s RCDATA `source` leaves, as the HTML parser reads it in the
+/// element (the template's or the document's parser after the start tag, and `innerHTML`'s
+/// fragment parse in the element alike: review 3 of lane B, F1): carriage returns normalized
+/// (`\r\n` and a lone `\r` are `\n`), a NUL replaced (U+FFFD), and a character reference
+/// decoded where its meaning is certain: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`,
+/// or a decimal or hexadecimal one closed by `;` naming a scalar value outside U+0080 to
+/// U+009F (which the parser remaps); an `&` not followed by a letter, a digit or `#` is itself.
+/// `None` where the parser may read otherwise: any other reference (a legacy name matched
+/// without `;`, a name this table lacks), a numeric one it replaces, or an end tag of the
+/// element (`</textarea`, any case), which ends the RCDATA. Linear.
+pub fn rcdata_text(source: &str) -> Option<String> {
+    let lower = source.to_ascii_lowercase();
+    if lower.contains("</textarea") {
+        return None;
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek().is_some_and(|&(_, next)| next == '\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\0' => out.push('\u{fffd}'),
+            '&' => {
+                let rest = &source[at + 1..];
+                let Some(next) = rest.chars().next() else {
+                    out.push('&');
+                    continue;
+                };
+                if next == '#' {
+                    let digits = &rest[1..];
+                    let (hex, digits) = match digits.strip_prefix(['x', 'X']) {
+                        Some(digits) => (true, digits),
+                        None => (false, digits),
+                    };
+                    let end = digits.find(';')?;
+                    let number = &digits[..end];
+                    if number.is_empty()
+                        || !number.chars().all(|digit| {
+                            if hex {
+                                digit.is_ascii_hexdigit()
+                            } else {
+                                digit.is_ascii_digit()
+                            }
+                        })
+                        || number.len() > 8
+                    {
+                        return None;
+                    }
+                    let value = u32::from_str_radix(number, if hex { 16 } else { 10 }).ok()?;
+                    if value == 0 || (0x80..=0x9f).contains(&value) {
+                        return None;
+                    }
+                    out.push(char::from_u32(value)?);
+                    let consumed = 1 + usize::from(hex) + end + 1;
+                    for _ in 0..consumed {
+                        chars.next();
+                    }
+                } else if next.is_ascii_alphanumeric() {
+                    let (name, decoded) = [
+                        ("amp;", '&'),
+                        ("lt;", '<'),
+                        ("gt;", '>'),
+                        ("quot;", '"'),
+                        ("apos;", '\''),
+                        ("nbsp;", '\u{a0}'),
+                    ]
+                    .into_iter()
+                    .find(|(name, _)| rest.starts_with(name))?;
+                    out.push(decoded);
+                    for _ in 0..name.len() {
+                        chars.next();
+                    }
+                } else {
+                    out.push('&');
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod rcdata_tests {
+    use super::rcdata_text;
+
+    #[test]
+    fn decodes_what_is_certain_and_refuses_the_rest() {
+        for (source, text) in [
+            ("y", Some("y")),
+            ("&amp;", Some("&")),
+            ("a&<b", Some("a&<b")),
+            ("<b>x</b>", Some("<b>x</b>")),
+            ("&lt;b&gt;", Some("<b>")),
+            ("&#38;&#x26;", Some("&&")),
+            ("a\r\nb\rc", Some("a\nb\nc")),
+            ("& x &", Some("& x &")),
+            ("&amp", None),
+            ("&copy;", None),
+            ("&#128;", None),
+            ("&#0;", None),
+            ("&#;", None),
+            ("x</TextArea>y", None),
+        ] {
+            assert_eq!(rcdata_text(source).as_deref(), text, "{source}");
+        }
+    }
+}

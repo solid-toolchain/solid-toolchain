@@ -1197,3 +1197,82 @@ pub const STATIC_PHRASING: [&str; 29] = [
     "cite", "q", "kbd", "samp", "var", "time", "data", "br", "wbr", "img", "bdi", "bdo", "dfn",
     "ins", "del", "label",
 ];
+
+/// What a `<textarea>`'s content is written as (review 3 of lane B, F1): the fresh client's
+/// template text and the server's markup after the start tag, as each compiler writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextareaText {
+    /// The DOM template's text (`solid_emit_dom`): JSX text as written (entities kept, `<`
+    /// escaped), a folded insert or a literal default value escaped (`&` and `<`).
+    pub template: String,
+    /// The server's markup, where it is known to write the same characters: JSX text as
+    /// written, a literal default value escaped as the template's; a folded insert only where
+    /// escaping changes nothing (the server writes it raw). `None` otherwise.
+    pub server: Option<String>,
+}
+
+/// A `<textarea>`'s [`TextareaText`]: from the promoted default value (a write of
+/// `ContentKey::TextareaValue`, which replaces the children: a string literal, a folded string
+/// or number), else from its JSX children, each JSX text or a folded static insert (no
+/// element, component, fragment, spread, or expression the compiler leaves to `insert`).
+/// `None` for anything else.
+pub fn textarea_text(
+    element: &crate::Element,
+    effective: &super::Effective,
+) -> Option<TextareaText> {
+    use super::fact::{ContentKey, WritePath, WriteValue};
+    use crate::PlanNode;
+    use solid_html::escape_text_value;
+    let escape_text = |text: &str| text.replace('<', "&lt;");
+    let default = effective.attributes.iter().find_map(|attribute| {
+        attribute
+            .writes
+            .iter()
+            .find(|write| matches!(write.path, WritePath::Content(ContentKey::TextareaValue)))
+    });
+    if let Some(write) = default {
+        let text = match &write.value {
+            WriteValue::Text(text) => {
+                escape_text(&crate::text::trim_jsx_text(&escape_text_value(text)))
+            }
+            WriteValue::Folded(crate::Confident::Str(text)) => escape_text_value(text),
+            WriteValue::Folded(crate::Confident::Num(number)) => {
+                escape_text_value(&solid_semantic::static_value::format_number(*number))
+            }
+            _ => return None,
+        };
+        return Some(TextareaText {
+            server: Some(text.clone()),
+            template: text,
+        });
+    }
+    let mut template = String::new();
+    let mut server = Some(String::new());
+    for child in &element.children {
+        solid_kernel::work::tick();
+        match child {
+            PlanNode::Text { value, .. } => {
+                template.push_str(&escape_text(value));
+                if let Some(server) = &mut server {
+                    server.push_str(value);
+                }
+            }
+            PlanNode::Insert(insert) if !insert.spread && !insert.nothing => {
+                let value = insert.folded.clone()?.into_text();
+                let escaped = escape_text_value(&value);
+                if escaped != value {
+                    server = None;
+                }
+                if let Some(server) = &mut server {
+                    server.push_str(&value);
+                }
+                template.push_str(&escaped);
+            }
+            _ => return None,
+        }
+        if template.len() > MAX_CHILDREN_MARKUP {
+            return None;
+        }
+    }
+    Some(TextareaText { template, server })
+}

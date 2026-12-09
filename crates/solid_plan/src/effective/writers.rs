@@ -369,6 +369,8 @@ pub struct Writers {
     /// What a client's template writes for them when all are static
     /// ([`Writers::static_children`]).
     static_children: Option<String>,
+    /// A `<textarea>`'s content as each compiler writes it ([`Writers::textarea_text`]).
+    textarea_text: Option<super::print::TextareaText>,
 }
 
 /// What the platform or the server writes on the element itself, whether or not an attribute
@@ -511,6 +513,13 @@ impl Writers {
     /// [`Writers::children_markup`]); `None` otherwise.
     pub fn static_children(&self) -> Option<&str> {
         self.static_children.as_deref()
+    }
+
+    /// A `<textarea>`'s content as the client's template and the server's markup write it
+    /// (`print::textarea_text`), for one with a content property (as
+    /// [`Writers::static_children`]); `None` otherwise (review 3 of lane B, F1).
+    pub fn textarea_text(&self) -> Option<&super::print::TextareaText> {
+        self.textarea_text.as_ref()
     }
 
     /// The writers of `sink`; a sink nothing on the element writes has no planned writer, and
@@ -821,6 +830,9 @@ impl Writers {
         {
             writers.children_markup = Some(super::print::children_markup(&element.children));
             writers.static_children = super::print::static_children(tag, &element.children, p_open);
+            if textarea {
+                writers.textarea_text = super::print::textarea_text(element, effective);
+            }
         }
         // Refused forms, which the web transforms report (a universal renderer plans them as
         // written: writers of their own).

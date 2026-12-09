@@ -1829,3 +1829,45 @@ fn a_leading_newline_in_the_children_of_pre_review_b4() {
         );
     }
 }
+
+/// Review 3 of lane B, F1: a `<textarea>`'s RCDATA compared as the parsers decode it, the
+/// compiler's template text (JSX text as written, a folded insert or a default value escaped)
+/// and the server's (raw, a default escaped), a promoted default value a content source.
+#[test]
+fn textarea_rcdata_and_default_values_review3_f1() {
+    // Reported: the texts differ once decoded.
+    for jsx in [
+        "<textarea innerHTML=\"x\">y</textarea>",
+        "<textarea innerHTML=\"x\">&amp;</textarea>",
+        "<textarea innerHTML=\"<b>x</b>\">y</textarea>",
+        "<textarea innerHTML=\"x\" defaultValue=\"y\" />",
+        "<textarea innerHTML={\"\\nx\"}>{\"\\nx\"}</textarea>",
+    ] {
+        for setup in [&JSX, &CLIENT] {
+            let found = kinds(setup, jsx);
+            assert!(
+                found.contains(&"conflict") || found.contains(&"overwritten"),
+                "{jsx}: {found:?}"
+            );
+        }
+    }
+    // Silent: the same text once decoded, no text to overwrite, or a text the facts do not know.
+    for jsx in [
+        "<textarea innerHTML=\"x\">x</textarea>",
+        "<textarea innerHTML=\"&amp;\">&amp;</textarea>",
+        "<textarea innerHTML=\"x\" defaultValue=\"x\" />",
+        "<textarea innerHTML=\"x\">{\"x\"}</textarea>",
+        "<textarea innerHTML=\"&lt;\">{\"<\"}</textarea>",
+        "<textarea innerHTML=\"x\">{y()}</textarea>",
+        "<textarea innerHTML=\"x\" />",
+        "<textarea innerHTML=\"\" />",
+    ] {
+        for setup in [&JSX, &CLIENT] {
+            let found = kinds(setup, jsx);
+            assert!(
+                !found.contains(&"conflict") && !found.contains(&"overwritten"),
+                "{jsx}: {found:?}"
+            );
+        }
+    }
+}

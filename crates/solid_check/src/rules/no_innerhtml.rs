@@ -325,12 +325,14 @@ impl Check for NoInnerhtml {
         for attribute in &found.inner_html {
             not_html(cx, element, tag, attribute);
         }
-        // Once per element: at most one `innerHTML` is the conflicting writer.
+        // Once per element: at most one `innerHTML` is the conflicting writer. A `<textarea>`'s
+        // promoted default value is content as its children are (review 3 of lane B, F1).
+        let textarea = tag.eq_ignore_ascii_case("textarea");
         if !client_dead
             && !found.inner_html.is_empty()
-            && (!element.children.is_empty() || found.children_attribute)
+            && (!element.children.is_empty() || found.children_attribute || textarea)
             && !conflict(cx, element, tag, &found)
-            && !element.children.is_empty()
+            && (!element.children.is_empty() || textarea)
         {
             overwritten(cx, element, tag, &found);
         }
@@ -576,12 +578,38 @@ fn conflict(
     // facts do not prove (an expression child, a component, a dynamic value, nested or
     // attributed markup, an element whose parsing is not ordinary) is silent: the contents may
     // agree.
-    let ChildrenMarkup::Markup(markup) = server_writers.children_markup() else {
-        return false;
+    // A `<textarea>` (review 3 of lane B, F1): the server's markup is its RCDATA, which the
+    // document's parser reads after the start tag (dropping one leading newline), and the
+    // browser's `innerHTML` parses its value as the element's RCDATA: the texts decide.
+    let textarea = tag.eq_ignore_ascii_case("textarea");
+    let server_text = if textarea {
+        let Some(text) = server_writers
+            .textarea_text()
+            .and_then(|text| text.server.as_deref())
+            .and_then(solid_html::content::rcdata_text)
+        else {
+            return false;
+        };
+        // No text, nothing the write overwrites: the element is as empty as a childless one.
+        let text = text.strip_prefix('\n').map_or(text.clone(), str::to_owned);
+        if text.is_empty() {
+            return false;
+        }
+        Some(text)
+    } else {
+        None
     };
-    let differs = |constant: &Const| {
-        content_differs(tag, constant, &markup) == Some(true)
-            && !rebuilt_wrapper_may_agree(tag, constant, &markup)
+    let markup = match server_writers.children_markup() {
+        ChildrenMarkup::Markup(markup) => markup,
+        _ if textarea => Box::default(),
+        _ => return false,
+    };
+    let differs = |constant: &Const| match &server_text {
+        Some(server) => rcdata_value(constant).is_some_and(|value| value != *server),
+        None => {
+            content_differs(tag, constant, &markup) == Some(true)
+                && !rebuilt_wrapper_may_agree(tag, constant, &markup)
+        }
     };
     let proven = match content_value(cx, value) {
         Value::Known(constant) => differs(&constant),
@@ -623,7 +651,7 @@ fn overwritten(
     {
         return;
     }
-    // A `<textarea>` is raw text (RCDATA) to both parsers: see `rcdata_differs` below.
+    // A `<textarea>` is raw text (RCDATA) to both parsers: their decoded texts decide (review 3 of lane B, F1).
     let textarea = tag.eq_ignore_ascii_case("textarea");
     if !ordinary_content(tag) && !textarea {
         return;
@@ -672,9 +700,29 @@ fn overwritten(
     {
         return;
     }
-    // The children are all static: the template holds them, and the write replaces them.
-    let Some(children) = writers.static_children() else {
-        return;
+    // The children are all static: the template holds them, and the write replaces them. A
+    // `<textarea>`'s are its RCDATA text as the compiler writes it, or its promoted default
+    // value (review 3 of lane B, F1), compared below as the parser decodes it.
+    let rcdata = if textarea {
+        let Some(text) = writers
+            .textarea_text()
+            .and_then(|text| solid_html::content::rcdata_text(&text.template))
+        else {
+            return;
+        };
+        // No text, nothing the write overwrites: the element is as empty as a childless one.
+        let text = text.strip_prefix('\n').map_or(text.clone(), str::to_owned);
+        if text.is_empty() {
+            return;
+        }
+        Some(text)
+    } else {
+        None
+    };
+    let children = match (&rcdata, writers.static_children()) {
+        (Some(_), _) => "",
+        (None, Some(children)) => children,
+        (None, None) => return,
     };
     let Some(attribute) = found
         .inner_html
@@ -702,15 +750,15 @@ fn overwritten(
     // Every value leaves another tree than the children (`same_tree`, the fragment parser in
     // the element): what was there is gone, not rewritten the same.
     let differs = |constant: &Const| {
+        if let Some(template) = &rcdata {
+            return rcdata_value(constant).is_some_and(|value| value != *template);
+        }
         let text = match constant {
             Const::Null => "",
             Const::Undefined => "undefined",
             Const::String(text) => &**text,
             Const::Number(_) | Const::Bool(_) | Const::Array(_) => return false,
         };
-        if textarea {
-            return rcdata_differs(text, children);
-        }
         matches!(
             solid_html::content::same_tree(solid_html::content::Context::html(tag), text, children),
             solid_html::content::Tree::Differs
@@ -731,16 +779,18 @@ fn overwritten(
     report_accepted(cx, attribute, diagnostic);
 }
 
-/// Second re-review of B (twin `jsx-leading-newlines`, jsdom, dev and prod): in a `<textarea>`
-/// (RCDATA, to the template's parser after the start tag and to `innerHTML`'s fragment parse in
-/// the element alike) each side leaves at most one text node, its text as written but for
-/// character references, a `\r` (normalized) and a `\0` (replaced), and a `</textarea` that
-/// would end it: neither side holding `&`, `<`, `\r` or `\0`, the trees differ exactly where
-/// the texts do (the empty text leaves no node). `children` has had its leading newline dropped
-/// already (the start tag's; the fragment parse keeps the value's).
-fn rcdata_differs(value: &str, children: &str) -> bool {
-    let plain = |text: &str| !text.contains(['&', '<', '\r', '\0']);
-    plain(value) && plain(children) && value != children
+/// The text `constant`, written as a `<textarea>`'s `innerHTML`, leaves: its RCDATA decoded
+/// (`solid_html::content::rcdata_text`; the fragment parse has no start tag, so a leading
+/// newline stays). `None` for a value whose text JavaScript computes or the parser may read
+/// otherwise.
+fn rcdata_value(constant: &Const) -> Option<String> {
+    let text = match constant {
+        Const::Null => "",
+        Const::Undefined => "undefined",
+        Const::String(text) => &**text,
+        Const::Number(_) | Const::Bool(_) | Const::Array(_) => return None,
+    };
+    solid_html::content::rcdata_text(text)
 }
 
 /// The formatting elements the tree builder keeps in its list of active formatting elements,

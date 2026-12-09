@@ -1426,7 +1426,13 @@ fn over_static_children(
             tag,
             &["option", "optgroup", "ruby", "rb", "rp", "rt", "rtc"],
         )
-        && super::print::static_children(tag, &element.children, p_open).is_some()
+        && if tag.eq_ignore_ascii_case("textarea") {
+            // Its RCDATA text, as the compiler writes it (review 3 of lane B, F1: entities
+            // and escaped folded text included); no `p` or other parser rule moves text.
+            super::print::textarea_text(element, effective).is_some()
+        } else {
+            super::print::static_children(tag, &element.children, p_open).is_some()
+        }
 }
 
 /// Nothing is known of what the element writes or evaluates: inside a `<template>`, whose

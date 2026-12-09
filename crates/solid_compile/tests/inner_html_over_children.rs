@@ -146,3 +146,76 @@ fn a_textarea_holds_its_text_and_the_property_is_written_after_the_clone() {
         );
     }
 }
+
+/// Review 3 of lane B, F1: a `<textarea>`'s text as each compiler writes it, which the render
+/// facts (`solid_plan::effective::print::textarea_text`) model: the DOM template keeps JSX text
+/// as written and escapes a folded insert or a default value (`&`, `<`); the server keeps JSX
+/// text and a folded insert raw (refusing one whose markup would change) and escapes a default.
+#[test]
+fn textarea_template_and_server_text_review3_f1() {
+    use solid_compile::SsrOptions;
+    let built_ins = default_built_ins();
+    let ssr = |source: &str| {
+        let options = TransformOptions {
+            host: Default::default(),
+            server_directive: Some("use server"),
+            filename: Some("a.jsx"),
+            require_import_source: None,
+            tsrx: false,
+            source_map: false,
+            static_marker: "@static",
+            built_ins: &built_ins,
+            lower_show: true,
+            generate: solid_compile::Generate::Ssr(SsrOptions {
+                module_name: "@solidjs/web",
+                hydratable: false,
+                validate: true,
+                wrap_conditionals: true,
+                memo_wrapper: Some("memo"),
+                component_names: false,
+                location_base: None,
+                hoist_props: true,
+                dev: false,
+            }),
+            passes: Default::default(),
+        };
+        transform(source, &options).map(|out| out.code.to_string())
+    };
+    // (source, the DOM template's text, the server's text or `None` where it refuses).
+    let rows: [(&str, &str, Option<&str>); 5] = [
+        (
+            r#"let el = <textarea innerHTML="x">&amp;</textarea>;"#,
+            "`<textarea>&amp;`",
+            Some(r#""<textarea>&amp;</textarea>""#),
+        ),
+        (
+            r#"let el = <textarea innerHTML="x">{"a&<b"}</textarea>;"#,
+            "`<textarea>a&amp;&lt;b`",
+            None,
+        ),
+        (
+            r#"let el = <textarea innerHTML="x" defaultValue="y&<z" />;"#,
+            "`<textarea>y&amp;&lt;z`",
+            Some(r#""<textarea>y&amp;&lt;z</textarea>""#),
+        ),
+        (
+            r#"let el = <textarea innerHTML="x">y</textarea>;"#,
+            "`<textarea>y`",
+            Some(r#""<textarea>y</textarea>""#),
+        ),
+        (
+            r#"let el = <textarea innerHTML="x">{"\ny"}</textarea>;"#,
+            "`<textarea>\ny`",
+            Some(r#""<textarea>\ny</textarea>""#),
+        ),
+    ];
+    for (source, template, server) in rows {
+        let code = dom(source);
+        assert!(code.contains(template), "{source}: {code}");
+        match (ssr(source), server) {
+            (Ok(code), Some(server)) => assert!(code.contains(server), "{source}: {code}"),
+            (Err(_), None) => {}
+            (out, _) => panic!("{source}: {:?}", out.map_err(|error| error.message)),
+        }
+    }
+}
