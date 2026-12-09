@@ -374,6 +374,11 @@ impl CheckCx<'_, '_> {
                             // A read hook the module's own code may install (another
                             // module's is the premise, as before).
                             watched: self.reaches_instrumentation(Premise::Read),
+                            // Lane B, item 1: a timer's read of a key's node runs no hook
+                            // where the host proves the read premise and the module's own
+                            // code reaches none.
+                            reads_unhooked: self.uninstrumented(Premise::Read)
+                                && !self.reaches_instrumentation(Premise::Read),
                         },
                         &|group| self.intrinsics().intact(group),
                     )

@@ -598,6 +598,11 @@ pub struct Attests {
     /// a facade's re-export, an escaped import name): a read hook it installs runs at every
     /// read ([`Completion::templates`]' `hooked`).
     pub watched: bool,
+    /// The host proves Solid 2.0.4's read premise ([`crate::instrumentation::Premise::Read`]:
+    /// no module of the program installs a read hook, `DEV.hooks.onRead` among them) and the
+    /// module reaches none by its own code: a read of a key's node, made from an empty stack,
+    /// runs no code ([`Items::close_timer_reads`]).
+    pub reads_unhooked: bool,
 }
 
 /// What `createComponent` relies on to call a component at once ([`Completion::renders`]) (Solid 2.0.4's client build:
@@ -1168,6 +1173,7 @@ impl Completion {
             effect_wrapper,
             observed,
             watched,
+            reads_unhooked,
         } = attests;
         let count = calls.functions().len();
         let mut items = Items {
@@ -1181,6 +1187,7 @@ impl Completion {
             hoist: None,
             meta_env,
             observed,
+            reads_unhooked,
             components,
             arguments: Vec::new(),
             intact,
@@ -1280,11 +1287,13 @@ impl Completion {
             callees: FxHashSet::default(),
             nested_code: 0,
             store_reads: Vec::new(),
+            timer_reads: Vec::new(),
         };
         items.record.walked[FnId::MODULE.index()] = true;
         items.visit_program(program);
         items.close_views();
         items.close_store_reads();
+        items.close_timer_reads(program);
         items.close_deep_writes();
         items.close_dynamics();
         items.close_providers();
@@ -3077,6 +3086,8 @@ struct Items<'w> {
     meta_env: bool,
     /// [`Attests::observed`].
     observed: bool,
+    /// [`Attests::reads_unhooked`].
+    reads_unhooked: bool,
     /// The host attests an output whose components' tags may complete ([`Completion::of`]).
     components: bool,
     /// The starts of the reads of an unresolved `arguments`.
@@ -3224,6 +3235,10 @@ struct Items<'w> {
     /// The steps of the module's own code an untracked store read makes, by index in its
     /// items ([`Items::close_store_reads`]).
     store_reads: Vec<(usize, SymbolId, CompactStr, StoreStep)>,
+    /// The reads of a seed's key in a timer's callback ([`Items::timer_callback`]): the
+    /// function, the getter step's index in its items, the store and the key
+    /// ([`Items::close_timer_reads`]).
+    timer_reads: Vec<(FnId, usize, SymbolId, CompactStr)>,
 }
 
 /// A seed key's literal ([`Items::seed_literals`]).
@@ -3456,14 +3471,52 @@ impl Items<'_> {
             && let Some(index) = self.record.items[FnId::MODULE.index()].len().checked_sub(1)
         {
             self.store_reads.push((index, symbol, key, step));
+            return;
         }
+        // A timer's callback: only the read itself (a getter step), never what the
+        // assignment does after it.
+        if matches!(step, StoreStep::Read | StoreStep::Converted)
+            && let Some(Some(function)) = self.stack.last().copied()
+            && self.timer_callback(function)
+            && !member.optional()
+            && let Some(key) = static_key(member)
+            && !matches!(&*key, "constructor" | "prototype" | "__proto__")
+            && let Expression::Identifier(object) = member.object()
+            && let Some(symbol) = self.symbol(object)
+            && self.seeds.contains_key(&symbol)
+            && let Some(index) = self.record.items[function.index()].len().checked_sub(1)
+            && self.record.items[function.index()][index].span == member.span()
+            && matches!(
+                self.record.items[function.index()][index].hazard,
+                Hazard::Always(Kind::Getter)
+            )
+        {
+            self.timer_reads
+                .push((function, index, symbol, CompactStr::from(&*key)));
+        }
+    }
+
+    /// Whether `function` is a timer's callback the module never calls (`Calls::when`:
+    /// `Scheduled::Timer`, no site of its own), neither `async` nor a generator: where the
+    /// host's timers are native (fact F4, [`Builtin::Timer`]), the event loop enters it on an
+    /// empty stack, where Solid 2.0.4 has restored its `context`, `tracking`, `strictRead` and
+    /// verdict window in `finally`s.
+    fn timer_callback(&self, function: FnId) -> bool {
+        function != FnId::MODULE
+            && self.calls.when(function)
+                == crate::calls::When::Scheduled(crate::calls::Scheduled::Timer)
+            && self.calls.sites(function).is_empty()
+            && !self.calls.get(function).deferred
     }
 
     /// A plain read of a seed's key (`store.key`, `store["key"]`): the getter step just pushed
     /// for it, recorded for [`Items::close_store_reads`].
     fn store_read(&mut self, expression: &Expression<'_>) {
+        let Some(Some(function)) = self.stack.last().copied() else {
+            return;
+        };
         if let Some(member) = expression.as_member_expression()
-            && self.record.items[FnId::MODULE.index()]
+            && self.record.items[function.index()]
                 .last()
                 .is_some_and(|item| {
                     item.span == member.span()
@@ -3554,6 +3607,74 @@ impl Items<'_> {
             };
             if closed && fits {
                 self.record.items[FnId::MODULE.index()][index].hazard = Hazard::StoreWrite(proven);
+            }
+        }
+    }
+
+    /// Proves the reads [`Items::timer_reads`] recorded in a timer's callback (lane B, the
+    /// read of a compound or logical write: `setInterval(() => { state.count += 2; })`). Code
+    /// that ran before the callback may have read the key tracked (a node exists: core's
+    /// `read()` serves it), so the module-body proof ([`Items::close_store_reads`]) does not
+    /// carry over; this one rests on what can never change the node:
+    ///
+    /// - the store is closed module-wide ([`StoreUses`]): its setter never referenced and
+    ///   every reference of it, in any function, JSX and classes included, the object of a
+    ///   static member (no `?.`, never called, not `constructor`, `prototype` or `__proto__`):
+    ///   no raw value of the root handed out, no setter, so nothing ever writes the key; its
+    ///   node (if any) is a plain signal never pending, never errored, never held, holding the
+    ///   seed's primitive literal;
+    /// - the callback is entered on an empty stack ([`Items::timer_callback`], F4's
+    ///   [`Builtin::Timer`]): Solid's `context` is `null`, no verdict window or strict-read
+    ///   label is open, so `read()` serves the node's value (a hydration snapshot is served only
+    ///   to a reader under a snapshot scope);
+    /// - no read hook runs ([`Attests::reads_unhooked`]: `DEV.hooks.onRead`), no diagnostics
+    ///   listener may throw ([`Attests::observed`]), and F4 vouches for what development's
+    ///   foreign and post-await checks run ([`STORE_READ`], [`STORE_WRITE`]).
+    ///
+    /// The key must hold a primitive literal in the seed (its read wraps nothing). Twins
+    /// `ITEM1` (`solid_equiv` `store_writes`: `item1_twins`, `item1_twins_hydrated`), client,
+    /// fresh hydratable and real hydration, development and production.
+    fn close_timer_reads(&mut self, program: &Program<'_>) {
+        let reads = std::mem::take(&mut self.timer_reads);
+        if reads.is_empty() {
+            return;
+        }
+        let proven = !self.observed
+            && self.reads_unhooked
+            && self.intact(&[Builtin::Timer])
+            && self.intact(STORE_READ)
+            && self.intact(STORE_WRITE);
+        if !proven {
+            return;
+        }
+        let mut uses = StoreUses {
+            scoping: self.scoping,
+            seeds: &self.seeds,
+            members: FxHashMap::default(),
+            callees: FxHashSet::default(),
+        };
+        uses.visit_program(program);
+        let StoreUses {
+            members, callees, ..
+        } = uses;
+        for (function, index, store, key) in reads {
+            solid_kernel::work::tick();
+            let closed = self.seeds.get(&store).is_some_and(|setter| {
+                setter
+                    .is_none_or(|setter| self.scoping.get_resolved_reference_ids(setter).is_empty())
+            }) && {
+                let references = self.scoping.get_resolved_reference_ids(store);
+                members.get(&store).is_some_and(|spans| {
+                    spans.len() == references.len()
+                        && spans.iter().all(|span| !callees.contains(span))
+                })
+            };
+            let primitive = self
+                .seed_literals
+                .get(&(store, key))
+                .is_some_and(|seeded| seeded.primitive);
+            if closed && primitive {
+                self.record.items[function.index()][index].hazard = Hazard::StoreWrite(true);
             }
         }
     }
@@ -7280,4 +7401,62 @@ pub fn plain_object(object: &ObjectExpression<'_>) -> bool {
         ObjectPropertyKind::MethodProperty(_) => false,
         ObjectPropertyKind::SpreadProperty(_) => false,
     })
+}
+
+/// Every use of a store of [`Items::seeds`] in the module, for [`Items::close_timer_reads`]:
+/// by store, the spans of the static members (no `?.`, a static key or a string literal one,
+/// not `constructor`, `prototype` or `__proto__`) whose object is a reference of it, anywhere;
+/// and every callee's span (a call's, a `new`'s, a tagged template's).
+struct StoreUses<'s> {
+    scoping: &'s Scoping,
+    seeds: &'s FxHashMap<SymbolId, Option<SymbolId>>,
+    members: FxHashMap<SymbolId, Vec<(u32, u32)>>,
+    callees: FxHashSet<(u32, u32)>,
+}
+
+impl StoreUses<'_> {
+    fn callee(&mut self, callee: &Expression<'_>) {
+        let span = match callee.get_inner_expression() {
+            Expression::ChainExpression(chain) => chain.expression.span(),
+            inner => inner.span(),
+        };
+        self.callees.insert((span.start, span.end));
+    }
+}
+
+impl<'a> Visit<'a> for StoreUses<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.callee(&call.callee);
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.callee(&new.callee);
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+        self.callee(&tagged.tag);
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
+        if !member.optional()
+            && let Expression::Identifier(object) = member.object()
+            && let Some(symbol) = object
+                .reference_id
+                .get()
+                .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            && self.seeds.contains_key(&symbol)
+            && let Some(key) = static_key(member)
+            && !matches!(&*key, "constructor" | "prototype" | "__proto__")
+        {
+            let span = member.span();
+            self.members
+                .entry(symbol)
+                .or_default()
+                .push((span.start, span.end));
+        }
+        walk::walk_member_expression(self, member);
+    }
 }

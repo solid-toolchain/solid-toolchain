@@ -164,7 +164,9 @@ fn writes_in_timers() {
         // A compound or logical write reads the key through the `get` trap before its trap
         // runs: in a timer's callback a tracked read may have made the key's node, whose
         // read runs core's `read()` (devtools hooks, hydration snapshots): not proven to
-        // complete, so the write is not proven to reach its trap (review B1).
+        // complete, so the write is not proven to reach its trap (review B1) under a host
+        // that does not prove the read premise; where it does, the first is reported and
+        // the second never writes (`timer_compound_and_logical_reach_the_trap_item1`).
         ("setInterval(() => { state.count += 2; }, 10);", &[]),
         ("setInterval(() => { state.flag ||= false; }, 10);", &[]),
         (
@@ -2869,5 +2871,74 @@ fn deep_writes_and_folded_keys_review4() {
         ("{ a: { v: 0 }, m: 0 }", "s.a.v = 1;\nexport { s };\n", &[]),
     ] {
         assert_eq!(store(seed, code), expected, "{seed} {code}");
+    }
+}
+
+/// Lane B, item 1 (main's reports restored where the read is proven): a compound or logical
+/// write in a timer's callback reads the key first, possibly through a node a tracked read made
+/// (core's `read()`). Where the host proves the read premise (no read hook in the program),
+/// the store is closed module-wide (setter never referenced, every reference a static member,
+/// JSX included) and the key holds a primitive literal, the read serves the seed's value and
+/// the write reaches the trap (twin `item 1: timer compound and logical over a node`, client
+/// and hydration). A logical write that short-circuits never reaches it: silent.
+#[test]
+fn timer_compound_and_logical_reach_the_trap_item1() {
+    for (registration, expected) in [
+        (
+            "setInterval(() => { state.count += 2; }, 10);",
+            &["state.count"][..],
+        ),
+        // `flag` is seeded `true` and nothing can change it: `||=` never writes (no warning).
+        ("setInterval(() => { state.flag ||= false; }, 10);", &[]),
+        (
+            "setInterval(() => { state.flag &&= false; }, 10);",
+            &["state.flag"],
+        ),
+        ("setTimeout(() => { state.count -= 1; });", &["state.count"]),
+        // Nested reads, a nested member called: the root's keys stay the seed's.
+        (
+            "setTimeout(() => { state.count -= 1; });\nexport const f = () => [state.user.name.toString(), state.list.at(0)];",
+            &["state.count"],
+        ),
+        ("setTimeout(() => { state.count ??= 1; });", &[]),
+        // The first write only: the trap's write is not proven to complete in a timer.
+        (
+            "setInterval(() => { state.count += 2; state.flag &&= false; }, 10);",
+            &["state.count"],
+        ),
+    ] {
+        let source = format!(
+            "{STORE}{registration}\nexport const App = () => <p>{{state.count}}{{String(state.flag)}}</p>;\n"
+        );
+        assert_eq!(attested(&source), expected, "{registration}");
+        // An unknown host (the read premise unproven: another module may install
+        // `DEV.hooks.onRead`): silent.
+        assert_eq!(reported(&source), Vec::<String>::new(), "{registration}");
+    }
+    // What keeps it silent: the setter referenced, a non-member use of the store, a member
+    // called, a key holding no primitive, the module reaching a read hook, an `async` callback.
+    for source in [
+        format!(
+            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const reset = () => setState(\"count\", 0);\n"
+        ),
+        format!(
+            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const App = () => <p {{...state}} />;\n"
+        ),
+        format!(
+            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state.list();\n"
+        ),
+        format!(
+            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state?.count;\n"
+        ),
+        format!("{STORE}setInterval(() => {{ state.user += 2; }}, 10);\n"),
+        format!(
+            "import {{ setReadWatch }} from \"solid-js\";\n{STORE}setReadWatch(() => {{}});\nsetInterval(() => {{ state.count += 2; }}, 10);\n"
+        ),
+        format!("{STORE}setInterval(async () => {{ state.count += 2; }}, 10);\n"),
+        format!(
+            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const leak = () => state;\n"
+        ),
+    ] {
+        assert_eq!(attested(&source), Vec::<String>::new(), "{source}");
     }
 }

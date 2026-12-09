@@ -330,6 +330,20 @@ impl Check for NoStoreMutationOutsideSetter {
                     write.path.is_none()
                         && timers.contains(&calls.enclosing(write.target.start))
                         && completes_operation(cx, &closure, &kinds, &uses, write, true)
+                        // A logical assignment writes only where its read does not
+                        // short-circuit it (`state.flag ||= false` over a seeded `true` never
+                        // reaches the trap: no warning, nothing to report).
+                        && write.logical.is_none_or(|operator| {
+                            writes_through(
+                                cx,
+                                &closure,
+                                &seeds,
+                                member_reads,
+                                called,
+                                write,
+                                operator,
+                            )
+                        })
                 })
                 .map(|write| (write.target, write.span, write.store))
                 .collect()

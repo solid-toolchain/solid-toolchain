@@ -211,9 +211,10 @@ const [state, setState] = createStore({ count: 1, name: "" });
 setTimeout(() => { state.count += 2; state.name ||= "x"; });
 export const App = () => <p />;
 export const result = () => [state.count, state.name];"#,
-        // Review B1: the write's own read runs first, in a timer, after code that may have read
-        // the store tracked (a node: core's `read()` and its hooks, not proven): silent.
-        reported: false,
+        // Review B1 / lane B item 1: the write's own read runs first, in a timer; the host here
+        // proves the read premise and the store is closed, so the read serves the seed's
+        // literal and the first write is reported (the second is not proven to be reached).
+        reported: true,
         value: "[1,\"\"]",
         landed: false,
     },
@@ -1047,6 +1048,195 @@ fn review4_twins() {
         }
         if twin.reports.len() != twin.warnings {
             failures.push(format!("{}: a report per warning", twin.name));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Lane B, item 1: main's timer reports of a compound and a logical write, restored where the
+/// read is proven. Each store key is read tracked by `App` first (a node exists: core's
+/// `read()` serves the timer's read), the setter is never referenced, the key a primitive
+/// literal. A report is a write development warns about, once; a logical write that
+/// short-circuits writes nothing and warns nothing (silent).
+const ITEM1: &[Twin] = &[
+    Twin {
+        name: "item 1: interval compound over a node",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0, list: [1], user: { name: "a" }, flag: true });
+setInterval(() => { state.count += 2; }, 10);
+export const App = () => <p data-x="">{state.count}{String(state.flag)}</p>;
+export const result = () => [state.count, state.flag];"#,
+        reports: &["state.count"],
+        warnings: 1,
+        throws: false,
+        value: "[0,true]",
+    },
+    Twin {
+        name: "item 1: interval logical or over a seeded true",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0, list: [1], user: { name: "a" }, flag: true });
+setInterval(() => { state.flag ||= false; }, 10);
+export const App = () => <p data-x="">{state.count}{String(state.flag)}</p>;
+export const result = () => [state.count, state.flag];"#,
+        reports: &[],
+        warnings: 0,
+        throws: false,
+        value: "[0,true]",
+    },
+    Twin {
+        name: "item 1: interval logical and over a seeded true",
+        source: r#"import { createStore } from "solid-js";
+const [state, setState] = createStore({ count: 0, list: [1], user: { name: "a" }, flag: true });
+setInterval(() => { state.flag &&= false; }, 10);
+export const App = () => <p data-x="">{state.count}{String(state.flag)}</p>;
+export const result = () => [state.count, state.flag];"#,
+        reports: &["state.flag"],
+        warnings: 1,
+        throws: false,
+        value: "[0,true]",
+    },
+    Twin {
+        name: "item 1: timeout compound after a tracked read",
+        source: r#"import { createStore, createMemo } from "solid-js";
+const [state] = createStore({ count: 1 });
+setTimeout(() => { state.count -= 1; });
+export const App = () => { const doubled = createMemo(() => state.count * 2); return <p>{doubled()}</p>; };
+export const result = () => state.count;"#,
+        reports: &["state.count"],
+        warnings: 1,
+        throws: false,
+        value: "1",
+    },
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn item1_twins() {
+    let cases: Vec<(&str, &str)> = ITEM1.iter().map(|twin| (twin.name, twin.source)).collect();
+    let mut failures = Vec::new();
+    for dev in [false, true] {
+        let build = if dev { "development" } else { "production" };
+        for (twin, ran) in ITEM1.iter().zip(run_cases(dev, &cases)) {
+            let name = twin.name;
+            if !ran.errors.is_empty() {
+                failures.push(format!("{name} ({build}): errors {:?}", ran.errors));
+            }
+            if ran.value.as_deref() != Some(twin.value) {
+                failures.push(format!(
+                    "{name} ({build}): result {:?}, declared {}",
+                    ran.value, twin.value
+                ));
+            }
+            if dev && ran.warnings.len() != twin.warnings {
+                failures.push(format!(
+                    "{name}: {} warnings, declared {}",
+                    ran.warnings.len(),
+                    twin.warnings
+                ));
+            }
+        }
+    }
+    for twin in ITEM1 {
+        let reports = reported(twin.source);
+        if reports != twin.reports {
+            failures.push(format!("{}: reports {reports:?}", twin.name));
+        }
+        if twin.reports.len() != twin.warnings {
+            failures.push(format!("{}: a report per warning", twin.name));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`ITEM1`] with a server render (`runner/modes.cjs`): each twin compiled for the DOM
+/// (`client`: `render`), DOM hydratable (`hydrate`: a fresh `render`; `rehydrate`: `hydrate`
+/// over the markup the SSR hydratable build rendered), development and production. Each client
+/// run logs the store's value and the paragraph's text once the timers ran, and how many
+/// `STORE_WRITE_OUTSIDE_SETTER` warnings development gave: the same as without hydration (a
+/// hydration snapshot is served only to a reader under a snapshot scope, never a timer's).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn item1_twins_hydrated() {
+    const CLIENT: &str = "\nimport { createComponent as __cc, flush as __fl } from \"solid-js\";\nimport { render as __render, hydrate as __hydrate } from \"@solidjs/web\";\nlet __w = 0;\nconst __warn = console.warn;\nconsole.warn = (...a) => { if (a.map(String).join(\" \").includes(\"STORE_WRITE_OUTSIDE_SETTER\")) __w++; };\ntry { @RENDER@; __fl(); } catch (__e) { m(\"error:\" + (__e && __e.message)); } finally { globalThis.done = new Promise((resolve) => setTimeout(resolve, 60)).then(() => { __fl(); m(\"v:\" + JSON.stringify(result())); m(\"text:\" + document.querySelector(\"p\").textContent); m(\"warnings:\" + __w); }); }\n";
+    const SERVER: &str = "\nimport { createComponent as __cc } from \"solid-js\";\nimport { renderToString as __rts } from \"@solidjs/web\";\ntry { m(\"html:\" + __rts(() => __cc(App, {}))); } catch (__e) { m(\"error:\" + (__e && __e.message)); }\n";
+    let mut input = Vec::new();
+    for twin in ITEM1 {
+        let fresh = CLIENT.replace("@RENDER@", "__render(() => __cc(App, {}), document.body)");
+        let hydrate = CLIENT.replace(
+            "@RENDER@",
+            "__hydrate(() => __cc(App, {}), document.getElementById(\"root\"))",
+        );
+        for (env, side) in [("production", "ours"), ("development", "ours+dev=true")] {
+            let backend = Backend::parse(side).unwrap();
+            let compile = |mode: Mode, footer: &str| {
+                let code = backend
+                    .compile(twin.name, "probe.jsx", twin.source, mode)
+                    .unwrap_or_else(|error| panic!("{}: {error}", twin.name));
+                format!("{code}{footer}")
+            };
+            input.push(serde_json::json!({
+                "key": twin.name,
+                "env": env,
+                "client": compile(Mode::Dom, &fresh),
+                "hydrate": compile(Mode::DomHydratable, &fresh),
+                "server": compile(Mode::Ssr, SERVER),
+                "ssr": compile(Mode::SsrHydratable, SERVER),
+                "rehydrate": compile(Mode::DomHydratable, &hydrate),
+            }));
+        }
+    }
+    let mut child = std::process::Command::new("node")
+        .arg(runner_dir().join("modes.cjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(serde_json::to_string(&input).unwrap().as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let marks = |value: &serde_json::Value, field: &str| -> Vec<String> {
+        value[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut failures = Vec::new();
+    for (index, result) in results.iter().enumerate() {
+        let twin = &ITEM1[index / 2];
+        let env = result["env"].as_str().unwrap();
+        let errors = marks(result, "errors");
+        if !errors.is_empty() {
+            failures.push(format!("{} ({env}): errors {errors:?}", twin.name));
+        }
+        let warnings = if env == "development" {
+            twin.warnings
+        } else {
+            0
+        };
+        for build in ["client", "hydrate", "rehydrate"] {
+            let ran = marks(result, build);
+            let value = format!("v:{}", twin.value);
+            let warned = format!("warnings:{warnings}");
+            if !ran.contains(&value) || !ran.contains(&warned) {
+                failures.push(format!(
+                    "{} ({env}, {build}): {ran:?}, declared {value} {warned}",
+                    twin.name
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
