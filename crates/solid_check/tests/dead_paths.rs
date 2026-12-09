@@ -147,12 +147,12 @@ shards! {
 
 /// Every other rule, report only: how many dead-path mutants each still reports in (what is
 /// left of this class of false report). Never fails, unless a rule panics on a mutant.
-/// Ignored in the debug runs (ten minutes of CI's four cores there): ci.yml's
-/// `solid-equiv (…, 1/2)` job runs it in the release build and prints the report;
+/// Ignored in the debug runs (ten minutes of CI's four cores there): the nightly
+/// workflow (.github/workflows/nightly.yml) runs it in the release build, the report in its summary;
 /// locally `cargo nextest run --release -p solid_check --test dead_paths --run-ignored only
 /// --no-capture`.
 #[test]
-#[ignore = "report only, minutes in a debug build: run in release (ci.yml's solid-equiv 1/2 job)"]
+#[ignore = "report only, minutes in a debug build: run in release (nightly.yml)"]
 fn unflagged_rules_on_dead_paths() {
     for meta in solid_check::REGISTRY {
         let rule = meta.check.rule();

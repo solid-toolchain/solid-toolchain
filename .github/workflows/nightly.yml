@@ -1,0 +1,62 @@
+name: nightly (reports)
+
+# The report-only checks: they assert nothing a pull request could regress, so no pull request
+# or merge waits for them. Each night on main, and on demand:
+#
+#   gh workflow run nightly.yml
+#
+# - the dead-path harness over the rules that do not declare `Needs::executes`
+#   (crates/solid_check/tests/dead_paths.rs, `unflagged_rules_on_dead_paths`, ignored in every
+#   other run): how many dead-path mutants each rule still reports in, in this job's summary.
+#   It fails only where a rule panics on a mutant.
+
+on:
+  schedule:
+    # 03:23 UTC each day, on the default branch.
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NEXTEST_PROFILE: ci
+
+jobs:
+  dead-paths:
+    name: dead paths of the unflagged rules (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # Only the pinned toolchain: rust-cache's key hashes every installed one, and the runner
+      # images differ in what they preinstall.
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+          rustup toolchain list | cut -d' ' -f1 | grep -vxF "$pinned" | xargs -r -n1 rustup toolchain uninstall
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: nightly-dead-paths
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: The report (release build)
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p solid_check --release --test dead_paths \
+            --run-ignored only --no-capture 2>&1 | tee "$RUNNER_TEMP/dead-paths.log"
+          {
+            echo "### Dead paths of the unflagged rules"
+            echo
+            echo '```'
+            grep -E '^solid/' "$RUNNER_TEMP/dead-paths.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
