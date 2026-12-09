@@ -321,7 +321,11 @@ pub struct RenderConfig {
     /// ([`crate::instrumentation::INERT`]), none by a dynamic access. What a module's own code
     /// may install it sees itself; this says that no other module installs one before or while
     /// it runs, so Solid's warnings and reads run no user code and every compute function is
-    /// called as written. Only `Known(true)` attests anything; no host infers it.
+    /// called as written. It also says no module changes a built-in prototype, static or the
+    /// global object a Solid read may reach (review 3 of lane B, B2 and B3). Only `Known(true)`
+    /// attests anything: the CLI host proves it (`solid_project::instrumentation::program`,
+    /// over the root's Vite config and installed packages); the napi and LSP hosts leave it
+    /// Unknown, as does every host where a package is not installed.
     pub uninstrumented: Known<bool>,
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
