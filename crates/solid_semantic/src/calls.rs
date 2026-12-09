@@ -530,6 +530,10 @@ pub struct Host {
     pub bundled: bool,
     /// Why [`Host::redirected`] is not empty (the first reason met); `None` when it is.
     pub unproven: Option<Unproven>,
+    /// Solid's transform compiles the module whatever `@jsx…` pragma it holds
+    /// (`RenderConfig::pragma_ignored`, review 3 F1): a pragma then overrides no
+    /// [`Host::solid_jsx`].
+    pub pragma_ignored: bool,
 }
 
 /// Why a host proves no Solid identity ([`Host::unproven`]).
@@ -606,6 +610,7 @@ impl Host {
         redirected: Redirected(0),
         bundled: false,
         unproven: None,
+        pragma_ignored: false,
     };
     /// A Solid 2.0.4 project: what a check host is by premise (Solid 1.x is out of scope).
     pub const SOLID: Host = Host {
@@ -614,6 +619,7 @@ impl Host {
         redirected: Redirected(0),
         bundled: false,
         unproven: None,
+        pragma_ignored: false,
     };
 
     /// This host, its JSX another runtime's where `elsewhere` (the project host's
@@ -622,6 +628,12 @@ impl Host {
         if elsewhere {
             self.solid_jsx = false;
         }
+        self
+    }
+
+    /// This host, its pragmas ignored where `ignored` ([`Host::pragma_ignored`]).
+    pub fn pragma_ignored(mut self, ignored: bool) -> Host {
+        self.pragma_ignored = ignored;
         self
     }
 
@@ -1765,7 +1777,9 @@ impl Calls {
             recorder: function_use::Recorder::default(),
             script: !program.source_type.is_module(),
             host: Host {
-                solid_jsx: host.solid_jsx && !pragma && !host.redirected.contains("@solidjs/web"),
+                solid_jsx: host.solid_jsx
+                    && (!pragma || host.pragma_ignored)
+                    && !host.redirected.contains("@solidjs/web"),
                 ..host
             },
             functions: vec![FnInfo {

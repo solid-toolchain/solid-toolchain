@@ -692,6 +692,9 @@ impl<'o> TransformOptions<'o> {
             // The compile's own: what the analysis reads is what it compiles with.
             static_marker: Known::Known(self.static_marker.to_owned()),
             built_ins: Known::Known(self.built_ins.to_vec()),
+            // This compile transforms the module whatever `@jsx…` pragma it holds unless
+            // `requireImportSource` is set (review 3 F1).
+            pragma_ignored: Known::Known(self.require_import_source.is_none()),
             // The build this compile is for: a DOM compile is the client build's (the Vite
             // plugin compiles for the DOM only in its client environment, which resolves
             // Solid's browser entries), an SSR compile the server build's. A universal

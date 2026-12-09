@@ -39,12 +39,22 @@ describe("solid/validate-jsx-nesting", () => {
     expect(codes).not.toContain("solid/validate-jsx-nesting");
   });
 
-  test("silent: valid templates, inserted elements, attribute-held parses, other runtimes, universal output", () => {
+  // Review 3 F1: with `requireImportSource` unset the compile builds the template whatever
+  // pragma the module holds (`@solidjs/compiler` 2.0.3 prints `<p><div>`), so the rule reports
+  // it; with it set, a module naming another source is not compiled, nor checked.
+  test("another runtime's pragma: checked unless requireImportSource skips the module", () => {
+    const source = `/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;\n`;
+    expect(shown(source, compiler.check(source, { filename: "a.jsx", rules })).length).toBe(1);
+    expect(
+      shown(source, compiler.check(source, { filename: "a.jsx", requireImportSource: "@solidjs/web", rules }))
+    ).toEqual([]);
+  });
+
+  test("silent: valid templates, inserted elements, attribute-held parses, universal output", () => {
     for (const source of [
       `export const A = (c) => <p>{c && <div />}</p>;\n`,
       `export const A = () => <table><tbody><tr><td /></tr></tbody></table>;\n`,
       `export const A = () => <math><annotation-xml encoding="text/html"><div /></annotation-xml></math>;\n`,
-      `/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;\n`,
     ]) {
       expect(shown(source, compiler.check(source, { filename: "a.jsx", rules }))).toEqual([]);
     }

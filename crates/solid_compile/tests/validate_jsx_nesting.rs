@@ -227,9 +227,6 @@ fn silent_where_the_parser_may_keep_it_or_nothing_renders_it() {
         "export const A = () => <math><annotation-xml Encoding=\"TEXT/HTML\"><div>Live</div></annotation-xml></math>;",
         "export const A = () => <table><input type=\"hidden\" /></table>;",
         "export const A = () => <table><input type=\"HIDDEN\" /></table>;",
-        // Another JSX runtime: no HTML template.
-        "/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;",
-        "/** @jsx h */\nimport { h } from 'preact';\nexport const A = () => <p><div /></p>;",
         // Through a component.
         "const C = (p: any) => p.children;\nexport const A = () => <p><C><div /></C></p>;",
         // No build renders it: a function nothing calls, a branch the client never takes.
@@ -437,6 +434,30 @@ fn a_closed_spread_on_an_input_in_a_table() {
     for source in silent_on_the_server {
         for (name, generate) in &WEB[2..] {
             assert!(reported(source, generate()).is_empty(), "{name}: {source}");
+        }
+    }
+}
+
+/// Review 3 F1: with `requireImportSource` unset, Solid's compile builds the template whatever
+/// `@jsx…` pragma the module holds (`@solidjs/compiler` 2.0.3 and the Babel plugin 2.0.3 print
+/// `<p><div>` for both rows), so the parse that breaks it is reported in every web mode; with
+/// `requireImportSource` set, a module naming another source is not compiled, nor checked.
+#[test]
+fn a_foreign_pragma_under_solid_s_compile() {
+    for source in [
+        "/** @jsxImportSource preact */\nexport const A = () => <p><div /></p>;",
+        "/** @jsx h */\nimport { h } from 'preact';\nexport const A = () => <p><div /></p>;",
+    ] {
+        for (name, generate) in WEB {
+            assert_eq!(
+                reported(source, generate()),
+                ["<p><div /></p>"],
+                "{name}: {source}"
+            );
+            let built_ins = solid_compile::default_built_ins();
+            let mut options = options(generate(), &built_ins);
+            options.require_import_source = Some("@solidjs/web");
+            assert!(reports(source, &options).is_empty(), "{name}: {source}");
         }
     }
 }

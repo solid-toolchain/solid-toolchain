@@ -153,6 +153,11 @@ impl Check for NoStoreMutationOutsideSetter {
         "a write to a Solid store's read proxy (`state.key = value`, `delete state.key`) in a client timer's callback, where no setter is open and Solid 2 ignores it (only where TypeScript accepts the write)"
     }
 
+    /// Review 3 F1: a write to Solid's store proxy, ignored whoever compiles the JSX.
+    fn premise_outside_jsx(&self) -> bool {
+        true
+    }
+
     fn needs(&self) -> Needs {
         // The coverage and rejection questions (`Ask::Checked`, `Ask::Rejected`); a write
         // reported only where executes proves it runs in the client build, its timer counted

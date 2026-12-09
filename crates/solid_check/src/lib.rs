@@ -92,6 +92,14 @@ pub trait Check: Sync {
     fn marker_blind(&self) -> bool {
         false
     }
+    /// Whether the check's premise holds in a module another JSX runtime compiles
+    /// (`cx::host::jsx_elsewhere`, a React package's): it reads Solid's API, imports or plain
+    /// bindings, never the module's JSX or components as Solid's (review 3 F1: an import of a
+    /// removed name fails to link whoever compiles the JSX). `false` unless shown; a check
+    /// that also reads JSX skips that part there ([`CheckCx::jsx_elsewhere`]).
+    fn premise_outside_jsx(&self) -> bool {
+        false
+    }
     /// Checks the whole module, in a walk of its own.
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let _ = cx;
@@ -736,7 +744,10 @@ pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'s
     let unasked =
         solid_semantic::calls::Host::of_bundler(unasked.aliases.known().map(Vec::as_slice))
             .resolved(options.host.redirects())
-            .jsx_elsewhere(shared.jsx_elsewhere_read(options));
+            .jsx_elsewhere(shared.jsx_elsewhere_read(options))
+            .pragma_ignored(
+                options.host.render.pragma_ignored == solid_semantic::host::Known::Known(true),
+            );
     if unasked == asked {
         return Vec::new();
     }
@@ -771,12 +782,22 @@ pub fn run_typed(
     let mut out = Checked::default();
     // Another JSX runtime compiles the module (`cx::host::jsx_elsewhere`: its package names
     // React's or Preact's and none of Solid's, and neither a Solid pragma nor a JSX-free Solid
-    // module says otherwise, review lane-a F1): it is not Solid code, and every rule's premise
-    // (Solid's components, props, reactivity, JSX) fails there. Nothing is checked (the lane A
-    // delta: `no-destructure` on a React site's components).
-    if shared.jsx_elsewhere(module, options) {
-        return out;
-    }
+    // module says otherwise, review lane-a F1): its JSX and components are not Solid's, and
+    // every rule whose premise reads them (Solid's components, props, reactivity, JSX) is not
+    // run (the lane A delta: `no-destructure` on a React site's components). The rules that
+    // read only Solid's API, imports or plain bindings still run ([`Check::premise_outside_jsx`],
+    // review 3 F1).
+    let outside_jsx: Vec<RuleSetting>;
+    let rules = if shared.jsx_elsewhere(module, options) {
+        outside_jsx = rules
+            .iter()
+            .filter(|setting| setting.check.premise_outside_jsx())
+            .copied()
+            .collect();
+        &outside_jsx[..]
+    } else {
+        rules
+    };
     // A pragma TypeScript versions may read apart (`solid_semantic::pragmas::ambiguous`): whether
     // TypeScript checks the file is unknowable, so every rule whose reports rest on it
     // ([`Needs::COVERAGE`]) is silent there, neither reporting nor asking the host.

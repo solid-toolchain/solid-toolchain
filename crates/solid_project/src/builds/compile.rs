@@ -620,6 +620,9 @@ pub fn compile(path: &str, text: &str) -> Option<Compile> {
         Some(Property::Value(_) | Property::Unknown) => return None,
     } && matches!(property(config, "root"), Property::Absent);
     let mut render = RenderConfig::UNKNOWN;
+    // Solid's plugin compiles every `.jsx`/`.tsx` module it filters, pragma or not
+    // (`requireImportSource` is no option read here: review 3 F1).
+    render.pragma_ignored = Known::Known(true);
     if ssr == Some(true) || start == Some(true) {
         render.server_render = Known::Known(true);
     }
@@ -1286,6 +1289,7 @@ fn meet(a: RenderConfig, b: &RenderConfig) -> RenderConfig {
         built_ins: same(a.built_ins, &b.built_ins),
         property_reads_kept: same(a.property_reads_kept, &b.property_reads_kept),
         spell_checker: same(a.spell_checker, &b.spell_checker),
+        pragma_ignored: same(a.pragma_ignored, &b.pragma_ignored),
         build: if a.build == b.build {
             a.build
         } else {

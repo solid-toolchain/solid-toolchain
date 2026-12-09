@@ -340,6 +340,13 @@ pub struct RenderConfig {
     /// webviews wire no spell checker (microsoft/vscode#214367). Unknown otherwise, where a
     /// browser's own default (on) is the premise. Read by `spellcheck` alone.
     pub spell_checker: Known<bool>,
+    /// Whether Solid's transform compiles the module whatever `@jsx…` pragma it holds:
+    /// `Known(true)` only where a Vite config attests the compile (`solid_project`'s
+    /// `builds::compile`: every plugin a known one, Solid's with only options it reads, so no
+    /// `requireImportSource`, `include` or `extensions`), since `@solidjs/vite-plugin` 3.0
+    /// compiles every `.jsx`/`.tsx` module it filters with `requireImportSource` unset, and both
+    /// Solid compilers then ignore the pragma (review 3 F1). No configuration states it.
+    pub pragma_ignored: Known<bool>,
     /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
     /// it runs, or why the host does not know it ([`Unbuilt`]). A compile knows its own
     /// (`generate`: the DOM's is the client build's, `ssr` the server build's;
@@ -550,6 +557,7 @@ impl RenderConfig {
         built_ins: Known::Unknown,
         property_reads_kept: Known::Unknown,
         spell_checker: Known::Unknown,
+        pragma_ignored: Known::Unknown,
         build: Err(Unbuilt::Unstated),
     };
 
@@ -591,6 +599,7 @@ impl RenderConfig {
             built_ins: self.built_ins.or(under.built_ins),
             property_reads_kept: self.property_reads_kept.or(under.property_reads_kept),
             spell_checker: self.spell_checker.or(under.spell_checker),
+            pragma_ignored: self.pragma_ignored.or(under.pragma_ignored),
             // A known build first; else the first reason that says more than "unstated".
             build: match (self.build, under.build) {
                 (Err(Unbuilt::Unstated), under) => under,

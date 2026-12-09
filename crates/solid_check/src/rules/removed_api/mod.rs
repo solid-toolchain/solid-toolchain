@@ -50,6 +50,11 @@ impl Check for RemovedApi {
         "Solid 1.x APIs and forms that fail under Solid 2: imports of removed names and modules, the 1.x attribute forms the configured web compile refuses (`classList`, `on:`, `oncapture:`, `attr:`, `bool:`, `use:`), and a context's `.Provider`"
     }
 
+    /// Review 3 F1: imports of removed names fail to link whoever compiles the JSX (its JSX forms are skipped there).
+    fn premise_outside_jsx(&self) -> bool {
+        true
+    }
+
     fn needs(&self) -> Needs {
         // The project host settles the import questions from its resolver's runtime link fact;
         // the coverage and TS2322 questions go to the type layer.
@@ -65,10 +70,16 @@ impl Check for RemovedApi {
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         api::run(cx);
-        provider::run(cx);
+        // A context's `.Provider` and the 1.x attribute forms are Solid's JSX: not where
+        // another runtime compiles it.
+        if !cx.jsx_elsewhere() {
+            provider::run(cx);
+        }
     }
 
     fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
-        jsx::element(cx, element);
+        if !cx.jsx_elsewhere() {
+            jsx::element(cx, element);
+        }
     }
 }

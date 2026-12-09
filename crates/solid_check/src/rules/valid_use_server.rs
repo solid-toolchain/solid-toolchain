@@ -331,6 +331,11 @@ impl Check for ValidUseServer {
         "A server directive the server-function pass ignores (placed after another statement, or in a nested block) or rejects (on a method), a module-level directive file exporting a value that is never a function, or a server-function helper imported from `@solidjs/web`"
     }
 
+    /// Review 3 F1: the host's server-function pass and a link fact of `@solidjs/web`, not the JSX.
+    fn premise_outside_jsx(&self) -> bool {
+        true
+    }
+
     fn needs(&self) -> Needs {
         // The project host settles the import's question from its resolver's runtime link
         // fact (`Ask::MissingExport`); the coverage decides where TypeScript reports it.

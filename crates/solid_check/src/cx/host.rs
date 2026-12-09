@@ -144,6 +144,13 @@ impl CheckCx<'_, '_> {
 impl<'c> CheckCx<'c, '_> {
     /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
     /// whose premise is a field reports only when the field is known.
+    /// Whether another JSX runtime compiles the module ([`jsx_elsewhere`]): a check whose
+    /// premise is partly the module's JSX ([`crate::Check::premise_outside_jsx`]) skips that
+    /// part.
+    pub fn jsx_elsewhere(&self) -> bool {
+        self.shared.jsx_elsewhere(self.module, self.options)
+    }
+
     pub fn render_config(&self) -> &'c solid_semantic::host::RenderConfig {
         self.options.host.render
     }
@@ -172,6 +179,9 @@ impl<'c> CheckCx<'c, '_> {
             )
             .resolved(self.options.host.redirects())
             .jsx_elsewhere(self.shared.jsx_elsewhere(self.module, self.options))
+            .pragma_ignored(
+                self.render_config().pragma_ignored == solid_semantic::host::Known::Known(true),
+            )
         })
     }
 
