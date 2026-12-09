@@ -18,13 +18,24 @@
 //!   under any local name (`import { createContext as cc }`), where the host attests the
 //!   specifier Solid 2.0.4's (`CheckCx::solid_host`, `Host::resolves`: no bundler alias or
 //!   resolver redirect).
+//! - **A holder** (review lane-a F5): a module-level `const` (not exported) bound to an object
+//!   literal of plain data properties with static keys (no spread, method, accessor or computed
+//!   key) one or more of which holds a context (`{ Theme }`, `{ t: Theme }`), every value
+//!   reference to which is `holder.key` for such a key, as a JSX tag's object
+//!   (`<holder.key.Provider>`, `<holder.key>`), a call's callee object
+//!   (`holder.key.Provider(…)`) or the argument of Solid's `useContext`: nothing else reads the
+//!   holder, so nothing writes the context through it (no `this` of a method call either).
 //! - **Nothing gives it a `Provider`**: every value reference to the binding is a JSX tag
-//!   (`<Theme>`, `<Theme.X>`) or the argument of Solid's `useContext` (same identity): no
-//!   member write, no export, nothing it is handed to. (A program that defines `Provider` on
+//!   (`<Theme>`, `<Theme.X>`), the object of a call's callee (`Theme.Provider(…)`), a holder's
+//!   property value or the argument of Solid's `useContext` (same identity): no member write,
+//!   no export, nothing it is handed to. (A program that defines `Provider` on
 //!   `Function.prototype` is not modeled: no Solid program does.)
 //! - **TypeScript** (TS2339 on the member, `report_where_accepted`): with Solid's types the
 //!   member is TypeScript's error in a file it checks; reported in a file it does not check,
 //!   and elsewhere only where the type layer says it reports none there.
+//!
+//! A call `Theme.Provider(…)` (or through a holder) calls `undefined` as well: a `TypeError`
+//! wherever it runs.
 //!
 //! No fix: the `value` prop moves to the context's own tag, but its children and closing tag
 //! too; the message says what to write.
@@ -33,8 +44,8 @@
 //! counting the references in JSX tags and `useContext` calls.
 
 use oxc_ast::ast::{
-    Argument, BindingPattern, CallExpression, Expression, JSXElementName,
-    JSXMemberExpressionObject, Statement, VariableDeclarationKind,
+    BindingPattern, CallExpression, Expression, JSXElementName, JSXMemberExpressionObject,
+    ObjectPropertyKind, PropertyKey, Statement, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::SymbolId;
@@ -121,9 +132,66 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
     if contexts.is_empty() {
         return;
     }
+    // Holders (review lane-a F5): a module-level `const` object literal of plain data
+    // properties, some holding a context; each such property counts as the context's use.
+    let mut holders: FxHashMap<SymbolId, Holder> = FxHashMap::default();
+    for statement in &cx.module.program.body {
+        let Statement::VariableDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.kind != VariableDeclarationKind::Const {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                continue;
+            };
+            let (Some(symbol), Some(Expression::ObjectExpression(object))) =
+                (id.symbol_id.get(), declarator.init.as_ref())
+            else {
+                continue;
+            };
+            let mut keys: FxHashMap<String, SymbolId> = FxHashMap::default();
+            let mut seen: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
+            let plain = object.properties.iter().all(|property| {
+                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                    return false;
+                };
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+                    PropertyKey::StaticStringLiteral(key) => match key.value.as_str() {
+                        Some(key) => key,
+                        None => return false,
+                    },
+                    _ => return false,
+                };
+                // `__proto__` sets the prototype; a key written twice keeps its last value.
+                if key == "__proto__" || !seen.insert(key) {
+                    return false;
+                }
+                if let Expression::Identifier(value) = property.value.without_parentheses()
+                    && let Some(context) = value
+                        .reference_id
+                        .get()
+                        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                        .filter(|context| contexts.contains_key(context))
+                {
+                    keys.insert(key.to_owned(), context);
+                }
+                true
+            });
+            if plain && !keys.is_empty() {
+                for context in keys.values() {
+                    *contexts.entry(*context).or_default() += 1;
+                }
+                holders.insert(symbol, Holder { keys, uses: 0 });
+            }
+        }
+    }
     let mut walk = Uses {
         scoping,
         contexts: &mut contexts,
+        holders: &mut holders,
         use_context: &use_context,
         providers: Vec::new(),
         opening: true,
@@ -139,33 +207,89 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             .count();
         contexts.get(&symbol) == Some(&values)
     };
-    for (symbol, span, name) in providers {
+    // Every holder's every value reference is a counted `holder.key`.
+    let holder_counted = |symbol: SymbolId| {
+        let values = scoping
+            .get_resolved_references(symbol)
+            .filter(|reference| reference.is_value())
+            .count();
+        holders.get(&symbol).is_some_and(|holder| holder.uses == values)
+    };
+    // A context some holder holds: that holder must be counted too.
+    let held_by = |context: SymbolId| -> Vec<SymbolId> {
+        holders
+            .iter()
+            .filter(|(_, holder)| holder.keys.values().any(|held| *held == context))
+            .map(|(symbol, _)| *symbol)
+            .collect()
+    };
+    for Provider {
+        context: symbol,
+        holder,
+        span,
+        name,
+        call,
+    } in providers
+    {
         let group = groups[&symbol];
-        if !groups
+        let members: Vec<SymbolId> = groups
             .iter()
             .filter(|(_, other)| **other == group)
-            .all(|(member, _)| counted(*member))
+            .map(|(member, _)| *member)
+            .collect();
+        if !members.iter().all(|member| counted(*member))
+            || !members
+                .iter()
+                .flat_map(|member| held_by(*member))
+                .chain(holder)
+                .all(holder_counted)
         {
             continue;
         }
-        let message = format!(
-            "`{name}.Provider` is `undefined` in Solid 2: a context is its own provider \
-             (`createContext` returns it), so creating this element throws; write \
-             `<{name} value={{…}}>`."
-        );
+        let message = if call {
+            format!(
+                "`{name}.Provider` is `undefined` in Solid 2: a context is its own provider \
+                 (`createContext` returns it), so this call throws a `TypeError`; render \
+                 `<{name} value={{…}}>` instead."
+            )
+        } else {
+            format!(
+                "`{name}.Provider` is `undefined` in Solid 2: a context is its own provider \
+                 (`createContext` returns it), so creating this element throws; write \
+                 `<{name} value={{…}}>`."
+            )
+        };
         let diagnostic = cx.diagnostic(span, message, Vec::new());
         cx.report_where_accepted(&[TS_NO_PROPERTY], span, diagnostic);
     }
 }
 
-/// The walk counting each context's references in JSX tags and `useContext(context)` calls,
-/// and finding the `<Context.Provider>` tags.
+/// A holder of contexts (see the module documentation): its keys holding one, and its value
+/// references counted.
+struct Holder {
+    keys: FxHashMap<String, SymbolId>,
+    uses: usize,
+}
+
+/// A `.Provider` read of a context: as a JSX tag, or a call's callee.
+struct Provider {
+    context: SymbolId,
+    /// Read through this holder (`holder.key.Provider`).
+    holder: Option<SymbolId>,
+    span: oxc_span::Span,
+    /// As written (`Theme`, `nested.Theme`).
+    name: String,
+    call: bool,
+}
+
+/// The walk counting each context's references in JSX tags, `.Provider` calls and
+/// `useContext(context)` calls, and finding the `<Context.Provider>` tags and calls.
 struct Uses<'u> {
     scoping: &'u oxc_semantic::Scoping,
     contexts: &'u mut FxHashMap<SymbolId, usize>,
+    holders: &'u mut FxHashMap<SymbolId, Holder>,
     use_context: &'u [SymbolId],
-    /// Each `<Context.Provider>` opening tag: the context, the tag's span, its name.
-    providers: Vec<(SymbolId, oxc_span::Span, String)>,
+    providers: Vec<Provider>,
     /// The name walked is an opening tag's (a closing tag's is counted, not reported).
     opening: bool,
 }
@@ -180,6 +304,43 @@ impl Uses<'_> {
     fn count(&mut self, symbol: SymbolId) {
         if let Some(count) = self.contexts.get_mut(&symbol) {
             *count += 1;
+        }
+    }
+
+    /// `holder.key` (a key holding a context): the context, the holder, counted as a holder use.
+    fn held(
+        &mut self,
+        reference: Option<oxc_syntax::reference::ReferenceId>,
+        key: &str,
+    ) -> Option<(SymbolId, SymbolId)> {
+        let symbol = reference.and_then(|reference| self.scoping.get_reference(reference).symbol_id())?;
+        let holder = self.holders.get_mut(&symbol)?;
+        let context = *holder.keys.get(key)?;
+        holder.uses += 1;
+        Some((context, symbol))
+    }
+
+    /// A context read as `expression`: `Theme` (counted) or `holder.key` (the holder's use).
+    fn read(&mut self, expression: &Expression<'_>) -> Option<(SymbolId, Option<SymbolId>, String)> {
+        match expression.without_parentheses() {
+            Expression::Identifier(identifier) => {
+                let symbol = self.context(identifier.reference_id.get())?;
+                self.count(symbol);
+                Some((symbol, None, identifier.name.to_string()))
+            }
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(object) = &member.object else {
+                    return None;
+                };
+                let (context, holder) =
+                    self.held(object.reference_id.get(), &member.property.name)?;
+                Some((
+                    context,
+                    Some(holder),
+                    format!("{}.{}", object.name, member.property.name),
+                ))
+            }
+            _ => None,
         }
     }
 }
@@ -205,14 +366,40 @@ impl<'a> Visit<'a> for Uses<'_> {
             }
             JSXElementName::MemberExpression(member) => {
                 // `<Theme.Provider>` (one level: `Theme.a.b` reads a member's member).
-                if let JSXMemberExpressionObject::IdentifierReference(object) = &member.object
-                    && let Some(symbol) = self.context(object.reference_id.get())
-                {
-                    self.count(symbol);
-                    if self.opening && member.property.name == "Provider" {
-                        self.providers
-                            .push((symbol, member.span(), object.name.to_string()));
+                if let JSXMemberExpressionObject::IdentifierReference(object) = &member.object {
+                    if let Some(symbol) = self.context(object.reference_id.get()) {
+                        self.count(symbol);
+                        if self.opening && member.property.name == "Provider" {
+                            self.providers.push(Provider {
+                                context: symbol,
+                                holder: None,
+                                span: member.span(),
+                                name: object.name.to_string(),
+                                call: false,
+                            });
+                        }
+                    } else if let Some((context, holder)) =
+                        self.held(object.reference_id.get(), &member.property.name)
+                    {
+                        // `<holder.key>`: the context's own tag.
+                        let _ = (context, holder);
                     }
+                }
+                // `<holder.key.Provider>`.
+                if let JSXMemberExpressionObject::MemberExpression(inner) = &member.object
+                    && let JSXMemberExpressionObject::IdentifierReference(object) = &inner.object
+                    && let Some((context, holder)) =
+                        self.held(object.reference_id.get(), &inner.property.name)
+                    && self.opening
+                    && member.property.name == "Provider"
+                {
+                    self.providers.push(Provider {
+                        context,
+                        holder: Some(holder),
+                        span: member.span(),
+                        name: format!("{}.{}", object.name, inner.property.name),
+                        call: false,
+                    });
                 }
             }
             _ => {}
@@ -223,16 +410,32 @@ impl<'a> Visit<'a> for Uses<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         solid_kernel::work::tick();
         if let Expression::Identifier(callee) = &call.callee
-            && let [Argument::Identifier(argument)] = call.arguments.as_slice()
+            && let [argument] = call.arguments.as_slice()
+            && let Some(argument) = argument.as_expression()
         {
             let solid = callee
                 .reference_id
                 .get()
                 .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
                 .is_some_and(|symbol| self.use_context.contains(&symbol));
-            if solid && let Some(symbol) = self.context(argument.reference_id.get()) {
-                self.count(symbol);
+            if solid {
+                self.read(argument);
             }
+        }
+        // `Theme.Provider(…)`, `holder.key.Provider(…)`: not optional, so it calls `undefined`.
+        if !call.optional
+            && let Expression::StaticMemberExpression(member) = call.callee.without_parentheses()
+            && !member.optional
+            && member.property.name == "Provider"
+            && let Some((context, holder, name)) = self.read(&member.object)
+        {
+            self.providers.push(Provider {
+                context,
+                holder,
+                span: member.span(),
+                name,
+                call: true,
+            });
         }
         walk::walk_call_expression(self, call);
     }

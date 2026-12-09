@@ -1247,6 +1247,53 @@ fn a_context_something_may_give_a_provider_is_silent() {
     }
 }
 
+/// Review lane-a F5 (runtime: `createComponent: expected a component function but got
+/// undefined`; `TypeError: aliases.t.Provider is not a function`): a module-level `const` object
+/// literal holding the context, read only as `holder.key`, gives it no `Provider`; a call of
+/// `.Provider` calls `undefined` as the element does.
+#[test]
+fn a_context_through_a_holder_or_a_call() {
+    for (source, expected) in [
+        (
+            "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+            vec!["nested.Theme.Provider"],
+        ),
+        (
+            "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst aliases = { t: Theme };\nexport const v = aliases.t.Provider({ value: 1 });",
+            vec!["aliases.t.Provider"],
+        ),
+        (
+            "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport const v = Theme.Provider({ value: 1 });",
+            vec!["Theme.Provider"],
+        ),
+        // The holder's other uses that give nothing: the context's own tag, `useContext`.
+        (
+            "import { createContext, useContext } from \"solid-js\";\nconst Theme = createContext();\nconst c = { Theme, \"x\": 1 };\nlet el = <c.Theme value=\"a\"><c.Theme.Provider value=\"b\" /></c.Theme>;\nfunction B() { return useContext(c.Theme); }",
+            vec!["c.Theme.Provider"],
+        ),
+    ] {
+        assert_eq!(contexts(source), expected, "{source}");
+    }
+    for source in [
+        // The holder is read otherwise: handed on, exported, written, a method called on it
+        // (`this`), spread; a key written twice; a computed key; `let`.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme };\npatch(nested);\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport const nested = { Theme };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme };\nnested.Theme.Provider = (p) => p.children;\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme, give: function () { this.Theme.Provider = (p) => p.children; } };\nnested.give();\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme };\nconst copy = { ...nested };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme, Theme: X };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { [\"Theme\"]: Theme };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nlet nested = { Theme };\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        // The context is written elsewhere; an optional call.
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nconst nested = { Theme };\nTheme.Provider = X;\nlet el = <nested.Theme.Provider value=\"dark\" />;",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport const v = Theme.Provider?.({ value: 1 });",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nexport const v = Theme?.Provider({ value: 1 });",
+    ] {
+        assert!(contexts(source).is_empty(), "{source}");
+    }
+}
+
 /// An alias of `solid-js` the host forwards: its `createContext` is not proven Solid's.
 #[test]
 fn a_context_under_an_alias_of_solid_is_silent() {
