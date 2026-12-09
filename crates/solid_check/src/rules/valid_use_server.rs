@@ -37,7 +37,15 @@
 //!   not check the file (it reports TS2305 there) and no alias touches Solid's specifiers. A
 //!   value re-export (`export { GET } from "@solidjs/web"`) is the same link, used or not (a
 //!   re-export is never elided). Not gated on the directive: the import fails wherever it is
-//!   written.
+//!   written. A call through a namespace import (`web.createServerReference()`, not optional)
+//!   is the same missing export read from the namespace: `undefined`, and the call throws a
+//!   `TypeError` (review lane-a F6), where the call is not dead in both builds.
+//!
+//!   The link fact needs the workspace's boundary (a repository, `.git`): with none, which
+//!   installed copies a build may load (a bundler's `root` or `dedupe` reaches any of the
+//!   workspace's `node_modules`) and whether a TypeScript program emits the file (as CommonJS,
+//!   where the missing name is `undefined` and nothing fails to link) are not known, and the
+//!   host's notice says so. The other reports read the module alone and need no repository.
 //!
 //! **The host's directive** (`serverDirective`): nothing where the host runs no server-function
 //! pass on the module, or does not say, as `solid/no-invalid-server-capture`.
@@ -90,7 +98,9 @@ const SERVER_FUNCTIONS: [&str; 31] = [
 /// A server-function helper imported from `@solidjs/web` (see the module documentation).
 fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
     let reexported = reexports_from_web(cx);
+    let called = namespace_calls(cx);
     let candidate = !reexported.is_empty()
+        || !called.is_empty()
         || cx.imports().iter().any(|(_, import)| {
             &*import.source == "@solidjs/web"
                 && SERVER_FUNCTIONS.contains(&import.imported.as_str())
@@ -136,9 +146,29 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
         })
         .chain(reexported)
         .collect();
-    if found.is_empty() || cx.type_scope() != TypeScope::Unchecked || cx.solid_host().aliased_away()
+    if (found.is_empty() && called.is_empty())
+        || cx.type_scope() != TypeScope::Unchecked
+        || cx.solid_host().aliased_away()
     {
         return;
+    }
+    for (token, name) in called {
+        let import = Import {
+            source: "@solidjs/web".into(),
+            imported: name.clone(),
+            kind: solid_semantic::imports::ImportKind::Value,
+        };
+        let message = format!(
+            "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this member of the namespace is `undefined` and the call throws a `TypeError`. Import it from \"@solidjs/web/server-functions\"."
+        );
+        let diagnostic = cx.diagnostic(token, message, Vec::new());
+        cx.imported_token(token, &import);
+        cx.ask_in_server_code(
+            vec![Question::new(Ask::MissingExport, token)],
+            Some(diagnostic),
+            None,
+            None,
+        );
     }
     for (span, token, name, import) in found {
         let message = format!(
@@ -154,6 +184,87 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
             None,
         );
     }
+}
+
+/// Every call `web.name(...)` (not optional, nor `web?.name`) of a [`SERVER_FUNCTIONS`]
+/// helper through a namespace import of `@solidjs/web` (`import * as web`), in code that runs in
+/// some build (`CheckCx::dead`): the namespace has no such member, so the callee is
+/// `undefined` and the call throws (review lane-a F6; esbuild and Vite replace the member with
+/// `void 0`). The member's name and its span.
+fn namespace_calls(cx: &CheckCx<'_, '_>) -> Vec<(solid_kernel::Span, String)> {
+    use oxc_ast::ast::{CallExpression, Expression, NewExpression, TaggedTemplateExpression};
+    use oxc_ast_visit::{Visit, walk};
+    use solid_semantic::host::Build;
+    let namespaces: Vec<oxc_syntax::symbol::SymbolId> = cx
+        .imports()
+        .iter()
+        .filter(|(_, import)| &*import.source == "@solidjs/web" && import.is_namespace())
+        .map(|(symbol, _)| symbol)
+        .collect();
+    if namespaces.is_empty() {
+        return Vec::new();
+    }
+    struct Calls<'c, 'x, 'y> {
+        cx: &'c CheckCx<'x, 'y>,
+        namespaces: &'c [oxc_syntax::symbol::SymbolId],
+        found: Vec<(solid_kernel::Span, String)>,
+    }
+    impl Calls<'_, '_, '_> {
+        fn callee(&mut self, callee: &Expression<'_>) {
+            let Expression::StaticMemberExpression(member) = callee.without_parentheses() else {
+                return;
+            };
+            if member.optional {
+                return;
+            }
+            let Expression::Identifier(object) = &member.object else {
+                return;
+            };
+            let scoping = &self.cx.facts.scoping;
+            let Some(symbol) = object
+                .reference_id
+                .get()
+                .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            else {
+                return;
+            };
+            let name = member.property.name.as_str();
+            if !self.namespaces.contains(&symbol) || !SERVER_FUNCTIONS.contains(&name) {
+                return;
+            }
+            let span = solid_kernel::Span::from(member.property.span);
+            if [Build::Client, Build::Server]
+                .into_iter()
+                .all(|build| self.cx.dead(span, build))
+            {
+                return;
+            }
+            self.found.push((span, name.to_owned()));
+        }
+    }
+    impl<'a> Visit<'a> for Calls<'_, '_, '_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if !call.optional {
+                self.callee(&call.callee);
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_new_expression(&mut self, call: &NewExpression<'a>) {
+            self.callee(&call.callee);
+            walk::walk_new_expression(self, call);
+        }
+        fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
+            self.callee(&tagged.tag);
+            walk::walk_tagged_template_expression(self, tagged);
+        }
+    }
+    let mut calls = Calls {
+        cx,
+        namespaces: &namespaces,
+        found: Vec::new(),
+    };
+    calls.visit_program(&cx.module.program);
+    calls.found
 }
 
 /// Every `export { name } from "@solidjs/web"` (a value re-export, not `export type` nor

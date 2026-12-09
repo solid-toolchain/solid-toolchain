@@ -452,6 +452,67 @@ fn a_server_function_helper_from_web() {
             "{source}"
         );
     }
+    // Review lane-a F6: a namespace import links whatever it holds; calling a helper through
+    // it calls `undefined` (the bundle replaces the member with `void 0`; loading the module
+    // throws `(void 0) is not a function`).
+    for (source, expected) in [
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = web.createServerReference();",
+            "createServerReference",
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nexport function f() { return new web.GET(); }",
+            "GET",
+        ),
+    ] {
+        let reported = imports_run(source, SourceType::jsx(), Answer::Yes, &render);
+        assert_eq!(spans(source, &reported), [expected], "{source}");
+        assert!(reported[0].message.contains("TypeError"), "{source}");
+    }
+    for (source, source_type, missing) in [
+        // Optional, read without a call, another name, the right module, a link the resolver
+        // does not deny, dead in every build, TypeScript (TS2339).
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = web.GET?.();",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = typeof web.GET;",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = web.render(() => 1, document.body);",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import * as sf from \"@solidjs/web/server-functions\";\nexport const a = sf.GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = web.GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::Unknown,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nif (false) web.GET(async () => 1);",
+            SourceType::jsx(),
+            Answer::Yes,
+        ),
+        (
+            "import * as web from \"@solidjs/web\";\nexport const a = web.GET(async () => 1);",
+            SourceType::tsx(),
+            Answer::Yes,
+        ),
+    ] {
+        assert!(
+            imports_run(source, source_type, missing, &render).is_empty(),
+            "{source}"
+        );
+    }
     // A value re-export is the same link, used or not (twin lint/reexport.jsx).
     for (source, expected) in [
         (
