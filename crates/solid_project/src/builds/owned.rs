@@ -190,7 +190,16 @@ impl Module<'_, '_> {
                         return Position::Node(index);
                     }
                     if self.roots.contains(&ancestor) {
-                        return Position::Root;
+                        // A root runs its callback as the `render`/`createRoot` call runs:
+                        // owned only where that call itself is (at the module's evaluation, in
+                        // another root, in a component's setup). In a cleanup Solid's guard
+                        // stands down (`disposalDepth`), in a ref callback too
+                        // (`inRefCallback`): twins `rendered in a cleanup`, `rendered in a
+                        // ref callback` (`solid_equiv`'s `exported_components`).
+                        return match self.position(self.nodes.parent_id(ancestor)) {
+                            Position::Module | Position::Root => Position::Root,
+                            other => other,
+                        };
                     }
                     // A function written as a JSX child: the element above decides.
                     if !matches!(
@@ -766,6 +775,7 @@ pub(super) fn compute<'f, R: Resolver>(
     facts: &impl Fn(FileId) -> FileFacts<'f>,
     reading_of: &mut ReadingOf<'_>,
     names: &mut dyn FnMut(&str, &str, FileId) -> bool,
+    client: &FxHashSet<FileId>,
 ) -> FxHashSet<(FileId, Span)> {
     let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
     // Each module's specifiers: the project file each names, `None` for a package's.
@@ -788,6 +798,18 @@ pub(super) fn compute<'f, R: Resolver>(
             return FxHashSet::default();
         }
         let mut named: FxHashMap<String, Option<FileId>> = FxHashMap::default();
+        // An import the resolver deferred names a package under `node_modules`
+        // (`Resolution::Deferred`), and one worked out to a package's file the host has not
+        // loaded is unresolved too: no project file, as one resolved there.
+        let deferred: FxHashSet<&str> = graph
+            .deferred(file)
+            .map(|record| record.specifier.as_str())
+            .chain(graph.unloaded(file).filter_map(|(record, path)| {
+                path.split('/')
+                    .any(|segment| segment == "node_modules")
+                    .then_some(record.specifier.as_str())
+            }))
+            .collect();
         for (record, target) in graph.imports(file) {
             solid_kernel::work::tick();
             if record.kind == ImportKind::TypeOnly {
@@ -796,7 +818,10 @@ pub(super) fn compute<'f, R: Resolver>(
             let next = match target {
                 GraphTarget::External => None,
                 GraphTarget::Unresolved => {
-                    if relative_specifier(&record.specifier) || asset(&record.specifier) {
+                    if deferred.contains(record.specifier.as_str())
+                        || relative_specifier(&record.specifier)
+                        || asset(&record.specifier)
+                    {
                         None
                     } else {
                         return FxHashSet::default();
@@ -941,7 +966,9 @@ pub(super) fn compute<'f, R: Resolver>(
                     unowned.insert(component);
                 }
                 Position::Node(index) => renders.entry((file, *index)).or_default().push(component),
-                Position::Root => roots.push(component),
+                // A root in a module the client build does not load renders nothing.
+                Position::Root if client.contains(&file) => roots.push(component),
+                Position::Root => {}
                 Position::Module => {}
             }
         }

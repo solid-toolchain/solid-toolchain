@@ -2755,7 +2755,22 @@ fn a_vite_config_attests_its_env_flags_only_when_nothing_moves_them() {
 /// runs through `createComponent` where nothing of a cleanup can run, reached from a root. Each
 /// owned component's first words, by module.
 fn owned(files: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
-    let project = load(files, &[]);
+    // A Vite app whose page loads `src/main.jsx`: the client build's modules hold the roots.
+    let mut all: Vec<(&str, &str)> = files.to_vec();
+    all.push((
+        "/app/vite.config.js",
+        "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
+    ));
+    let project = load(
+        &all,
+        &[
+            ("/app/package.json", SPA_PACKAGE),
+            (
+                "/app/index.html",
+                r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+            ),
+        ],
+    );
     let builds = project.builds();
     let mut out = Vec::new();
     for (path, _) in files {
@@ -2861,6 +2876,17 @@ export default function App() { return <Layout header={<Counter />} />; }",
 import { onCleanup } from 'solid-js';
 import { Counter } from './Counter.jsx';
 export default function App() { onCleanup(() => <Counter />); return <main />; }",
+        // A root made in a cleanup or a ref callback (twins `rendered in a cleanup`,
+        // `rendered in a ref callback`): Solid's guard stands down there.
+        "// @ts-nocheck
+import { onCleanup } from 'solid-js';
+import { render } from '@solidjs/web';
+import { Counter } from './Counter.jsx';
+export default function App() { onCleanup(() => render(() => <Counter />, document.body)); return <main />; }",
+        "// @ts-nocheck
+import { render } from '@solidjs/web';
+import { Counter } from './Counter.jsx';
+export default function App() { return <div ref={(node) => render(() => <Counter />, node)} />; }",
         "// @ts-nocheck
 import { Counter } from './Counter.jsx';
 export default function App() { const make = () => <Counter />; return <main>{make()}</main>; }",
@@ -2917,6 +2943,26 @@ it('renders', () => { Counter(); });"
             main,
         ]),
         both
+    );
+    // A root in a module the client build does not load (a demo no module imports): it
+    // renders nothing.
+    assert_eq!(
+        owned(&[
+            counter,
+            (
+                "/app/src/demo.jsx",
+                "// @ts-nocheck
+import { render } from '@solidjs/web';
+import { Counter } from './Counter.jsx';
+render(() => <Counter />, document.body);"
+            ),
+            (
+                "/app/src/main.jsx",
+                "// @ts-nocheck
+export const nothing = 1;"
+            ),
+        ]),
+        Vec::<(String, String)>::new()
     );
     // No root: nothing owned.
     assert_eq!(

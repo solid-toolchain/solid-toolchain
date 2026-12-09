@@ -4121,6 +4121,83 @@ fn program_answer(dir: &Path) -> (Vec<String>, bool) {
     (answer, reported)
 }
 
+/// Lane B, item 2: what the development server injects is resolved as Node resolves it, each
+/// package from the real directory of the one that loads it. Under pnpm `@solidjs/signals` is
+/// installed beside `solid-js` (`.pnpm/solid-js@2.0.4/node_modules/@solidjs/signals`), never at
+/// the root: proven at the releases read, and a release not read there is still a reason.
+#[cfg(unix)]
+#[test]
+fn injections_resolve_from_their_importers_under_pnpm() {
+    let pnpm = |name: &str, signals: &str| {
+        let web = r#"{ "name": "@solidjs/web", "version": "2.0.4", "exports": { ".": "./dist/web.js", "./performance-tracks": "./performance-tracks/dist/performance-tracks.js" } }"#;
+        let solid = r#"{ "name": "solid-js", "version": "2.0.4", "dependencies": { "@solidjs/signals": "^2.0.4" } }"#;
+        let dir = program_project(
+            name,
+            &[
+                (
+                    "node_modules/.pnpm/@solidjs+web@2.0.4_solid-js@2.0.4/node_modules/@solidjs/web/package.json",
+                    web,
+                ),
+                (
+                    "node_modules/.pnpm/solid-js@2.0.4/node_modules/solid-js/package.json",
+                    solid,
+                ),
+                (
+                    "node_modules/.pnpm/solid-js@2.0.4/node_modules/@solidjs/signals/package.json",
+                    signals,
+                ),
+            ],
+        );
+        // pnpm's links: the root's packages and `@solidjs/web`'s `solid-js` point into the store.
+        std::fs::remove_dir_all(dir.join("node_modules/@solidjs/web")).unwrap();
+        std::os::unix::fs::symlink(
+            "../.pnpm/@solidjs+web@2.0.4_solid-js@2.0.4/node_modules/@solidjs/web",
+            dir.join("node_modules/@solidjs/web"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            ".pnpm/solid-js@2.0.4/node_modules/solid-js",
+            dir.join("node_modules/solid-js"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "../../../solid-js@2.0.4/node_modules/solid-js",
+            dir.join("node_modules/.pnpm/@solidjs+web@2.0.4_solid-js@2.0.4/node_modules/solid-js"),
+        )
+        .unwrap();
+        assert!(!dir.join("node_modules/@solidjs/signals").exists());
+        dir
+    };
+    let released = pnpm(
+        "program-pnpm",
+        r#"{ "name": "@solidjs/signals", "version": "2.0.4" }"#,
+    );
+    assert_eq!(
+        program_answer(&released),
+        (
+            vec!["write proven, warn proven, read proven".to_owned()],
+            true
+        )
+    );
+    std::fs::remove_dir_all(released).unwrap();
+    let other = pnpm(
+        "program-pnpm-other",
+        r#"{ "name": "@solidjs/signals", "version": "2.0.3" }"#,
+    );
+    assert_eq!(
+        program_answer(&other),
+        (
+            vec![
+                "write unknown, warn unknown, read unknown".to_owned(),
+                "the development server injects @solidjs/signals 2.0.3, not the release read (2.0.4)"
+                    .to_owned()
+            ],
+            false
+        )
+    );
+    std::fs::remove_dir_all(other).unwrap();
+}
+
 #[test]
 fn the_program_fact_over_every_route() {
     const PROVEN: &str = "write proven, warn proven, read proven";

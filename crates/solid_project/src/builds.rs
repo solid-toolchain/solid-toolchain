@@ -320,6 +320,7 @@ pub(crate) fn compute<'f, R: Resolver>(
             answer
         },
         &mut |importer, specifier, target| walk.names(importer, specifier, target),
+        &builds.client,
     );
     builds
 }

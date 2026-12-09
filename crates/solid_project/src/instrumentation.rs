@@ -136,6 +136,18 @@ pub const KNOWN_INJECTIONS: &[(&str, &str)] = &[
     ("@solidjs/diagnostics", "2.0.0"),
 ];
 
+/// What each injected package of [`KNOWN_INJECTIONS`] loads of the others (read in its release's
+/// `dist`): `@solidjs/web`'s performance tracks import `solid-js`, `solid-js` imports
+/// `@solidjs/signals`, the diagnostics bridge both. Each is resolved from the real directory of
+/// the package that loads it (under pnpm, `@solidjs/signals` is installed beside `solid-js`, not
+/// at the root).
+const INJECTED_IMPORTS: &[(&str, &str)] = &[
+    ("@solidjs/web", "solid-js"),
+    ("solid-js", "@solidjs/signals"),
+    ("@solidjs/diagnostics", "solid-js"),
+    ("@solidjs/diagnostics", "@solidjs/signals"),
+];
+
 /// One premise's fact (re-exported for hosts that name no `solid_semantic`).
 pub type Fact = Known<bool>;
 
@@ -942,29 +954,60 @@ fn attribute<'h>(attributes: &'h str, name: &str) -> Option<&'h str> {
 /// Why what `@solidjs/vite-plugin`'s development server injects is not known to break no
 /// premise (see the module documentation): pushed to `reasons`.
 fn injections(root: &Path, page: &Page, reasons: &mut Vec<Reason>) {
-    let mut injected: Vec<&str> = Vec::new();
+    // The entries the plugin injects (resolved from the root, as Vite resolves them for the
+    // page); what each loads of Solid's family is resolved from that package's own directory.
+    let mut entries: Vec<&str> = Vec::new();
     match performance_tracks(root) {
-        Ok(true) => injected.extend(["@solidjs/web", "solid-js", "@solidjs/signals"]),
+        Ok(true) => entries.push("@solidjs/web"),
         Ok(false) => {}
         Err(why) => reasons.push((Premises::ALL, why)),
     }
     if !page.diagnostics_off {
         match diagnostics_declared(root) {
             Ok(declared) if declared || page.diagnostics_forced => {
-                injected.extend(["@solidjs/diagnostics", "solid-js", "@solidjs/signals"]);
+                entries.push("@solidjs/diagnostics");
             }
             Ok(_) => {}
             Err(why) => reasons.push((Premises::ALL, why)),
         }
     }
-    injected.sort_unstable();
-    injected.dedup();
-    for package in injected {
+    let mut seen: FxHashSet<(String, Option<PathBuf>)> = FxHashSet::default();
+    let mut stack: Vec<(&str, PathBuf)> = entries
+        .into_iter()
+        .map(|package| (package, root.to_owned()))
+        .collect();
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    while let Some((package, from)) = stack.pop() {
+        let installed = installed(&from, package);
+        if !seen.insert((
+            package.to_owned(),
+            installed.as_ref().map(|(dir, _)| dir.clone()),
+        )) {
+            continue;
+        }
+        let Some((dir, manifest)) = installed else {
+            found.push((package.to_owned(), None));
+            continue;
+        };
+        let version = (manifest.get("name").and_then(serde_json::Value::as_str) == Some(package))
+            .then(|| manifest.get("version").and_then(serde_json::Value::as_str))
+            .flatten()
+            .map(str::to_owned);
+        found.push((package.to_owned(), version));
+        for &(importer, imported) in INJECTED_IMPORTS {
+            if importer == package {
+                stack.push((imported, dir.clone()));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    for (package, version) in found {
         let read = KNOWN_INJECTIONS
             .iter()
             .find(|(name, _)| *name == package)
             .map(|(_, version)| *version);
-        match (page::installed_version(root, package), read) {
+        match (version, read) {
             (Some(version), Some(read)) if version == read => {}
             (Some(version), Some(read)) => reasons.push((
                 Premises::ALL,
@@ -982,6 +1025,20 @@ fn injections(root: &Path, page: &Page, reasons: &mut Vec<Reason>) {
             )),
         }
     }
+}
+
+/// The package `package` as Node resolves it from `from` (the nearest `node_modules/<package>`
+/// of `from` or an ancestor): its real directory (a pnpm link followed, so what it loads in
+/// turn resolves from where it is installed) and its manifest.
+fn installed(from: &Path, package: &str) -> Option<(PathBuf, serde_json::Value)> {
+    let directory = from
+        .ancestors()
+        .map(|directory| directory.join("node_modules").join(package))
+        .find(|directory| directory.join("package.json").exists())?;
+    let directory = std::fs::canonicalize(&directory).unwrap_or(directory);
+    let text = std::fs::read_to_string(directory.join("package.json")).ok()?;
+    let manifest = serde_json::from_str(&text).ok()?;
+    Some((directory, manifest))
 }
 
 /// Why the `tsconfig.json` `paths` the page follows may send an import of Solid's runtime to

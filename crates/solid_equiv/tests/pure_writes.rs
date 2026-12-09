@@ -1287,13 +1287,23 @@ export const dispose = () => d && d();
         .iter()
         .map(|(id, component, body, _)| ((*id).to_owned(), flagged(component), Some(host(body))))
         .collect();
-    // The rule's verdict is the component module's alone: every importer sees the same report.
-    // A write in the component's own body is silent since review 3 of lane B, B6: an importer
-    // may call the export with no owner (`ownerless call` runs the write). A memo's compute is
-    // an owned scope wherever the component is called, but that it is called at all is an
-    // importer's fact: silent too until a host proves the program's entries (B6's follow-up).
+    // The rule's verdict is the component module's alone: every importer sees the same
+    // question. Review 3 of lane B, B6: an importer may call the export with no owner
+    // (`ownerless call` runs the write), so each write in `C` (its own body's, its memo's) is
+    // reported only where the project host answers `Ask::Owned` for `C`: every invocation in
+    // the program an owned `createComponent` reached from a render.
     assert_eq!(reported(&flagged(SETUP)), Vec::<String>::new());
     assert_eq!(reported(&flagged(MEMO)), Vec::<String>::new());
+    assert_eq!(owned_questions(&flagged(SETUP)), vec!["c".to_owned()]);
+    assert_eq!(owned_questions(&flagged(MEMO)), vec!["c".to_owned()]);
+    // The host's answer per importer (`solid_project::builds::owned`): yes only where the
+    // development build throws (the runs below); `lazy` of a value (no `import()`) is not read.
+    let answers: Vec<bool> = cases
+        .iter()
+        .map(|(id, component, body, _)| owned_by_host(id, component, body))
+        .collect();
+    let owned_expected = [true, true, true, false, true, false, false, false, false];
+    assert_eq!(answers, owned_expected, "the host's owned answers");
     let ran = run_dev_hosted(&hosted);
     let mut failures = Vec::new();
     for ((id, _, _, expected), ran) in cases.iter().zip(&ran) {
@@ -1311,5 +1321,136 @@ export const dispose = () => d && d();
             ));
         }
     }
+    // Every yes of the host's is a write the development build throws on: no false positive.
+    for ((id, _, _, expected), owned) in cases.iter().zip(&answers) {
+        if *owned && *expected != Throws {
+            failures.push(format!(
+                "{id}: the host proves C owned, the write {expected:?}"
+            ));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The marked writes whose report the rule gates on `Ask::Owned` (review 3 of lane B, B6).
+fn owned_questions(source: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("a probe parses");
+    let render = solid_semantic::host::RenderConfig {
+        build: Ok(solid_semantic::host::Build::Client),
+        uninstrumented: solid_semantic::host::Uninstrumented::PROVEN,
+        ..solid_semantic::host::RenderConfig::UNKNOWN
+    };
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            render: &render,
+            ..solid_semantic::host::Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule("solid/no-write-in-pure-computation").expect("the rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    checked
+        .pending
+        .iter()
+        .filter(|case| {
+            case.questions
+                .iter()
+                .any(|question| question.ask == solid_check::types::Ask::Owned)
+        })
+        .flat_map(|case| &case.yes)
+        .map(|diagnostic| {
+            let before = &source[..diagnostic.span.start as usize];
+            let at = before.rfind("__w_").expect("a marked write") + 4;
+            let end = source[at..].find(' ').expect("a key") + at;
+            source[at..end].to_owned()
+        })
+        .collect()
+}
+
+/// Whether the project host proves `C` owned (`solid_project::builds::owned`) in the program
+/// of `component.jsx` and the importer `index.jsx` running `body`, Solid 2.0.4 installed.
+fn owned_by_host(id: &str, component: &str, body: &str) -> bool {
+    let dir = std::env::temp_dir().join(format!(
+        "solid-equiv-owned-{}-{}",
+        std::process::id(),
+        id.replace(' ', "-")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("node_modules/@solidjs")).unwrap();
+    let store = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/.pnpm");
+    for (name, prefix) in [
+        ("solid-js", "solid-js@2.0.4"),
+        ("@solidjs/web", "@solidjs+web@2.0.4"),
+    ] {
+        let entry = std::fs::read_dir(&store)
+            .expect("pnpm install")
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix} in {}", store.display()));
+        std::os::unix::fs::symlink(
+            entry.path().join("node_modules").join(name),
+            dir.join("node_modules").join(name),
+        )
+        .unwrap();
+    }
+    let importer = format!(
+        "import {{ createRoot, onCleanup, getOwner, runWithOwner, lazy, Loading }} from \"solid-js\";\nimport {{ render, Dynamic }} from \"@solidjs/web\";\nimport {{ C }} from \"./component.jsx\";\nconst el = document.body;\nlet d;\n{body}\n"
+    );
+    // A Vite app whose page loads the importer (the client build's modules hold the roots).
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        r#"<!doctype html><html><body><script type="module" src="/src/index.jsx"></script></body></html>"#,
+    )
+    .unwrap();
+    let files = [
+        (dir.join("src/component.jsx"), component.to_owned()),
+        (dir.join("src/index.jsx"), importer),
+        (
+            dir.join("vite.config.js"),
+            "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n"
+                .to_owned(),
+        ),
+    ];
+    for (path, text) in &files {
+        std::fs::write(path, text).unwrap();
+    }
+    let resolver = solid_resolve::NodeResolver::new(solid_resolve::ResolveOptions {
+        lazy: true,
+        ..solid_resolve::ResolveOptions::default()
+    })
+    .with_workspace(vec![dir.clone()]);
+    let mut project =
+        solid_project::Project::with_checks(resolver, solid_project::Checks::default());
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, text)| (path.display().to_string(), text.clone()))
+        .collect();
+    project.update_many(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let file = project
+        .graph()
+        .file(&texts[0].0)
+        .expect("the component's module");
+    let owned = !project.builds().owned_in(file).is_empty();
+    let _ = std::fs::remove_dir_all(&dir);
+    owned
 }

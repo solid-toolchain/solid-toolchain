@@ -8,6 +8,7 @@ import { Rows } from "./shared/Keyed";
 import { List, Flags } from "./shared/Props";
 import { rename, pageTitle } from "./shared/actions";
 import { saveTitle, loadCount } from "./shared/server";
+import { Counter } from "./no-write-in-pure-computation-exported";
 
 export default function App() {
   return (
@@ -21,6 +22,7 @@ export default function App() {
       <Panel />
       <Menu />
       <Rows />
+      <Counter />
       <List title="t" src="/b.png" />
       <Flags>
         <button onClick={() => rename("x").then(pageTitle).then(() => saveTitle("y")).then(loadCount)}>save</button>
