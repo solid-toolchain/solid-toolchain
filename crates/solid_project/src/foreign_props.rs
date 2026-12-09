@@ -40,7 +40,11 @@
 //! The project's files are read once, when each is checked: what these tests need of each
 //! ([`FileFacts`]) is kept with its results in the store, so a warm load reads none of them
 //! again. Files the graph does not hold are read from disk by the walk. Answered when a check
-//! asks, kept until the next propagation or disk change ([`Cache::reset`]).
+//! asks, kept until the next propagation or disk change ([`Cache::reset`]). The walk's
+//! listing of the repository and the files it read from disk stay across edits: only a file
+//! added, removed or renamed, a link changed, or a change in the files the graph holds walks
+//! the directories again, and only a file changed on disk is read again
+//! ([`Cache::disk_changed`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -69,11 +73,13 @@ use crate::scan::ImportKind;
 /// Each graph file's [`FileFacts`], as its checks hold them (`None`: not checked).
 pub(crate) type FactsOf<'f> = &'f dyn Fn(FileId) -> Option<Arc<FileFacts>>;
 
-/// The answers and the walked repositories, until the next reset.
+/// The answers and the walked repositories, until the next reset; what the disk holds, until
+/// it changes.
 #[derive(Default)]
 pub(crate) struct Cache {
     worlds: Mutex<FxHashMap<PathBuf, Option<Arc<World>>>>,
     answers: Mutex<FxHashMap<(FileId, Span, Want), Answer>>,
+    disk: Mutex<Disk>,
 }
 
 /// What a question asks of the importers' sites at one key (its hash).
@@ -102,9 +108,18 @@ impl Want {
 }
 
 impl Cache {
-    /// Drops everything: any edit or disk change may open the world or add a site.
+    /// Drops the answers and the worlds: any edit may open the world or add a site. What the
+    /// disk holds stays ([`Disk`]): an edit of a graph file moves only its stored facts.
     pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+        self.worlds.get_mut().unwrap().clear();
+        self.answers.get_mut().unwrap().clear();
+    }
+
+    /// Files created, edited or removed on disk at `paths` ([`Disk::changed`]), and a
+    /// [`Cache::reset`].
+    pub(crate) fn disk_changed(&mut self, paths: &[&str]) {
+        self.disk.get_mut().unwrap().changed(paths);
+        self.reset();
     }
 
     /// [`Ask::PropsConstant`] or [`Ask::PropsThisFree`] (`want`) asked by `file` of the
@@ -152,7 +167,10 @@ impl Cache {
             let mut worlds = self.worlds.lock().unwrap();
             worlds
                 .entry(root.clone())
-                .or_insert_with(|| World::walk(graph, facts, &root).map(Arc::new))
+                .or_insert_with(|| {
+                    let mut disk = self.disk.lock().unwrap();
+                    World::walk(graph, facts, &root, &mut disk).map(Arc::new)
+                })
                 .clone()
         };
         let Some(world) = world else {
@@ -356,29 +374,219 @@ impl Names {
     }
 }
 
-/// What the walk of one repository found, for any module in it.
-struct World {
-    /// Texts that must not name the module: files the graph does not hold, configs and
-    /// manifests, and project files that may load a module by a name the graph does not see.
-    watched: Vec<Arc<str>>,
-    /// Every `import.meta.glob` pattern of a project file.
-    globs: Vec<String>,
-    /// The specifiers project files load by name outside their imports (`require`, mocks).
-    loaded: Vec<String>,
-    /// The specifiers the resolver left outside the project, in value imports.
-    externals: FxHashSet<String>,
+/// What the disk holds for the walk, kept across edits ([`Cache::disk_changed`] drops what a
+/// change on disk moves): each repository's [`Listing`], each file read's [`Part`], and each
+/// module held summaries only read from disk ([`Module`]).
+#[derive(Default)]
+struct Disk {
+    /// By repository root; `None`: the listing opens the world.
+    listings: FxHashMap<PathBuf, Option<Arc<Listing>>>,
+    /// By path; `None`: the file opens the world.
+    parts: FxHashMap<PathBuf, Option<Arc<Part>>>,
+    /// By path, with the metadata it was read under; `None`: the module opens the world.
+    modules: FxHashMap<PathBuf, (Stamp, Option<Arc<Module>>)>,
+}
+
+/// A file's length and modification time, as `std::fs::metadata` gives them.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// One repository's files the walk may read, from one walk of its directories: what only an
+/// add, a removal, a rename or a link change moves (and the graph's files, which decide which
+/// code files are read: [`Listing::held`]).
+struct Listing {
+    /// The graph's files when walked ([`held_stamp`]): a file the project starts or stops
+    /// holding is read, or no longer, so the listing is walked again.
+    held: u64,
+    /// Each regular file the walk may read, by kind.
+    files: FxHashMap<PathBuf, Kind>,
+    /// Each directory walked, and each symbolic link (a change at one is an add or a
+    /// removal).
+    entries: FxHashSet<PathBuf>,
     /// The targets of the symbolic links under the root, canonical (all within it).
     links: Vec<PathBuf>,
 }
 
-impl World {
-    /// `None` when the world is open whatever the module.
-    fn walk<R: Resolver>(graph: &ModuleGraph<R>, facts: FactsOf<'_>, root: &Path) -> Option<Self> {
-        let mut world = World {
-            watched: Vec::new(),
-            globs: Vec::new(),
-            loaded: Vec::new(),
-            externals: FxHashSet::default(),
+/// What a listed file is to the walk ([`World::disk_file`]'s cases).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// Code the graph may not hold: read when it does not.
+    Code,
+    /// A build tool's config (code named `*.config.*`): its text is watched.
+    Config,
+    /// A manifest (`package.json`, `tsconfig*.json`, …): its text is watched.
+    Manifest,
+    /// An HTML page: its text is watched when it holds a script.
+    Page,
+}
+
+/// What one file the walk reads from disk adds to the world.
+#[derive(Default)]
+struct Part {
+    watched: Option<Arc<str>>,
+    loaded: Vec<String>,
+    globs: Vec<String>,
+}
+
+/// A module the graph holds summaries only (no checks), read from disk.
+struct Module {
+    facts: Arc<FileFacts>,
+    /// The specifiers it names (as for a file the graph does not hold).
+    loaded: Vec<String>,
+}
+
+/// The graph's files, as a hash of their paths in order.
+fn held_stamp<R: Resolver>(graph: &ModuleGraph<R>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    for file in graph.files() {
+        graph.path(file).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+impl Disk {
+    /// A change on disk at each of `paths`: the parts read there are read again; one that adds,
+    /// removes or renames a file the walk may read, a directory or a link walks its repository
+    /// again. A change below `node_modules` or `.git`, which the walk skips, walks nothing
+    /// again.
+    fn changed(&mut self, paths: &[&str]) {
+        for &path in paths {
+            let path = Path::new(path);
+            self.parts.remove(path);
+            self.modules.remove(path);
+            self.listings.retain(|root, listing| {
+                let Ok(below) = path.strip_prefix(root) else {
+                    return true;
+                };
+                if below
+                    .components()
+                    .any(|part| matches!(part.as_os_str().to_str(), Some("node_modules" | ".git")))
+                {
+                    return true;
+                }
+                let Some(listing) = listing else {
+                    // An open listing is walked again on any change.
+                    return false;
+                };
+                let kind = std::fs::symlink_metadata(path).ok().map(|m| m.file_type());
+                match kind {
+                    // An edit of a file listed, or of one the walk never reads (but a file
+                    // another compiler reads imports from, which opens the world).
+                    Some(kind) if kind.is_file() => {
+                        listing.files.contains_key(path)
+                            || (Listing::kind(path).is_none() && !Listing::opens(path))
+                    }
+                    // Gone: nothing listed was there.
+                    None => {
+                        !listing.files.contains_key(path)
+                            && !listing.entries.contains(path)
+                            && !listing.files.keys().any(|file| file.starts_with(path))
+                    }
+                    // A directory or a link, added or changed.
+                    Some(_) => false,
+                }
+            });
+        }
+    }
+
+    /// The part of the file at `path` of `kind`, read once.
+    fn part(&mut self, path: &Path, kind: Kind) -> Option<Arc<Part>> {
+        if let Some(part) = self.parts.get(path) {
+            return part.clone();
+        }
+        let part = Part::read(path, kind).map(Arc::new);
+        self.parts.insert(path.to_path_buf(), part.clone());
+        part
+    }
+
+    /// The module the graph holds summaries only at `path`, read once while its metadata
+    /// stays.
+    fn module(&mut self, path: &str) -> Option<Arc<Module>> {
+        let key = Path::new(path);
+        let now = stamp(key);
+        if let Some((at, module)) = self.modules.get(key)
+            && *at == now
+            && now.is_some()
+        {
+            return module.clone();
+        }
+        let module = Module::read(path).map(Arc::new);
+        self.modules
+            .insert(key.to_path_buf(), (now, module.clone()));
+        module
+    }
+}
+
+impl Module {
+    /// `None` when it does not parse or cannot be read: the world is open.
+    fn read(path: &str) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let loaded = specifiers(path, &text)?;
+        let loads = disk_loads(path, &text)?;
+        Some(Module {
+            facts: Arc::new(FileFacts {
+                watched: (!loads.closed || loads.evaluates).then_some(text),
+                loads,
+                ..FileFacts::default()
+            }),
+            loaded,
+        })
+    }
+}
+
+impl Listing {
+    /// What the walk is to a file named as `path` is: `None` when it never reads it.
+    fn kind(path: &Path) -> Option<Kind> {
+        let name = path.file_name()?.to_str()?;
+        let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let code = matches!(
+            extension,
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "tsrx"
+        );
+        if code && name.contains(".config.") {
+            Some(Kind::Config)
+        } else if code {
+            Some(Kind::Code)
+        } else if name == "package.json"
+            || name == ".babelrc"
+            || name.starts_with(".babelrc.")
+            || name == "deno.json"
+            || name == "deno.jsonc"
+            || name == "import_map.json"
+            || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+                && name.ends_with(".json"))
+        {
+            Some(Kind::Manifest)
+        } else if matches!(extension, "html" | "htm") {
+            Some(Kind::Page)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the file at `path` is one another compiler reads imports from (`.mdx`,
+    /// `.astro`, `.vue`, `.svelte`, `.marko`): the world is open.
+    fn opens(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(_, extension)| {
+                matches!(extension, "mdx" | "astro" | "vue" | "svelte" | "marko")
+            })
+    }
+
+    /// One walk of the directories under `root` (but `node_modules` and `.git`), reading
+    /// none of its files; `None` when the world is open whatever the module.
+    fn walk(root: &Path, held: u64) -> Option<Self> {
+        let mut listing = Listing {
+            held,
+            files: FxHashMap::default(),
+            entries: FxHashSet::default(),
             links: Vec::new(),
         };
         let canonical = std::fs::canonicalize(root).ok()?;
@@ -398,16 +606,126 @@ impl World {
                     if !target.starts_with(&canonical) {
                         return None;
                     }
-                    world.links.push(target);
+                    listing.links.push(target);
+                    listing.entries.insert(entry.path());
                     continue;
                 }
                 if kind.is_dir() {
                     if name != "node_modules" && name != ".git" {
+                        listing.entries.insert(entry.path());
                         directories.push(entry.path());
                     }
                     continue;
                 }
-                world.disk_file(graph, &entry.path(), name)?;
+                let path = entry.path();
+                if Listing::opens(&path) {
+                    return None;
+                }
+                if let Some(kind) = Listing::kind(&path) {
+                    listing.files.insert(path, kind);
+                }
+            }
+        }
+        Some(listing)
+    }
+}
+
+impl Part {
+    /// The part of a listed file (`path`, of `kind`); `None` when it opens the world.
+    fn read(path: &Path, kind: Kind) -> Option<Self> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            // A file the walk cannot read may name the module.
+            return None;
+        };
+        match kind {
+            Kind::Page if !text.contains("<script") => Some(Part::default()),
+            Kind::Code => Part::code(path.to_str()?, text),
+            Kind::Config | Kind::Manifest | Kind::Page => Some(Part {
+                watched: Some(Arc::from(text)),
+                ..Part::default()
+            }),
+        }
+    }
+
+    /// A code file the walk reads from disk (`path`, `text`): what it names as modules must not
+    /// be the module (its text may hold another copy of the module's code: a bundle). Where
+    /// that is not read whole (a computed name, code run from a string, no parse), its text.
+    fn code(path: &str, text: String) -> Option<Self> {
+        let mut part = Part::default();
+        let read = specifiers(path, &text).map(|named| part.loaded.extend(named));
+        if read.is_some()
+            && let Some(loads) = disk_loads(path, &text)
+        {
+            part.globs.extend(loads.globs.iter().cloned());
+            part.loaded.extend(loads.loaded.iter().cloned());
+            if loads.closed && !loads.evaluates {
+                return Some(part);
+            }
+        }
+        part.watched = Some(Arc::from(text));
+        Some(part)
+    }
+}
+
+/// What the walk of one repository found, for any module in it.
+struct World {
+    /// Texts that must not name the module: files the graph does not hold, configs and
+    /// manifests, and project files that may load a module by a name the graph does not see.
+    watched: Vec<Arc<str>>,
+    /// Every `import.meta.glob` pattern of a project file.
+    globs: Vec<String>,
+    /// The specifiers project files load by name outside their imports (`require`, mocks).
+    loaded: Vec<String>,
+    /// The specifiers the resolver left outside the project, in value imports.
+    externals: FxHashSet<String>,
+    /// The targets of the symbolic links under the root, canonical (all within it).
+    links: Vec<PathBuf>,
+}
+
+impl World {
+    /// `None` when the world is open whatever the module. The repository's listing and the
+    /// files read from disk come from `disk`, kept across edits: an edit of a graph file walks
+    /// no directory and reads no file again ([`Disk::changed`]).
+    fn walk<R: Resolver>(
+        graph: &ModuleGraph<R>,
+        facts: FactsOf<'_>,
+        root: &Path,
+        disk: &mut Disk,
+    ) -> Option<Self> {
+        let held = held_stamp(graph);
+        let listing = match disk.listings.get(root) {
+            Some(Some(listing)) if listing.held == held => listing.clone(),
+            Some(None) => return None,
+            _ => {
+                let listing = Listing::walk(root, held).map(Arc::new);
+                disk.listings.insert(root.to_path_buf(), listing.clone());
+                listing?
+            }
+        };
+        let mut world = World {
+            watched: Vec::new(),
+            globs: Vec::new(),
+            loaded: Vec::new(),
+            externals: FxHashSet::default(),
+            links: listing.links.clone(),
+        };
+        // In path order: the world is the same whatever order the walk met them.
+        let mut files: Vec<(&PathBuf, &Kind)> = listing.files.iter().collect();
+        files.sort_unstable_by_key(|(path, _)| *path);
+        for (path, &kind) in files {
+            solid_kernel::work::tick();
+            if kind == Kind::Code
+                && path
+                    .to_str()
+                    .is_some_and(|path| graph.file(&crate::resolve::normalize_path(path)).is_some())
+            {
+                continue;
+            }
+            let part = disk.part(path, kind)?;
+            world.globs.extend(part.globs.iter().cloned());
+            world.loaded.extend(part.loaded.iter().cloned());
+            if let Some(text) = &part.watched {
+                world.watched.push(text.clone());
             }
         }
         for file in graph.files() {
@@ -419,15 +737,9 @@ impl World {
                 // hold; the module loads as any other graph file. One that does not parse:
                 // open.
                 None => {
-                    let path = graph.path(file)?;
-                    let text = std::fs::read_to_string(path).ok()?;
-                    world.loaded.extend(specifiers(path, &text)?);
-                    let loads = disk_loads(path, &text)?;
-                    Arc::new(FileFacts {
-                        watched: (!loads.closed || loads.evaluates).then_some(text),
-                        loads,
-                        ..FileFacts::default()
-                    })
+                    let module = disk.module(graph.path(file)?)?;
+                    world.loaded.extend(module.loaded.iter().cloned());
+                    module.facts.clone()
                 }
             };
             if found.opaque {
@@ -451,7 +763,8 @@ impl World {
                             | "puppeteer-core"
                     )
                 });
-            world.absorb(&found.loads);
+            world.globs.extend(found.loads.globs.iter().cloned());
+            world.loaded.extend(found.loads.loaded.iter().cloned());
             let watch = if found.loads.closed {
                 found.loads.evaluates
             } else if driver {
@@ -469,73 +782,6 @@ impl World {
             }
         }
         Some(world)
-    }
-
-    fn absorb(&mut self, loads: &LoadFacts) {
-        self.globs.extend(loads.globs.iter().cloned());
-        self.loaded.extend(loads.loaded.iter().cloned());
-    }
-
-    /// A file on disk: `None` when it opens the world.
-    fn disk_file<R: Resolver>(
-        &mut self,
-        graph: &ModuleGraph<R>,
-        path: &Path,
-        name: &str,
-    ) -> Option<()> {
-        let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-        if matches!(extension, "mdx" | "astro" | "vue" | "svelte" | "marko") {
-            return None;
-        }
-        let code = matches!(
-            extension,
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "tsrx"
-        );
-        let held = path
-            .to_str()
-            .is_some_and(|path| graph.file(&crate::resolve::normalize_path(path)).is_some());
-        let manifest = name == "package.json"
-            || name == ".babelrc"
-            || name.starts_with(".babelrc.")
-            || name == "deno.json"
-            || name == "deno.jsonc"
-            || name == "import_map.json"
-            || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
-                && name.ends_with(".json"));
-        let config = code && name.contains(".config.");
-        let page = matches!(extension, "html" | "htm");
-        if !((code && !held) || config || manifest || page) {
-            return Some(());
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            // A file the walk cannot read may name the module.
-            return None;
-        };
-        if page && !text.contains("<script") {
-            return Some(());
-        }
-        if code && !config {
-            return self.code_file(path.to_str()?, text);
-        }
-        self.watched.push(Arc::from(text));
-        Some(())
-    }
-
-    /// A code file the walk reads from disk (`path`, `text`): what it names as modules must not
-    /// be the module (its text may hold another copy of the module's code: a bundle). Where
-    /// that is not read whole (a computed name, code run from a string, no parse), its text.
-    fn code_file(&mut self, path: &str, text: String) -> Option<()> {
-        let read = specifiers(path, &text).map(|named| self.loaded.extend(named));
-        if read.is_some()
-            && let Some(loads) = disk_loads(path, &text)
-        {
-            self.absorb(&loads);
-            if loads.closed && !loads.evaluates {
-                return Some(());
-            }
-        }
-        self.watched.push(Arc::from(text));
-        Some(())
     }
 
     /// Whether the world is closed for the module at `path`.

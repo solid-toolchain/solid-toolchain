@@ -505,6 +505,94 @@ fn an_edit_moves_the_answer() {
     assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
 }
 
+/// The walk's listing and the files it read from disk stay across edits (only a change on
+/// disk moves them): a file written behind the project's back is not seen by an edit of a
+/// graph file (nothing walked or read again), and is once the host reports it. Each kind of
+/// change is seen: an edit of a file read, an add, a removal, a rename, a directory, a link,
+/// a file another compiler reads.
+#[test]
+fn only_a_change_on_disk_walks_again() {
+    let naming = "import { Row } from '../src/Row';\nexport const R = () => <Row label={x()} />;\n";
+    let fixture = Fixture::new(
+        "incremental",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("scripts/a.mjs", "export const a = 1;\n"),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    let reports = |project: &Project<Relative>| fixture.reported(project, "src/Row.tsx").len();
+    assert_eq!(reports(&project), 0);
+    // An edit of a file the walk read, unreported: an edit of a graph file reads it not again.
+    fixture.write("scripts/a.mjs", naming);
+    project.update(&fixture.path("src/App.tsx"), &format!("{APP}\n"));
+    assert_eq!(reports(&project), 0, "an edit reads no disk file again");
+    let a = fixture.path("scripts/a.mjs");
+    project.disk_changed(&[a.as_str()]);
+    assert_eq!(reports(&project), 1, "the edit on disk is read");
+    fixture.write("scripts/a.mjs", "export const a = 1;\n");
+    project.disk_changed(&[a.as_str()]);
+    assert_eq!(reports(&project), 0);
+    // An add, unreported: not walked by an edit; reported: walked again.
+    fixture.write("scripts/b.tsx", naming);
+    project.update(&fixture.path("src/App.tsx"), APP);
+    assert_eq!(reports(&project), 0, "an edit walks no directory again");
+    let b = fixture.path("scripts/b.tsx");
+    project.disk_changed(&[b.as_str()]);
+    assert_eq!(reports(&project), 1, "the add is walked");
+    // A rename: the old path gone, the new one added.
+    let c = fixture.path("scripts/c.tsx");
+    std::fs::rename(&b, &c).unwrap();
+    project.disk_changed(&[b.as_str(), c.as_str()]);
+    assert_eq!(reports(&project), 1, "the renamed file is walked");
+    // A removal.
+    std::fs::remove_file(&c).unwrap();
+    project.disk_changed(&[c.as_str()]);
+    assert_eq!(reports(&project), 0, "the removal is walked");
+    // A directory added with a file in it, reported as the directory.
+    fixture.write("tools/deep/d.tsx", naming);
+    let tools = fixture.path("tools");
+    project.disk_changed(&[tools.as_str()]);
+    assert_eq!(reports(&project), 1, "the directory is walked");
+    std::fs::remove_dir_all(&tools).unwrap();
+    project.disk_changed(&[tools.as_str()]);
+    assert_eq!(reports(&project), 0, "the directory removed is walked");
+    // A file another compiler reads imports from.
+    fixture.write("docs/page.mdx", "# Page\n");
+    let mdx = fixture.path("docs/page.mdx");
+    project.disk_changed(&[mdx.as_str()]);
+    assert_eq!(reports(&project), 1, "the .mdx file opens the world");
+    std::fs::remove_file(&mdx).unwrap();
+    project.disk_changed(&[mdx.as_str()]);
+    assert_eq!(reports(&project), 0);
+    // A link out of the repository.
+    #[cfg(unix)]
+    {
+        let link = fixture.path("out");
+        std::os::unix::fs::symlink(std::env::temp_dir(), &link).unwrap();
+        project.disk_changed(&[link.as_str()]);
+        assert_eq!(reports(&project), 1, "the link out opens the world");
+        std::fs::remove_file(&link).unwrap();
+        project.disk_changed(&[link.as_str()]);
+        assert_eq!(reports(&project), 0, "the link removed is walked");
+    }
+    // A change below `node_modules` walks nothing: the walk skips it.
+    fixture.write("node_modules/p/index.js", naming);
+    let module = fixture.path("node_modules/p/index.js");
+    project.disk_changed(&[module.as_str()]);
+    assert_eq!(reports(&project), 0);
+    // A file the project starts holding (the graph's files moved): walked again.
+    fixture.write("src/Other.tsx", "export const o = 1;\n");
+    fixture.write("scripts/e.tsx", naming);
+    project.update(&fixture.path("src/Other.tsx"), "export const o = 1;\n");
+    assert_eq!(
+        reports(&project),
+        1,
+        "a file added to the project walks again"
+    );
+}
+
 /// The answer rests on facts each file's checks stored (`FileFacts`), never on reading the
 /// project's files again: a warm load from the store reads none, and answers as the cold one.
 #[test]

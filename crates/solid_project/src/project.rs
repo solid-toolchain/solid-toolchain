@@ -922,6 +922,13 @@ impl<R: Resolver> Project<R> {
     /// ([`Project::stem_readers`]) are asked again. The update's dirty files are those
     /// processed again.
     pub fn disk_changed(&mut self, paths: &[&str]) -> Update {
+        // What the cross-module prop fact's walk holds of the disk (`crate::foreign_props`):
+        // the files changed are read again, an add, a removal or a link change walks again.
+        {
+            let normalized: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
+            let normalized: Vec<&str> = normalized.iter().map(String::as_str).collect();
+            self.foreign_props.disk_changed(&normalized);
+        }
         let stems: Vec<String> = paths
             .iter()
             .map(|path| normalize_path(path))
