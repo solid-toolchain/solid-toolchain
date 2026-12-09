@@ -4340,7 +4340,6 @@ impl Walk<'_> {
         span: Span,
         own: Option<Pending>,
         deferred: bool,
-        generator: bool,
         hoisted: bool,
         parameters: &FormalParameters<'_>,
     ) {
@@ -4368,7 +4367,8 @@ impl Walk<'_> {
             escape: None,
             rendered: Rendered::Unused,
             deferred,
-            generator,
+            // Set by `visit_function` for a generator.
+            generator: false,
             hoisted,
             derived,
         });
@@ -5434,10 +5434,14 @@ impl<'a> Visit<'a> for Walk<'_> {
             function.span,
             own,
             function.r#async || function.generator,
-            function.generator,
             function.is_declaration(),
             &function.params,
         );
+        if function.generator
+            && let Some(info) = self.functions.last_mut()
+        {
+            info.generator = true;
+        }
         if function.body.is_none() {
             self.bodiless.insert(self.from());
             self.bodiless_nodes.insert(function.node_id());
@@ -5459,7 +5463,6 @@ impl<'a> Visit<'a> for Walk<'_> {
             arrow.span,
             None,
             arrow.r#async,
-            false,
             false,
             &arrow.params,
         );

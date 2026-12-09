@@ -580,6 +580,7 @@ impl Check for NoWriteInPureComputation {
 /// asks at the callee, whose own read (and the getters') it does not judge: each is a tuple's
 /// binding declared before the scope in the module's code (`declared`), so initialized there,
 /// never in its temporal dead zone.
+#[allow(clippy::too_many_arguments)]
 fn literal_reads(
     calls: &Calls,
     contexts: &FxHashMap<FnId, Scope>,
