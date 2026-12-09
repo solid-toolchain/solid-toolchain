@@ -1901,6 +1901,84 @@ fn a_page_or_public_file_change_republishes() {
     client.shutdown();
 }
 
+/// Review lane-a (c): the root's program scan when a relative import comes to land inside the
+/// root (`installs::program_moved`, `flags::OUTSIDE`). An import landing outside leaves the
+/// style picture unknown (`draggable` silent); the module edited to import a file under the
+/// root, or the missing file the import names created (a JSON file, not a source module),
+/// makes it known again (republished, reported); the file removed, unknown again.
+#[test]
+fn an_import_landing_inside_reads_the_program_scan_again() {
+    const DRAG: &str = "solid/no-boolean-enumerated-attribute";
+    let app = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    let project = Project::new(
+        "program-scan-import-lands",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "package.json",
+                r#"{ "type": "module", "scripts": { "dev": "vite" } }"#,
+            ),
+            (
+                "node_modules/@solidjs/vite-plugin/package.json",
+                r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+            ),
+            (
+                "vite.config.js",
+                "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid({ ssr: true })] };\n",
+            ),
+            ("src/App.jsx", app),
+            ("src/x.js", "export const x = 1;\n"),
+            (
+                "src/util.js",
+                "import { x } from '../../far/x.js';\nexport const y = x;\n",
+            ),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let file = project.path("src/App.jsx");
+    client.open(&file, app);
+    client.wait_loaded();
+    let reported = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(at, _)| *at == uri(&file))
+            .map(|(_, diagnostics)| codes(diagnostics).contains(&DRAG.to_owned()))
+    };
+    let published = client.take_published();
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    let mut event = |client: &mut Client, path: &str, kind: u8| {
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri(&project.path(path)), "type": kind }] }),
+        );
+        client.take_published()
+    };
+    // Edited to land inside (the module's scan flags are the same).
+    project.write(
+        "src/util.js",
+        "import { x } from './x.js';\nexport const y = x;\n",
+    );
+    let published = event(&mut client, "src/util.js", 2);
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // Out again, to a file not there yet.
+    project.write(
+        "src/util.js",
+        "import data from './data.json';\nexport const y = data;\n",
+    );
+    let published = event(&mut client, "src/util.js", 2);
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    // The file it names created.
+    project.write("src/data.json", "{}\n");
+    let published = event(&mut client, "src/data.json", 1);
+    assert_eq!(reported(&published), Some(true), "{published:#?}");
+    // Removed.
+    std::fs::remove_file(project.path("src/data.json")).unwrap();
+    let published = event(&mut client, "src/data.json", 3);
+    assert_eq!(reported(&published), Some(false), "{published:#?}");
+    client.shutdown();
+}
+
 /// A rule's options changed in `solid-check.json` (`solid/self-closing-comp`'s `html`): the
 /// checks differ, so the file is checked again (the reload's comparison covers every rule's
 /// options).

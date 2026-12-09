@@ -247,6 +247,11 @@ pub mod flags {
     pub const BUILD: u8 = 2;
     /// The text names `draggable` (an ancestor may drag instead).
     pub const DRAGGABLE: u8 = 4;
+    /// A relative import lands on no file the host's scan reads (outside the root, in an
+    /// unscanned directory, or nowhere): the scan's style picture is unknown for it. Set by
+    /// the host's scan, never by [`super::scan_source`]; kept so a file event can tell when
+    /// that import comes to land inside (review lane-a (c)).
+    pub const OUTSIDE: u8 = 8;
 }
 
 /// What a project host read of the program under its root.

@@ -3321,6 +3321,56 @@ fn watch_reads_the_program_scan_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Review lane-a (c): the root's program scan in `--watch` when a relative import comes to land
+/// inside the root (`installs::program_moved`, `flags::OUTSIDE`). An import landing outside
+/// leaves the style picture unknown (silent); the module edited to import a file under the
+/// root, or the missing file the import names created (not a source module: a JSON file),
+/// makes it known again (reported); the file removed, unknown again.
+#[test]
+fn watch_reads_the_program_scan_again_when_an_import_lands_inside() {
+    const APP: &str = "// @ts-nocheck\nexport function D() { return <div draggable>Move</div>; }\n";
+    const RULE: &str = "solid/no-boolean-enumerated-attribute";
+    let dir = attested_project(
+        "program-scan-import-lands",
+        Some("solid({ ssr: true })"),
+        &[
+            ("src/App.jsx", APP),
+            ("src/x.js", "export const x = 1;\n"),
+            (
+                "src/util.js",
+                "import { x } from '../../far/x.js';\nexport const y = x;\n",
+            ),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    let first = watch.read_until("solid-check: watching", |line| {
+        line.starts_with("solid-check: watching ")
+    });
+    assert!(!first.iter().any(|line| line.contains(RULE)), "{first:#?}");
+    // Edited to land inside: the scan's flags are the same, the landing is not.
+    std::fs::write(
+        dir.join("src/util.js"),
+        "import { x } from './x.js';\nexport const y = x;\n",
+    )
+    .unwrap();
+    watch.until(RULE);
+    // Out again, to a file not there yet: unknown.
+    std::fs::write(
+        dir.join("src/util.js"),
+        "import data from './data.json';\nexport const y = data;\n",
+    )
+    .unwrap();
+    watch.until("App.jsx: no problems");
+    // The file it names created: it lands inside.
+    std::fs::write(dir.join("src/data.json"), "{}\n").unwrap();
+    watch.until(RULE);
+    // Removed: outside again.
+    std::fs::remove_file(dir.join("src/data.json")).unwrap();
+    watch.until("App.jsx: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// H1, the watch's cost: a directory created (a build's `dist/`) or a manifest written that
 /// moves nothing checks nothing again; only what is edited is.
 #[test]

@@ -324,14 +324,13 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 Some(text) => {
                     // A relative import must land on a file the scan reads: under the root,
                     // outside the unscanned directories.
-                    let (specifiers, _) = program::specifiers(&text);
-                    if let Some(outside) = specifiers.into_iter().find(|specifier| {
-                        (specifier.starts_with("./") || specifier.starts_with("../"))
-                            && !resolves_inside(root, directory, specifier)
-                    }) {
-                        unknown(format!("{display}: `{outside}` is not read"), &mut scan);
+                    match outside_import(root, directory, &text) {
+                        Some(outside) => {
+                            unknown(format!("{display}: `{outside}` is not read"), &mut scan);
+                            program::scan_source(&text) | program::flags::OUTSIDE
+                        }
+                        None => program::scan_source(&text),
                     }
-                    program::scan_source(&text)
                 }
                 None => program::flags::STYLE | program::flags::BUILD,
             };
@@ -375,12 +374,31 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
     scan
 }
 
+/// The first relative import of a module's `text` (in `directory`) that lands on no file
+/// [`program_scan`] reads ([`resolves_inside`]).
+fn outside_import<'t>(root: &Path, directory: &Path, text: &'t str) -> Option<&'t str> {
+    solid_semantic::program::specifiers(text)
+        .0
+        .into_iter()
+        .find(|specifier| {
+            (specifier.starts_with("./") || specifier.starts_with("../"))
+                && !resolves_inside(root, directory, specifier)
+        })
+}
+
 /// Whether a file event at `path` may move what [`program_scan`] read of the program under
 /// `root` (`scan`: the scan the host holds, `None` where it holds none). A source module
 /// written in place moves it only where its flags or its relative imports' landing do (its
-/// new text read here: `None` when it is gone); a module created or removed, a stylesheet,
-/// an HTML page, an image, a style tool's file or a `package.json` always may. A path under
-/// [`UNSCANNED`] directories or outside the root never does.
+/// new text read here: `None` when it is gone; a relative import that landed outside and now
+/// lands inside moves it too: [`flags::OUTSIDE`]); a module created or removed, a stylesheet,
+/// an HTML page, an image, a style tool's file or a `package.json` always may. Any other path
+/// created or removed may too where it may change where a relative import lands (review
+/// lane-a (c)): a directory (moved in or out, it may hold anything the scan reads), a path
+/// removed (it may have been one, or the file an import landed on), a file created where a
+/// module's import that landed outside now lands. A path under [`UNSCANNED`] directories or
+/// outside the root never does.
+///
+/// [`flags::OUTSIDE`]: solid_semantic::program::flags::OUTSIDE
 pub fn program_moved(
     scan: Option<&solid_semantic::program::ProgramScan>,
     root: &Path,
@@ -408,10 +426,35 @@ pub fn program_moved(
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !SOURCES.contains(&extension.as_str()) {
-        return unread_style(name, &extension)
+        if unread_style(name, &extension)
             || matches!(extension.as_str(), "css" | "html" | "htm")
             || program::IMAGES.contains(&extension.as_str())
-            || name == "package.json";
+            || name == "package.json"
+        {
+            return true;
+        }
+        if !created_or_removed {
+            return false;
+        }
+        let Some(scan) = scan else {
+            return true;
+        };
+        // Gone: a directory (its modules, stylesheets, pages) or a file an import landed on.
+        // A directory: moved in, it may hold anything the scan reads.
+        if !path.is_file() {
+            return true;
+        }
+        // A file created: it may be where a module's import that landed outside now lands.
+        return scan
+            .modules
+            .iter()
+            .filter(|(_, flags)| flags & program::flags::OUTSIDE != 0)
+            .any(|(module, _)| {
+                let module = Path::new(&**module);
+                std::fs::read_to_string(module).map_or(true, |text| {
+                    outside_import(root, module.parent().unwrap_or(root), &text).is_none()
+                })
+            });
     }
     if created_or_removed {
         return true;
@@ -432,11 +475,9 @@ pub fn program_moved(
         return true;
     };
     let directory = path.parent().unwrap_or(root);
-    let outside = program::specifiers(&text).0.into_iter().any(|specifier| {
-        (specifier.starts_with("./") || specifier.starts_with("../"))
-            && !resolves_inside(root, directory, specifier)
-    });
-    outside || program::scan_source(&text) != before
+    // An import landing outside leaves the picture unknown (the reason names it: read again);
+    // one that landed outside (`OUTSIDE` kept) and now lands inside makes it known again.
+    outside_import(root, directory, &text).is_some() || program::scan_source(&text) != before
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's
