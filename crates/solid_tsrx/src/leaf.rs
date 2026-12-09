@@ -119,6 +119,75 @@ impl<'a> LeafProgram<'a> {
         self.program
     }
 
+    /// The lookup index over the program as it is now: one walk, then each
+    /// lookup a hash probe. The borrow keeps the program unchanged while the
+    /// index lives.
+    pub fn index(&self) -> LeafIndex<'_, 'a> {
+        LeafIndex::new(self)
+    }
+
+    /// [`LeafIndex::expression`] on a fresh index.
+    #[cfg(test)]
+    pub fn expression(
+        &self,
+        allocator: &'a Allocator,
+        authored: AuthoredSpan,
+    ) -> Option<Expression<'a>> {
+        self.index().expression(allocator, authored)
+    }
+
+    /// [`LeafIndex::statement`] on a fresh index.
+    #[cfg(test)]
+    pub fn statement(
+        &self,
+        allocator: &'a Allocator,
+        authored: AuthoredSpan,
+    ) -> Option<Statement<'a>> {
+        self.index().statement(allocator, authored)
+    }
+}
+
+/// The program's expressions, binding patterns and statements by the
+/// authored span a lookup names, built in one walk. Each key holds the first
+/// node in the walk's (pre-)order, the node a walk searching for that key
+/// alone stopped at: an expression matches by its authored extent, or, a
+/// template root (a JSX element or fragment), by its authored start; the
+/// earlier of the two wins.
+pub struct LeafIndex<'p, 'a> {
+    leaves: &'p LeafProgram<'a>,
+    expressions_by_extent: HashMap<AuthoredSpan, (usize, *const Expression<'a>)>,
+    jsx_by_start: HashMap<u32, (usize, *const Expression<'a>)>,
+    binding_patterns: HashMap<AuthoredSpan, *const BindingPattern<'a>>,
+    statements: HashMap<AuthoredSpan, *const Statement<'a>>,
+}
+
+// SAFETY (for every dereference below): each pointer was taken from a
+// reference `oxc_ast_visit`'s walk handed out while walking
+// `leaves.program`. The walk only passes references to the walked nodes'
+// own fields (inherited enum variants are casts of the same memory), so each
+// points into the program: into `leaves` or the arena it allocates in.
+// `leaves` is borrowed immutably for `'p`, so for as long as the index lives
+// the program cannot move or change, and every pointer stays valid.
+impl<'p, 'a> LeafIndex<'p, 'a> {
+    fn new(leaves: &'p LeafProgram<'a>) -> Self {
+        let mut builder = LeafIndexBuilder {
+            map: &leaves.map,
+            order: 0,
+            expressions_by_extent: HashMap::new(),
+            jsx_by_start: HashMap::new(),
+            binding_patterns: HashMap::new(),
+            statements: HashMap::new(),
+        };
+        builder.visit_program(&leaves.program);
+        Self {
+            leaves,
+            expressions_by_extent: builder.expressions_by_extent,
+            jsx_by_start: builder.jsx_by_start,
+            binding_patterns: builder.binding_patterns,
+            statements: builder.statements,
+        }
+    }
+
     /// Clone the expression corresponding to `authored`, including authored
     /// parentheses removed before lowering.
     pub fn expression(
@@ -126,18 +195,33 @@ impl<'a> LeafProgram<'a> {
         allocator: &'a Allocator,
         authored: AuthoredSpan,
     ) -> Option<Expression<'a>> {
-        let mut finder = ExpressionFinder {
-            allocator,
-            map: &self.map,
-            target: self
-                .parenthesized
-                .get(&authored)
-                .copied()
-                .unwrap_or(authored),
-            found: None,
+        let target = self
+            .leaves
+            .parenthesized
+            .get(&authored)
+            .copied()
+            .unwrap_or(authored);
+        let found = match (
+            self.expressions_by_extent.get(&target),
+            self.jsx_by_start.get(&target.start),
+        ) {
+            (Some(&(exact, by_extent)), Some(&(root, by_start))) => {
+                if exact <= root {
+                    by_extent
+                } else {
+                    by_start
+                }
+            }
+            (Some(&(_, found)), None) | (None, Some(&(_, found))) => found,
+            (None, None) => return None,
         };
-        finder.visit_program(&self.program);
-        finder.found
+        // SAFETY: see the impl.
+        let mut expression = unsafe { &*found }.clone_in(allocator);
+        SpanRebaser {
+            map: &self.leaves.map,
+        }
+        .visit_expression(&mut expression);
+        Some(expression)
     }
 
     pub fn binding_pattern(
@@ -145,14 +229,14 @@ impl<'a> LeafProgram<'a> {
         allocator: &'a Allocator,
         authored: AuthoredSpan,
     ) -> Option<BindingPattern<'a>> {
-        let mut finder = BindingPatternFinder {
-            allocator,
-            map: &self.map,
-            target: authored,
-            found: None,
-        };
-        finder.visit_program(&self.program);
-        finder.found
+        let found = *self.binding_patterns.get(&authored)?;
+        // SAFETY: see the impl.
+        let mut pattern = unsafe { &*found }.clone_in(allocator);
+        SpanRebaser {
+            map: &self.leaves.map,
+        }
+        .visit_binding_pattern(&mut pattern);
+        Some(pattern)
     }
 
     pub fn statement(
@@ -160,14 +244,70 @@ impl<'a> LeafProgram<'a> {
         allocator: &'a Allocator,
         authored: AuthoredSpan,
     ) -> Option<Statement<'a>> {
-        let mut finder = StatementFinder {
-            allocator,
-            map: &self.map,
-            target: authored,
-            found: None,
-        };
-        finder.visit_program(&self.program);
-        finder.found
+        let found = *self.statements.get(&authored)?;
+        // SAFETY: see the impl.
+        let mut statement = unsafe { &*found }.clone_in(allocator);
+        SpanRebaser {
+            map: &self.leaves.map,
+        }
+        .visit_statement(&mut statement);
+        Some(statement)
+    }
+}
+
+/// The walk [`LeafIndex`] is built by: every expression, binding pattern and
+/// statement, in the order the lookup walks visited them.
+struct LeafIndexBuilder<'m, 'a> {
+    map: &'m LeafMap,
+    order: usize,
+    expressions_by_extent: HashMap<AuthoredSpan, (usize, *const Expression<'a>)>,
+    jsx_by_start: HashMap<u32, (usize, *const Expression<'a>)>,
+    binding_patterns: HashMap<AuthoredSpan, *const BindingPattern<'a>>,
+    statements: HashMap<AuthoredSpan, *const Statement<'a>>,
+}
+
+impl<'a> Visit<'a> for LeafIndexBuilder<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        let order = self.order;
+        self.order += 1;
+        let span = expression.span();
+        if let Some(extent) = self.map.authored_extent(span) {
+            self.expressions_by_extent
+                .entry(extent)
+                .or_insert((order, std::ptr::from_ref(expression)));
+        }
+        if matches!(
+            expression,
+            Expression::JSXElement(_) | Expression::JSXFragment(_)
+        ) && let Some(start) = self.map.authored_endpoint(span.start, true)
+        {
+            self.jsx_by_start
+                .entry(start)
+                .or_insert((order, std::ptr::from_ref(expression)));
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_binding_pattern(&mut self, pattern: &BindingPattern<'a>) {
+        if let Some(authored) = self.map.authored_span(pattern.span()) {
+            self.binding_patterns
+                .entry(authored)
+                .or_insert(std::ptr::from_ref(pattern));
+        }
+        walk::walk_binding_pattern(self, pattern);
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if let Some(authored) = self.map.authored_extent(statement.span()) {
+            self.statements
+                .entry(authored)
+                .or_insert(std::ptr::from_ref(statement));
+        }
+        walk::walk_statement(self, statement);
     }
 }
 
@@ -314,6 +454,7 @@ impl<'a> VisitMut<'a> for ParenthesesNormalizer<'a, '_> {
     }
 }
 
+#[cfg(test)]
 struct ExpressionFinder<'a, 'm> {
     allocator: &'a Allocator,
     map: &'m LeafMap,
@@ -321,6 +462,7 @@ struct ExpressionFinder<'a, 'm> {
     found: Option<Expression<'a>>,
 }
 
+#[cfg(test)]
 impl<'a> Visit<'a> for ExpressionFinder<'a, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
@@ -347,6 +489,7 @@ impl<'a> Visit<'a> for ExpressionFinder<'a, '_> {
     }
 }
 
+#[cfg(test)]
 struct BindingPatternFinder<'a, 'm> {
     allocator: &'a Allocator,
     map: &'m LeafMap,
@@ -354,6 +497,7 @@ struct BindingPatternFinder<'a, 'm> {
     found: Option<BindingPattern<'a>>,
 }
 
+#[cfg(test)]
 impl<'a> Visit<'a> for BindingPatternFinder<'a, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
@@ -373,6 +517,7 @@ impl<'a> Visit<'a> for BindingPatternFinder<'a, '_> {
     }
 }
 
+#[cfg(test)]
 struct StatementFinder<'a, 'm> {
     allocator: &'a Allocator,
     map: &'m LeafMap,
@@ -380,6 +525,7 @@ struct StatementFinder<'a, 'm> {
     found: Option<Statement<'a>>,
 }
 
+#[cfg(test)]
 impl<'a> Visit<'a> for StatementFinder<'a, '_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
@@ -425,6 +571,188 @@ impl<'a> VisitMut<'a> for SpanRebaser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lookups as first written: a walk of the whole program per lookup,
+    /// stopping at the first match.
+    fn reference_expression<'a>(
+        leaves: &LeafProgram<'a>,
+        allocator: &'a Allocator,
+        authored: AuthoredSpan,
+    ) -> Option<Expression<'a>> {
+        let mut finder = ExpressionFinder {
+            allocator,
+            map: &leaves.map,
+            target: leaves
+                .parenthesized
+                .get(&authored)
+                .copied()
+                .unwrap_or(authored),
+            found: None,
+        };
+        finder.visit_program(&leaves.program);
+        finder.found
+    }
+
+    fn reference_binding_pattern<'a>(
+        leaves: &LeafProgram<'a>,
+        allocator: &'a Allocator,
+        authored: AuthoredSpan,
+    ) -> Option<BindingPattern<'a>> {
+        let mut finder = BindingPatternFinder {
+            allocator,
+            map: &leaves.map,
+            target: authored,
+            found: None,
+        };
+        finder.visit_program(&leaves.program);
+        finder.found
+    }
+
+    fn reference_statement<'a>(
+        leaves: &LeafProgram<'a>,
+        allocator: &'a Allocator,
+        authored: AuthoredSpan,
+    ) -> Option<Statement<'a>> {
+        let mut finder = StatementFinder {
+            allocator,
+            map: &leaves.map,
+            target: authored,
+            found: None,
+        };
+        finder.visit_program(&leaves.program);
+        finder.found
+    }
+
+    /// Every authored span a lookup could name in `leaves`: each node's
+    /// extent and exact span, a template root's start with other ends, and
+    /// the parenthesized spans.
+    fn candidate_spans(leaves: &LeafProgram<'_>) -> Vec<AuthoredSpan> {
+        struct Spans<'m> {
+            map: &'m LeafMap,
+            spans: std::collections::BTreeSet<AuthoredSpan>,
+        }
+        impl<'a> Visit<'a> for Spans<'_> {
+            fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+                let span = kind.span();
+                self.spans.extend(self.map.authored_extent(span));
+                self.spans.extend(self.map.authored_span(span));
+                if let Some(start) = self.map.authored_endpoint(span.start, true) {
+                    for end in [start, start + 1, start + 3] {
+                        self.spans.insert(AuthoredSpan { start, end });
+                    }
+                }
+            }
+        }
+        let mut spans = Spans {
+            map: &leaves.map,
+            spans: std::collections::BTreeSet::new(),
+        };
+        spans.visit_program(&leaves.program);
+        for (outer, inner) in &leaves.parenthesized {
+            spans.spans.extend([*outer, *inner]);
+        }
+        spans.spans.into_iter().collect()
+    }
+
+    /// A found node as its printed code and its spans.
+    fn shown<T: GetSpan>(node: Option<T>, print: impl Fn(&T) -> String) -> Option<(Span, String)> {
+        node.map(|node| (node.span(), print(&node)))
+    }
+
+    fn assert_index_matches_reference(source: &str) -> usize {
+        let allocator = Allocator::default();
+        let Ok(leaves) = LeafProgram::parse(&allocator, source) else {
+            return 0;
+        };
+        let index = leaves.index();
+        let spans = candidate_spans(&leaves);
+        // Debug prints every field and span of the clone.
+        let print_expression = |expression: &Expression<'_>| format!("{expression:?}");
+        let print_statement = |statement: &Statement<'_>| format!("{statement:?}");
+        let print_pattern = |pattern: &BindingPattern<'_>| format!("{pattern:?}");
+        for &span in &spans {
+            assert_eq!(
+                shown(index.expression(&allocator, span), print_expression),
+                shown(
+                    reference_expression(&leaves, &allocator, span),
+                    print_expression
+                ),
+                "expression at {span:?} in {source:?}"
+            );
+            assert_eq!(
+                shown(index.statement(&allocator, span), print_statement),
+                shown(
+                    reference_statement(&leaves, &allocator, span),
+                    print_statement
+                ),
+                "statement at {span:?} in {source:?}"
+            );
+            assert_eq!(
+                shown(index.binding_pattern(&allocator, span), print_pattern),
+                shown(
+                    reference_binding_pattern(&leaves, &allocator, span),
+                    print_pattern
+                ),
+                "binding pattern at {span:?} in {source:?}"
+            );
+        }
+        spans.len()
+    }
+
+    #[test]
+    fn the_index_finds_what_a_walk_per_lookup_found() {
+        for source in [
+            "export function F(items, ready) @{ @if ((ready && items)) { <div>{((ready ? 1 : 2) + 3) * 4}</div> } @for(const item of items; key((item.id))) { <div/> } }",
+            "export function View({ ready, value }: Props) @{ const local = 1; @if (ready) { <section><p>{value + local}</p></section> } }",
+            "export function F() @{ const a = () => 1\n<div>{a()}</div> }",
+            "export function F(p) @{ <><b>{p.a}</b>{(<i/>)}</>\n@switch (p.k) { @case 1: { <u/> } @default: { <s/> } } }",
+            "export function F(rows) @{ @for (const { id, label } of rows) { <li id={id}>{label}</li> } @empty { <p/> } }",
+            // A template root that starts an expression: the expression (earlier in the walk)
+            // and the root share the start, so a lookup of the expression's extent has both.
+            "export function F(p) @{ const v = <a/> || p.x; @if (<b/> && p.y) { <div>{<i/> ?? v}</div> } }",
+            // Nodes sharing an extent (a chain and its member, an `@if` test that is one): the
+            // first in the walk is the one found.
+            "export function F(p) @{ @if (p?.a) { <div>{p?.b?.c}</div> } @for (const item of p?.l; key (item?.id)) { <i/> } }",
+        ] {
+            assert!(assert_index_matches_reference(source) > 0, "{source}");
+        }
+    }
+
+    /// The repository's tracked `.tsrx` inputs.
+    #[test]
+    fn the_index_finds_what_a_walk_per_lookup_found_in_every_tsrx_input() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut stack = vec![
+            root.join("crates"),
+            root.join("packages"),
+            root.join("conformance"),
+        ];
+        let (mut files, mut spans) = (0, 0);
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = entry.path();
+                let name = entry.file_name();
+                if path.is_dir() {
+                    if name != "node_modules" && name != "target" && name != ".cache" {
+                        stack.push(path);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "tsrx")
+                {
+                    let source = std::fs::read_to_string(&path).expect("UTF-8 .tsrx");
+                    let checked = assert_index_matches_reference(&source);
+                    files += usize::from(checked > 0);
+                    spans += checked;
+                }
+            }
+        }
+        assert!(files >= 50 && spans > 1000, "{files} files, {spans} spans");
+    }
 
     #[test]
     fn finished_comments_have_authored_provenance() {

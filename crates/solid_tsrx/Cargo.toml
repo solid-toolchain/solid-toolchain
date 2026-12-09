@@ -28,3 +28,5 @@ tsrx_syntax = { git = "https://github.com/tsrx-org/oxc", rev = "218e90ed566b4b83
 
 [dev-dependencies]
 oxc_codegen.workspace = true
+# The work counter, for the leaf lookup's linearity test (`tests/leaf_scaling.rs`).
+solid_kernel = { workspace = true, features = ["count-work"] }
