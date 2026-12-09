@@ -98,6 +98,7 @@ import {
 } from 'vite';
 import { type AssetUrlOptions, transformAssetUrls } from './asset-urls.js';
 import { removeClientBuildFile } from './build-files.js';
+import { plainSourceMap } from './plain-source-map.js';
 import { createCssModuleClasses } from './css-module-classes.js';
 import { getEnvironmentConsumer, isRunnableEnvironment } from './environment.js';
 import { exactIds, extensionIds } from './hook-filters.js';
@@ -1203,8 +1204,9 @@ function combineSourcemaps(maps: ChainableMap[]) {
   const chain = maps.filter((map): map is NonNullable<ChainableMap> => !!map);
   if (chain.length === 0) return null;
   if (chain.length === 1) return normalizeSourceMap(chain[0]);
-  // remapping expects most-recent-first.
-  return JSON.parse(remapping(chain.reverse() as any, () => null).toString());
+  // remapping expects most-recent-first. Its result as plain JSON data, without
+  // serializing and parsing it.
+  return plainSourceMap(remapping(chain.reverse() as any, () => null));
 }
 
 function toPosixPath(p: string): string {
