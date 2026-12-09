@@ -3057,13 +3057,8 @@ impl<R: Resolver> Project<R> {
         let store = &self.cache.as_ref()?.store;
         let (generations, entries) =
             crate::outside::decode_manifest(&store.get(crate::outside::manifest_key(env))?)?;
-        for (path, state) in &entries {
-            solid_kernel::work::tick();
-            if store.disk(path, None).as_ref() != Some(state) {
-                return None;
-            }
-        }
-        Some((generations, entries))
+        let same = entries_unchanged(&**store, &entries, None);
+        same.then_some((generations, entries))
     }
 
     /// Records in the manifest what `reply`'s answers read outside the project
@@ -3094,11 +3089,8 @@ impl<R: Resolver> Project<R> {
         } else {
             Some(reply.read_since?)
         };
-        for (path, state) in &outside.entries {
-            solid_kernel::work::tick();
-            if store.disk(path, since).as_ref() != Some(state) {
-                return None;
-            }
+        if !entries_unchanged(&*store, &outside.entries, since) {
+            return None;
         }
         if added.is_empty()
             && let Some(current) = current
@@ -3106,10 +3098,15 @@ impl<R: Resolver> Project<R> {
             return Some(current);
         }
         let inputs: FxHashSet<&str> = reply.inputs.iter().map(String::as_str).collect();
-        let mut states = Vec::with_capacity(added.len());
-        for path in added {
+        // Each path's state, read on every core (tens of thousands of paths for a workspace of
+        // many programs), judged in order.
+        let read = crate::store::parallel_map(&added, |path| {
             solid_kernel::work::tick();
-            let state = store.disk(&path, since)?;
+            store.disk(path, since)
+        });
+        let mut states = Vec::with_capacity(added.len());
+        for (path, state) in added.into_iter().zip(read) {
+            let state = state?;
             // A file the programs read, gone since. (Nothing at a directory to record is a
             // state: a `node_modules` directory a program took a package from holds an input.)
             if state == crate::cache::OnDisk::Absent && inputs.contains(path.as_str()) {
@@ -3610,4 +3607,20 @@ fn asks_loaded(checks: &FileChecks) -> bool {
             .iter()
             .any(|question| question.ask.reads_builds())
     })
+}
+
+/// Whether every one of `entries` is still on disk as recorded ([`cache::Store::disk`], with
+/// `since`): read on every core, as the manifest of a workspace of many programs holds tens of
+/// thousands of paths.
+fn entries_unchanged(
+    store: &dyn cache::Store,
+    entries: &[(String, cache::OnDisk)],
+    since: Option<std::time::SystemTime>,
+) -> bool {
+    crate::store::parallel_map(entries, |(path, state)| {
+        solid_kernel::work::tick();
+        store.disk(path, since).as_ref() == Some(state)
+    })
+    .into_iter()
+    .all(|same| same)
 }
