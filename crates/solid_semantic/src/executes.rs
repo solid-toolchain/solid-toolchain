@@ -1277,13 +1277,15 @@ fn runs(run: Run, completion: &Completion, span: Span, woken: &Woken<'_>) -> boo
 }
 
 /// The compute function a proven primitive call runs when it is created, in both builds: a
-/// `createMemo(fn)`'s, a `createEffect(fn, effect)`'s or a `createRenderEffect(fn, effect)`'s,
+/// `createMemo(fn)`'s or a `createDeferred(fn)`'s (a memo over a wrapper that calls `fn` at
+/// once; the server's `createDeferred` is its `createMemo`), a `createEffect(fn, effect)`'s or a
+/// `createRenderEffect(fn, effect)`'s,
 /// with no options argument (a `lazy` memo runs when read; a throwing option, given or
 /// inherited, stops the call). Solid 2.0.4's `server.js` computes a memo with no options, and
 /// either effect, at creation too.
 pub fn computes_at_creation(call: &PrimitiveCall) -> bool {
     match call.primitive {
-        SolidPrimitive::CreateMemo => call.arity == Some(1),
+        SolidPrimitive::CreateMemo | SolidPrimitive::CreateDeferred => call.arity == Some(1),
         SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect => call.arity == Some(2),
         _ => false,
     }

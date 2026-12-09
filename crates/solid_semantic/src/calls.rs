@@ -37,7 +37,11 @@
 //!   (parentheses aside: no variable, no wrapper, no conditional), at a position whose runtime
 //!   behaviour was verified against the Solid 2.0.4 sources (`@solidjs/signals`' `dev-shared.js`
 //!   and `prod/`, `solid-js`' `server.js`), of a proven call with no spread argument:
-//!   - `createMemo(fn)`, `createEffect(fn, …)`, `createRenderEffect(fn, …)`: [`Role::Compute`];
+//!   - `createMemo(fn)`, `createDeferred(fn)`, `createEffect(fn, …)`, `createRenderEffect(fn,
+//!     …)`: [`Role::Compute`] (`createDeferred` is `accessor(computed(prev => … fn(prev) …,
+//!     options))` in `@solidjs/signals` 2.0.4, a memo whose compute calls `fn` at once, as
+//!     `createMemo`'s `accessor(computed(fn, options))`; the client's hydration wraps both alike
+//!     (`hydrateSignalLike`); `solid-js`' `server.js` aliases it to `createMemo`);
 //!   - `createEffect(…, fn)`: [`Role::Effect`]; `createRenderEffect(…, fn)`:
 //!     [`Role::RenderEffect`];
 //!   - these three roles name the position only: the function also escapes
@@ -379,7 +383,7 @@ impl SolidPrimitive {
     pub fn role(self, index: usize) -> Option<Role> {
         use SolidPrimitive::*;
         Some(match (self, index) {
-            (CreateMemo | CreateEffect | CreateRenderEffect, 0) => Role::Compute,
+            (CreateMemo | CreateDeferred | CreateEffect | CreateRenderEffect, 0) => Role::Compute,
             (CreateEffect, 1) => Role::Effect,
             (CreateRenderEffect, 1) => Role::RenderEffect,
             (CreateRoot, 0) => Role::Root,

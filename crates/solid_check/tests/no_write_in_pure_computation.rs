@@ -54,8 +54,8 @@ fn eslint_plugin_solid_valid() {
     }
 }
 
-/// The plugin's invalid cases, narrowed: `createDeferred` has no verified role, and a
-/// component nothing renders in the module is only a function (another module, or a handler,
+/// The plugin's invalid cases, narrowed: a component nothing renders in the module is only a
+/// function (another module, or a handler,
 /// may call it with no owner). Since the #105 review, a write whose arguments run code first is
 /// silent: `setLog(query())` calls a global the module does not declare (a `ReferenceError` in
 /// the browser). `setCount(count() + 1)` in a module-level memo is reported: the signal still
@@ -64,7 +64,7 @@ fn eslint_plugin_solid_valid() {
 #[test]
 fn eslint_plugin_solid_invalid() {
     let expected = [
-        0, // createDeferred (no verified role: a follow-up)
+        1, // `count() + 1` in a module-level `createDeferred` (a memo over its compute)
         1, // `count() + 1` in a module-level memo
         0, 0, // `query()`, `width()` run before the write
         1, // a store's updater, a function literal
@@ -143,7 +143,40 @@ fn effect_half_not_written_in_place() {
 #[test]
 fn no_verified_role_is_silent() {
     none(
-        "const [n, setN] = createSignal(0);\nconst a = createDeferred(() => { setN(1); return 1; });\nconst [d] = createSignal(() => { setN(2); return 1; });\nconst [s] = createStore((draft) => { setN(3); }, { a: 1 });\nconst p = createProjection((draft) => { setN(4); }, { a: 1 });\nconst [o] = createOptimistic(() => { setN(5); return 1; });\ncreateTrackedEffect(() => setN(6));\nonSettled(() => setN(7));",
+        "const [n, setN] = createSignal(0);\nconst [d] = createSignal(() => { setN(2); return 1; });\nconst [s] = createStore((draft) => { setN(3); }, { a: 1 });\nconst p = createProjection((draft) => { setN(4); }, { a: 1 });\nconst [o] = createOptimistic(() => { setN(5); return 1; });\ncreateTrackedEffect(() => setN(6));\nonSettled(() => setN(7));",
+    );
+}
+
+/// `createDeferred(fn)` is a memo whose compute calls `fn` at once (Solid 2.0.4's
+/// `@solidjs/signals`; the server's is `createMemo`): its function is a compute function, run at
+/// creation with no options, as `createMemo`'s.
+#[test]
+fn create_deferred_computes_at_creation() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst a = createDeferred(() => { setN(1); return 1; });"
+        ),
+        ["setN(1)"]
+    );
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst a = createDeferred(function () { setN(2); return n(); });"
+        ),
+        ["setN(2)"]
+    );
+    // With options (a `lazy` one runs when read; any other is not proven to complete), by
+    // name, in a function nothing calls, after a write that throws first.
+    none(
+        "const [n, setN] = createSignal(0);\nconst a = createDeferred(() => { setN(1); return 1; }, { lazy: true });",
+    );
+    none(
+        "const [n, setN] = createSignal(0);\nconst a = createDeferred(() => { setN(1); return 1; }, { name: \"d\" });",
+    );
+    none(
+        "const [n, setN] = createSignal(0);\nconst f = () => { setN(1); return 1; };\nconst a = createDeferred(f);",
+    );
+    none(
+        "const [n, setN] = createSignal(0);\nfunction later() { return createDeferred(() => { setN(1); return 1; }); }",
     );
 }
 

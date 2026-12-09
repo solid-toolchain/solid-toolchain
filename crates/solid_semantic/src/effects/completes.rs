@@ -462,8 +462,8 @@ enum Primitive {
     /// entered that function as a component, with the props a render hands it
     /// ([`Completion::props_given`]).
     Props(bool),
-    /// `createMemo(…)` with no options (completes: Solid catches what its compute throws), and
-    /// the compute function written in place.
+    /// `createMemo(…)` or `createDeferred(…)` with no options (completes: Solid catches what its
+    /// compute throws), and the compute function written in place.
     Memo(bool, Option<FnId>),
     /// `useContext(C)` of a closed context with a default (M14 P1, [`Items::use_context`]):
     /// completes normally (the claim holds) only on a chain that gives the call an owner
@@ -3358,7 +3358,10 @@ impl Items<'_> {
                         }
                         // Solid 2.0.4 catches what the compute function throws, with or without an
                         // `Errored` boundary (`solid_equiv`'s `pure_writes_reach`, "creation").
-                        SolidPrimitive::CreateMemo => {
+                        // `createDeferred(fn)` is a memo whose compute calls `fn` at once and
+                        // rethrows what it throws (`@solidjs/signals`; the server's is
+                        // `createMemo`): the same claim.
+                        SolidPrimitive::CreateMemo | SolidPrimitive::CreateDeferred => {
                             Primitive::Memo(primitive.arity == Some(1), literal(0))
                         }
                         // M14 P3: `onSettled(fn)`, `fn` a function literal in place and nothing

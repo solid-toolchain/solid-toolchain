@@ -900,7 +900,7 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-write-in-pure-computation`: a signal's or store's setter called by its name directly
   in a pure owned scope, where Solid 2.0.4's dev build throws (`REACTIVE_WRITE_IN_OWNED_SCOPE`),
   decided only from the call-graph facts' confident core (`solid_semantic::calls`): the scope a
-  proven `createMemo` compute, a proven `createEffect`/`createRenderEffect` compute half with a
+  proven `createMemo` or `createDeferred` compute, a proven `createEffect`/`createRenderEffect` compute half with a
   literal effect half, or a component rendered only by tags naming its own binding and not
   escaping; the setter the standard tuple's of a proven `createStore` or of a proven
   `createSignal` over a non-function value with no options or a plain literal leaving

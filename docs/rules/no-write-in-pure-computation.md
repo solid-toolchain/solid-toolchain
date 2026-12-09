@@ -104,7 +104,7 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
 | Left out | Why |
 | --- | --- |
 | A write in a function the scope holds: an IIFE, `untrack(() => …)`, an array callback, a local helper (`reset()`), a compute function passed by name | The call graph gives no call site `Reach::Yes` (only `runWithOwner(null, fn)`, which runs with no owner, where a write is allowed: checked in the runtime). The old engine's helper fixed point, `await` ordering and array-origin callbacks are gone with it. |
-| `createDeferred`, `createProjection`, a derived signal's or store's function, `createOptimistic`, `createOptimisticStore` | No verified role (or setter) in the facts. |
+| `createProjection`, a derived signal's or store's function, `createOptimistic`, `createOptimisticStore` | No verified role (or setter) in the facts. |
 | `createEffect(fn)`, `createEffect(fn, init)`, an effect half by name or as `{ effect }` | The one-argument form throws `MISSING_EFFECT_FN` before computing; Solid 1's `createEffect(fn, initialValue)` is TypeScript's error (review finding 5); a half by name is not proven. |
 | A component that is passed, stored, rendered through an alias or `<Dynamic>` here, also called directly, a `let`, or declared in a block; an exported one used so, or also rendered by a tag of an escaping function (another exported component) or of the module's top level | It may run outside `createComponent` (another module, a handler) where no owner is open (review findings 1a, 1b, 3). Type-only references (`typeof Toast`) are no uses. F1 follows no tag of an exported component, so the module's own `<App />` proves nothing of it. |
 | An anonymous component-shaped function (object property, array element, return value, `new` argument, ternary branch, `export default`, a HOC's argument) | Same: not rendered by a tag naming its own binding (review finding 1a). |
@@ -424,12 +424,19 @@ complete abruptly, so no setter has written the signal another value (a setter c
 writing one and a render effect's apply half are never in F1's list; an earlier owned scope's
 write throws first in development). No read hook the module may install (`setReadWatch`, a
 `require`, an `import()`, a Solid namespace). The executes filter then asks at the callee. Twins:
-`solid_equiv`'s `pure_writes` (m1–m6). A memo in a component, an object or `BigInt` value, an
+`solid_equiv`'s `pure_writes` (m1–m8). A memo in a component, an object or `BigInt` value, an
 unknown operand, `in`, a setter call before the memo, a `lazy` memo stay silent.
 
 The options `{ name: "…" }` (a string) and a `const` holding a plain options literal that nothing
 else reads (not exported) are in F1's list (S1): Solid 2.0.4 stores `name` as is.
 
-Follow-up: `createDeferred(fn)` runs `fn` at creation as an owned computed (twin C2-018), but the
-call graph gives it no role (`SolidPrimitive::role`): the scope, its reach and its chain need that
-fact first, for every consumer.
+`createDeferred(fn)` is a compute function too (`SolidPrimitive::role`, `Role::Compute`, for
+every consumer of the call graph): Solid 2.0.4's `@solidjs/signals` builds it as
+`accessor(computed(prev => … fn(prev) …, options))`, a memo whose compute calls `fn` at once and
+rethrows what it throws, as `createMemo`'s `accessor(computed(fn, options))`; the client's
+hydration wraps both alike (`hydrateSignalLike`), and `solid-js`' `server.js` aliases it to
+`createMemo`. With no options it computes at creation (`computes_at_creation`) and completes
+(the completes oracle's memo claim), so eslint-plugin-solid's invalid #0
+(`createDeferred(() => { setCount(count() + 1); … })` at module level) is reported, the
+write throwing "(in computed)" (twin C2-018; `solid_equiv`'s `pure_writes` m7; a `lazy` twin,
+m8, never computes and is silent).

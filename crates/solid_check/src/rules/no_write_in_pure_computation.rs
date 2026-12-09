@@ -1,5 +1,5 @@
 //! `solid/no-write-in-pure-computation`: a signal's or a store's setter called directly in a
-//! pure owned scope: `createMemo`'s compute function, the compute half of `createEffect` or
+//! pure owned scope: `createMemo`'s or `createDeferred`'s compute function, the compute half of `createEffect` or
 //! `createRenderEffect`, or a component's setup (eslint-plugin-solid's rule of the same name).
 //! Solid 2.0.4's development build throws there (`REACTIVE_WRITE_IN_OWNED_SCOPE`: `setSignal`
 //! and `storeSetter` reject a write while an owner that allows children runs, outside a ref
@@ -9,14 +9,15 @@
 //! Decided only from the call-graph facts' confident core (`solid_semantic::calls`,
 //! `CheckCx::calls`); anything they leave unknown is silent.
 //!
-//! - **The scope is proven.** A function literal given in place to a proven `createMemo` (its
-//!   compute function, [`Role::Compute`]), or to a proven `createEffect` or `createRenderEffect`
+//! - **The scope is proven.** A function literal given in place to a proven `createMemo` or
+//!   `createDeferred` (its compute function, [`Role::Compute`]: Solid 2.0.4's `createDeferred`
+//!   is a memo whose compute calls the function at once, the server's is `createMemo`), or to a proven `createEffect` or `createRenderEffect`
 //!   whose effect half is a function literal too (both written in place: the one-argument
 //!   `createEffect` throws before computing, and Solid 1's `createEffect(fn, initialValue)` is
 //!   TypeScript's error); or a component: a function rendered by a tag naming its own binding
 //!   ([`Rendered::Written`]), that does not escape and that no site runs but those tags. In
 //!   development every tag's `createComponent` runs the setup under a new root, whatever runs
-//!   the tag. Not `createDeferred`, `createProjection` or a derived signal or store (no verified
+//!   the tag. Not `createProjection` or a derived signal or store (no verified
 //!   role), not a passed, stored or directly called component. Ruling RC (rendered context,
 //!   [`Premise::RenderedContext`], read by this rule alone): an exported component F1 enters
 //!   as one (`Chains::enter_exported`: component-shaped, a plain binding never written, the
@@ -85,7 +86,7 @@
 //!   runs it from the module's own code, each site `Run::Runs` in the client build in the
 //!   function holding it (`Calls::sites_from`, once per module), a callback only where a proven
 //!   primitive runs it when called with no options (`starts`: a compute function of
-//!   `createMemo(fn)`, `createEffect(fn, fn)`, `createRenderEffect(fn, fn)`, `createRoot(fn)`'s,
+//!   `createMemo(fn)`, `createDeferred(fn)`, `createEffect(fn, fn)`, `createRenderEffect(fn, fn)`, `createRoot(fn)`'s,
 //!   a certain `runWithOwner`'s; not an effect's second half). A scope created only under a server guard, by a helper only the
 //!   server calls, or under a condition the facts do not decide (a `Show`'s children, a
 //!   conditional on data, `import.meta.env.SSR` unattested) is silent.
@@ -109,7 +110,7 @@
 //!   read: a mention of `isServer` or `import.meta.env.SSR` silences nothing by itself.
 //!
 //! **Cost.** A light walk first (a necessary condition: a call by name, directly in a function
-//! given in place to an import of `createMemo`, `createEffect` or `createRenderEffect` or bound
+//! given in place to an import of `createMemo`, `createDeferred`, `createEffect` or `createRenderEffect` or bound
 //! to a capitalized name, of a name some `[…, set] = …` pattern binds); the call-graph facts are
 //! built only in a module where it finds one, and only in a module importing `createSignal` or
 //! `createStore` (or a Solid module as a namespace). The walk tracks the JSX depth of each
@@ -157,7 +158,7 @@ impl Check for NoWriteInPureComputation {
     }
 
     fn description(&self) -> &'static str {
-        "a signal or store written in `createMemo`, the compute half of `createEffect`/`createRenderEffect`, or a component's setup: pure owned scopes, where Solid 2's development build throws in the browser (only where the mode facts prove the client build runs the write)"
+        "a signal or store written in `createMemo` or `createDeferred`, the compute half of `createEffect`/`createRenderEffect`, or a component's setup: pure owned scopes, where Solid 2's development build throws in the browser (only where the mode facts prove the client build runs the write)"
     }
 
     fn needs(&self) -> Needs {
@@ -431,7 +432,7 @@ fn contexts(
             continue;
         };
         let proven = match call.primitive {
-            SolidPrimitive::CreateMemo => true,
+            SolidPrimitive::CreateMemo | SolidPrimitive::CreateDeferred => true,
             SolidPrimitive::CreateEffect | SolidPrimitive::CreateRenderEffect => {
                 has_effect_half(call)
             }
@@ -560,8 +561,11 @@ fn message(cx: &CheckCx<'_, '_>, setter: SymbolId, of: SolidPrimitive, scope: Sc
         _ => "signal",
     };
     match scope {
-        Scope::Compute(SolidPrimitive::CreateMemo) => format!(
-            "The {what} setter `{name}` is called inside `createMemo`'s compute function: a pure computation, where Solid 2's development build throws in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Derive the value instead of storing it, or move the write to an effect half or an event handler"
+        Scope::Compute(
+            primitive @ (SolidPrimitive::CreateMemo | SolidPrimitive::CreateDeferred),
+        ) => format!(
+            "The {what} setter `{name}` is called inside `{}`'s compute function: a pure computation, where Solid 2's development build throws in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Derive the value instead of storing it, or move the write to an effect half or an event handler",
+            primitive.name()
         ),
         Scope::Compute(primitive) => format!(
             "The {what} setter `{name}` is called in the compute half of `{}`: it is tracked and must be pure, and Solid 2's development build throws there in the browser (REACTIVE_WRITE_IN_OWNED_SCOPE). Move the write into the effect half (the second argument)",
@@ -576,7 +580,7 @@ fn message(cx: &CheckCx<'_, '_>, setter: SymbolId, of: SolidPrimitive, scope: Sc
 struct Walk<'w, 'c, 'a> {
     cx: &'w CheckCx<'c, 'a>,
     /// The function literals that may be scopes: a compute function given in place to an
-    /// import of Solid's `createMemo`, `createEffect` or `createRenderEffect`, or a function
+    /// import of Solid's `createMemo`, `createDeferred`, `createEffect` or `createRenderEffect`, or a function
     /// bound to a capitalized name.
     scopes: FxHashSet<NodeId>,
     /// The functions the walk is in, innermost last.
@@ -665,7 +669,12 @@ impl Walk<'_, '_, '_> {
 
     /// The callee names one of Solid's compute primitives (by import, or a namespace's member).
     fn computes(&self, callee: &Expression<'_>) -> bool {
-        const COMPUTES: [&str; 3] = ["createMemo", "createEffect", "createRenderEffect"];
+        const COMPUTES: [&str; 4] = [
+            "createMemo",
+            "createDeferred",
+            "createEffect",
+            "createRenderEffect",
+        ];
         let imports = self.cx.imports();
         match callee.get_inner_expression() {
             Expression::Identifier(identifier) => self
@@ -1174,7 +1183,7 @@ fn accept(proven_callbacks: &FxHashSet<FnId>, site: &Site) -> bool {
 }
 
 /// The callback in `role` runs when `call` is called (#105 round 4): a compute function Solid
-/// computes at creation (`computes_at_creation`: `createMemo(fn)`, `createEffect(fn, fn)`,
+/// computes at creation (`computes_at_creation`: `createMemo(fn)`, `createDeferred(fn)`, `createEffect(fn, fn)`,
 /// `createRenderEffect(fn, fn)`), `createRoot(fn)`'s function, `runWithOwner(owner, fn)`'s
 /// (certain only with a `null` owner: the site says), each with no options argument (a `lazy`
 /// memo never runs until read; a throwing option, given or inherited, stops the call). Not an

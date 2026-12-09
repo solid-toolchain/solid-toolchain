@@ -97,8 +97,17 @@ const App = () => null;"#,
 createMemo(() => { __w("md"), setE(e() + "x"), __ok("md"); return e(); });
 const App = () => null;"#,
     ),
+    // `createDeferred(fn)` (eslint-plugin-solid's invalid #0, twin C2-018): a memo whose
+    // compute calls `fn` at once; the write throws "(in computed)".
+    (
+        "m7 module deferred",
+        r#"import { createDeferred } from "solid-js";
+const [h, setH] = createSignal(0);
+createDeferred(() => { __w("mg"), setH(h() + 1), __ok("mg"); return h(); });
+const App = () => null;"#,
+    ),
     // Twins, silent: `ownedWrite: true` writes; options a `const` read twice (one read may be a
-    // write of `ownedWrite`).
+    // write of `ownedWrite`); a `lazy` deferred never read never computes.
     (
         "m5 ownedWrite twin",
         r#"const [f, setF] = createSignal(0, { ownedWrite: true });
@@ -111,6 +120,13 @@ const App = () => null;"#,
 opts.ownedWrite = true;
 const [g, setG] = createSignal(0, opts);
 createMemo(() => { __w("mf"), setG(g() + 1), __ok("mf"); return g(); });
+const App = () => null;"#,
+    ),
+    (
+        "m8 lazy deferred twin",
+        r#"import { createDeferred } from "solid-js";
+const [k, setK] = createSignal(0);
+createDeferred(() => { __w("mh"), setK(k() + 1), __ok("mh"); return k(); }, { lazy: true });
 const App = () => null;"#,
     ),
     // Controls: reported, and the development build throws.
@@ -702,7 +718,7 @@ fn reported_writes_throw_in_the_development_build() {
     // #105: a write the mode facts do not prove runs in the client build (a `Show`'s or a
     // `Switch`'s children, a conditional's branch: runtime data to them) is silent; the
     // controls are left.
-    assert!(reports >= 8, "{reports} reports");
+    assert!(reports >= 9, "{reports} reports");
     assert!(ran_silent >= 8, "{ran_silent} silent writes ran");
 }
 
