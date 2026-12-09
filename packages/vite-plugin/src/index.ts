@@ -48,6 +48,7 @@ import { askRender, renderOption, resolveHooks } from './lint-render.js';
 import { SolidIdentity, type ImportKind } from './solid-identity.js';
 import {
   detectLocationSupport,
+  detectRefreshRootSupport,
   getJsxSourceNamesOptions,
   getPrimitiveNamesOptions,
   getSourceNames,
@@ -429,6 +430,12 @@ let nativeCompilerPromise: Promise<NativeCompiler> | undefined;
  */
 let nativeLocations = false;
 
+/**
+ * Whether the loaded compiler's `transformRefresh` takes `root` (see
+ * `detectRefreshRootSupport`), probed with `nativeLocations`.
+ */
+let nativeRefreshRoot = false;
+
 /** A JavaScript module: TypeScript checks it only under the config's `checkJs` (or `// @ts-check`). */
 const JAVASCRIPT_MODULE = /\.[mc]?jsx?$/i;
 
@@ -479,6 +486,7 @@ async function loadNativeCompiler() {
   try {
     return await (nativeCompilerPromise ??= import('@yumemi-thomas/solid-toolchain-compiler').then((compiler) => {
       nativeLocations = detectLocationSupport(compiler);
+      nativeRefreshRoot = detectRefreshRootSupport(compiler);
       return compiler;
     }));
   } catch (error) {
@@ -3698,6 +3706,7 @@ export default manifest;`;
         if (needRefresh) {
           const refreshResult = await compiler.transformRefreshAsync(code, {
             filename: generatedFilename,
+            ...(nativeRefreshRoot ? { root: projectRoot } : {}),
             bundler: 'vite',
             fixRender: true,
             ...(typeof refreshOptions.granular === 'boolean'
@@ -3758,6 +3767,9 @@ export default manifest;`;
             lazy: true,
             ...(needRefresh ? { refresh: refreshPassOptions } : {}),
           },
+          // Refresh `location`s are relative to `root` (#426), not to the working directory;
+          // a compiler that takes `root` here is one the location probe found.
+          ...(needRefresh && nativeLocations ? { root: projectRoot } : {}),
           ...(lint
             ? {
                 checks: lint,
@@ -3820,6 +3832,7 @@ export default manifest;`;
       if (needRefresh) {
         const refreshResult = await compiler.transformRefreshAsync(code, {
           filename: nativeFilename,
+          ...(nativeRefreshRoot ? { root: projectRoot } : {}),
           ...refreshPassOptions,
           jsx: false,
           sourceMap: true,

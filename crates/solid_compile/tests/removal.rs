@@ -180,6 +180,7 @@ fn configurations(built_ins: &[String]) -> Vec<TransformOptions<'_>> {
             fix_render: true,
             granular: true,
             import_source: None,
+            root: None,
         }),
         ..Passes::default()
     };

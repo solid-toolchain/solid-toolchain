@@ -315,6 +315,7 @@ fn a_helper_local_is_renamed_in_development_and_behind_refresh() {
             fix_render: true,
             granular: true,
             import_source: None,
+            root: None,
         }),
     };
     for (mode, generate, lower_show) in modes_with(&elements, true) {

@@ -153,3 +153,26 @@ describe('the chain where passes do not apply', () => {
     expect(outputs.get(file('App.tsx'))).toContain('$$registry');
   });
 });
+
+// #426: refresh `location`s are relative to the Vite root, not to the working directory (the
+// test's is this package, never the project's), on every route refresh takes: in the one call
+// (with and without naming, which brings `root` of its own), after the Babel JSX transform's
+// chain, and on lowered TSRX.
+describe('refresh locations', () => {
+  const locations = (code: string) => [...code.matchAll(/location: "([^"]*)"/g)].map((match) => match[1]);
+
+  for (const [route, name, options] of [
+    ['the one call', 'App.tsx', {}],
+    ['the one call, naming off', 'App.tsx', { solid: { sourceNames: false } }],
+    ['compiler: "babel"', 'App.tsx', { compiler: 'babel' }],
+    ['TSRX', 'View.tsrx', {}],
+  ] as const) {
+    it(`${route}: relative to the Vite root`, async () => {
+      expect(process.cwd()).not.toBe(project.root);
+      const outputs = await dev('client', [name], options);
+      const found = locations(outputs.get(file(name))!);
+      expect(found.length, route).toBeGreaterThan(0);
+      for (const location of found) expect(location, route).toMatch(/^src\/[\w.]+:\d+:\d+$/);
+    });
+  }
+});

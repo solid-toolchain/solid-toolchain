@@ -274,6 +274,7 @@ pub fn analysis_options<'o>(path: &'o str, built_ins: &'o [String]) -> Transform
                 fix_render: false,
                 granular: false,
                 import_source: None,
+                root: None,
             }),
             ..Passes::default()
         },

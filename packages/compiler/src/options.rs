@@ -257,9 +257,12 @@ pub struct TransformLazyOptions {
 #[napi(object)]
 #[derive(Default, Clone)]
 pub struct TransformRefreshOptions {
-    /// Used for `location` metadata (cwd-relative, like the Babel plugin)
-    /// and to pick the parser dialect. Without it no locations are emitted.
+    /// Used for `location` metadata (relative to `root`) and to pick the
+    /// parser dialect. Without it no locations are emitted.
     pub filename: Option<String>,
+    /// Project root the `location` paths are made relative to; the working
+    /// directory when unset, like the Babel plugin.
+    pub root: Option<String>,
     /// `"vite" | "standard"` (default `"standard"`) — the runtime modes
     /// `solid-js/refresh` knows: `import.meta.hot`, or the `module.hot` /
     /// `import.meta.webpackHot` shape (webpack, Rspack) the runtime probes

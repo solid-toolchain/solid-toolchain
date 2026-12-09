@@ -151,9 +151,12 @@ pub fn transform_lazy(source: &str, options: &LazyOptions<'_>) -> Result<Output,
 }
 
 pub struct RefreshOptions<'o> {
-    /// Names the module in `location` metadata (relative to the working directory) and the
-    /// source map; without one there are no locations.
+    /// Names the module in `location` metadata (relative to `root`) and the source map; without
+    /// one there are no locations.
     pub filename: Option<&'o str>,
+    /// The directory `location` paths are relative to; the working directory when `None`, as in
+    /// the Babel plugin.
+    pub root: Option<&'o str>,
     pub bundler: Bundler,
     pub fix_render: bool,
     pub granular: bool,
@@ -170,6 +173,9 @@ pub struct RefreshPass<'o> {
     pub granular: bool,
     /// The runtime module, `solid-refresh` by default (`solid-js/refresh` ships the same ABI).
     pub import_source: Option<&'o str>,
+    /// The directory `location` paths are relative to; the working directory when `None`, as in
+    /// the Babel plugin (#426: `transform` gives its `root`, so a given root is never ignored).
+    pub root: Option<&'o str>,
 }
 
 impl RefreshPass<'_> {
@@ -179,7 +185,7 @@ impl RefreshPass<'_> {
             fix_render: self.fix_render,
             granular: self.granular,
             location_base: filename
-                .map(|filename| solid_kernel::location::relative_path(None, filename)),
+                .map(|filename| solid_kernel::location::relative_path(self.root, filename)),
             import_source: self.import_source.unwrap_or("solid-refresh").to_owned(),
         }
     }
@@ -192,6 +198,7 @@ pub fn transform_refresh(source: &str, options: &RefreshOptions<'_>) -> Result<O
         fix_render: options.fix_render,
         granular: options.granular,
         import_source: options.import_source,
+        root: options.root,
     }
     .pass(options.filename);
     let path = options.filename.unwrap_or("module.tsx");

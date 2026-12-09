@@ -16,8 +16,8 @@ export interface SourceNamesOptions {
 export interface TransformOptions {
   filename?: string;
   /**
-   * Project root the `sourceNames.locations` paths are made relative to.
-   * Defaults to the working directory.
+   * Project root the `sourceNames.locations` paths (and `passes.refresh`'s
+   * `location`s) are made relative to. Defaults to the working directory.
    */
   root?: string;
   /** Default `"@solidjs/web"`. */
@@ -759,10 +759,15 @@ export function transformLazyAsync(
  */
 export interface TransformRefreshOptions {
   /**
-   * Used for `location` metadata (cwd-relative, matching the Babel plugin)
-   * and to pick the parser dialect. Without it no locations are emitted.
+   * Used for `location` metadata (relative to `root`) and to pick the parser
+   * dialect. Without it no locations are emitted.
    */
   filename?: string;
+  /**
+   * Project root the `location` paths are made relative to. Defaults to the
+   * working directory, matching the Babel plugin.
+   */
+  root?: string;
   /**
    * Selects the HMR API — the runtime modes `solid-js/refresh` knows:
    * `import.meta.hot` (vite), or `module.hot` / `import.meta.webpackHot`
