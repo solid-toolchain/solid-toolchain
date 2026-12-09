@@ -96,6 +96,63 @@ export const result = () => store.nested.deep.value;"#,
         value: "0",
         landed: false,
     },
+    // Reported: writes after a first one (a store write outside a setter completes), in a
+    // loop's first iteration, and logical assignments whose read returns a seed's literal
+    // that does not short-circuit. Each write is ignored: the values stay the seed's.
+    Probe {
+        name: "module body writes after a write",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ count: 0, flag: false, items: [1] });
+store.count = 5;
+store.flag = true;
+delete store.items;
+export const App = () => <p />;
+export const result = () => [store.count, store.flag, store.items.length];"#,
+        reported: true,
+        value: "[0,false,1]",
+        landed: false,
+    },
+    Probe {
+        name: "module body writes in loops entered at once",
+        source: r#"import { createStore } from "solid-js";
+const [store, setStore] = createStore({ a: 0, b: 0, c: 0, d: 0 });
+for (const k of [1]) { store.a = k; }
+export const App = () => <p />;
+export const result = () => [store.a, store.b, store.c, store.d];
+for (let i = 0; i < 2; i++) { store.b = 1; }
+while (true) { store.c = 1; break; }
+do { store.d = 1; } while (false);"#,
+        reported: true,
+        value: "[0,0,0,0]",
+        landed: false,
+    },
+    Probe {
+        name: "module body logical assignments that write",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ flag: false, on: true, none: null, zero: 0, str: "" });
+store.flag ||= true;
+export const App = () => <p />;
+export const result = () => [store.flag, store.on, store.none, store.zero, store.str];
+store.on &&= false;
+store.none ??= 1;
+store.zero ||= 1;
+store.str ||= "x";"#,
+        reported: true,
+        value: "[false,true,null,0,\"\"]",
+        landed: false,
+    },
+    // Silent: a logical assignment that short-circuits writes nothing.
+    Probe {
+        name: "module body logical assignment that short-circuits",
+        source: r#"import { createStore } from "solid-js";
+const [store] = createStore({ on: true });
+store.on ||= false;
+export const App = () => <p />;
+export const result = () => store.on;"#,
+        reported: false,
+        value: "true",
+        landed: true,
+    },
     // Silent: the setter form at module level lands.
     Probe {
         name: "module body setter",

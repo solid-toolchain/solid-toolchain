@@ -66,8 +66,21 @@ global timer is not in executes' list of steps that complete, so what follows it
 - **The module body** (owner ruling O7: an ES module body never runs inside a setter, and a
   projection's draft operation runs no user code): a write in the module's own code (not in a
   function it calls), after the call creating the store (before it, the read throws in its
-  temporal dead zone), not a logical assignment (`||=` may write nothing), proven to run by
-  executes' module entry. Deeper paths too (`store.a.b.key = 1`), where every level is a proxy
+  temporal dead zone), proven to run by executes' module entry: in a block or a branch that
+  provably runs, past earlier store writes (`set` and `deleteProperty` outside a setter return
+  `true`; the dev build's warning runs only `WeakMap`, `Set`, `RegExp#test`, `String`,
+  `JSON.stringify` and `console.warn`, the F4 groups `ArrayProto`, `ObjectProto`,
+  `Conversions` and `Diagnostics`, so a module that may patch one stays silent past the write),
+  and in a loop entered at once (a counted `for` whose test holds for its literals, a `for(;;)`
+  or `while` with a truthy literal test, a `do … while`, a `for … of` over a non-empty array
+  literal without spread while `Array.prototype` is intact); a loop that may run zero times
+  stays silent, as does dead code. `delete store.length` is never a store write on an array
+  store (the proxy invariant throws). A logical assignment (`||=`, `&&=`, `??=`) only where
+  it provably writes: the store a one-argument `createStore` over an object literal (not
+  exported), the key holding a boolean, `null`, number or string literal that makes the
+  operator write (`??=` on `null`, `||=` on a falsy literal, `&&=` on a truthy one), the setter
+  never referenced, the store never called through, every other reference a write root or a
+  member read; a write the store's other code may have changed first stays silent. Deeper paths too (`store.a.b.key = 1`), where every level is a proxy
   and nothing can have made one raw: a `createStore` over an object literal with no options (no
   `shallow`), each key of the path naming, once, a plain object literal of the seed (no spread,
   accessor, method, unknown or `__proto__` key on the way), the setter never read, the store
@@ -162,7 +175,9 @@ seed something else reaches, calls (`state.list.push(1)`), aliases (`const s = s
 `Object.assign`/`Reflect.set`/destructuring targets, `as` casts on the receiver, every event
 handler, a root that is not a fresh literal, every compile host's module, functions a timer
 calls (but a `const` passed by name only to it), named function expressions, nested callbacks,
-microtasks, effects, cleanups, component bodies, a logical assignment in the module body, timers outside a known client
+microtasks, effects, cleanups, component bodies, a logical assignment in the module body whose
+seed does not prove the write (or a store whose setter or a member call may have changed the
+key), timers outside a known client
 build, a store reached through props or an import, and every write in a checked file with no
 type layer.
 
@@ -174,7 +189,10 @@ literal; a tuple pattern other than `[store, setStore]` where the
 module may replace the array iterator (F4)); in a
 function executes does not prove invoked (an event handler, `onMount`, an exported function that
 is not component-shaped, a component of a module that may throw first); a second write in the
-same callback (a store write is a proxy's trap); `requestAnimationFrame` and
+same timer callback (a store write is a proxy's trap; the module body's writes complete, see
+above); in the module body, a step after an update (`store.n++`) or a logical store write (the
+read through the proxy's `get` trap runs the dev build's foreign-read check and hooks, not yet
+in `completes`' list: a follow-up, not a limit); `requestAnimationFrame` and
 `requestIdleCallback`; a registration not written as a whole statement (`const id =
 setTimeout(…)`), or with a delay that is not a number literal; and every module the declines
 silence.

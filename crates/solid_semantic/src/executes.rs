@@ -296,7 +296,9 @@
 //!    to it (`Run::Runs`), it is not where the renderer defers it (a component's props or
 //!    children, a native element's expression container: `Completion::deferred`; but the
 //!    children a woken tag runs, W-a above, and fact M6's piece P4 below), and not in
-//!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs), and not
+//!    a loop or a `catch` clause of its own function (`Completion::looped`: zero runs; a loop
+//!    entered at once looks only past its first iteration, and the mode facts' `Why::Iterates`
+//!    counts as running there), and not
 //!    in a destructuring pattern (`Completion::reordered`: it runs after the value it
 //!    destructures, written after it). A pattern a declarator with an initializer binds, or a
 //!    parameter's, asked at exactly its span, is asked where its own step runs
@@ -1265,6 +1267,10 @@ fn runs(run: Run, completion: &Completion, span: Span, woken: &Woken<'_>) -> boo
     };
     match run {
         Run::Runs => true,
+        // A `for … of` over an array literal: its body is entered only where F4 vouches for
+        // `Array`, which `Completion::looped` asks (an entered loop's body is not looped
+        // there), and every caller of this asks it too.
+        Run::Unknown(Mode::Iterates(_)) => true,
         Run::Unknown(Mode::Component { .. }) => excused(),
         Run::Unknown(Mode::Data(tag)) => {
             completion.hop_at(tag.start)

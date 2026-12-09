@@ -71,8 +71,8 @@ fn eslint_plugin_solid_invalid() {
         1, // `count() + 1`, `{ name }`
         1, // options through a `const` read once
         1, // `count() + 1`, `{ ownedWrite: false }`
-        0, // a store's options: a call with options is not proven to return (#105 round 4)
-        0, 0, 0, // components never rendered here
+        1, // a store's `{ ownedWrite: true }`: `createStore` never reads it (twin `wpc-008`)
+        0, 0, 0, // components never rendered here: nothing runs (twin `wpc-009`)
         1, // `count() + 1`, aliased imports
     ];
     let found: Vec<usize> = cases::INVALID
@@ -265,8 +265,31 @@ fn owned_write_options() {
     none(
         "const [n, setN] = createSignal(0, { ownedWrite: false, name: 'n', equals: (a, b) => a === b });\nconst x = createMemo(() => { setN(1); return n(); });",
     );
+    // A plain `createStore` never reads `ownedWrite`, and its setter guards before it calls
+    // anything (`storeSetter`'s `devGuardStoreSetterWrite`): the write throws in the memo
+    // (eslint-plugin-solid's invalid #8, twins `wpc-008`, `wpc-path`).
+    assert_eq!(
+        found(
+            "const [s, setS] = createStore({ a: 0 }, { ownedWrite: true });\nconst x = createMemo(() => { setS('a', 1); return 1; });",
+        ),
+        ["setS('a', 1)"]
+    );
+    // Not where the options may run code or hold what a store reads otherwise: a getter, a
+    // spread, a `name` (development may convert it), a derived store (its computation reads
+    // `ownedWrite`), an optimistic store.
+    for create in [
+        "createStore({ a: 0 }, { get ownedWrite() { return true; } })",
+        "createStore({ a: 0 }, { ...base })",
+        "createStore({ a: 0 }, { ownedWrite: true, name: 'n' })",
+        "createStore({ a: 0 }, opts)",
+    ] {
+        none(&format!(
+            "const [s, setS] = {create};\nconst x = createMemo(() => {{ setS((d) => {{ d.a = 1; }}); return 1; }});"
+        ));
+    }
+    // An absent option reads `Object.prototype`'s: not where the module may have written it.
     none(
-        "const [s, setS] = createStore({ a: 0 }, { ownedWrite: true });\nconst x = createMemo(() => { setS('a', 1); return 1; });",
+        "Object.prototype.shallow = 1;\nconst [s, setS] = createStore({ a: 0 }, { ownedWrite: true });\nconst x = createMemo(() => { setS((d) => { d.a = 1; }); return 1; });",
     );
 }
 

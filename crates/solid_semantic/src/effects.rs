@@ -124,7 +124,7 @@ use crate::modes::{MAX_DEPTH, Run};
 mod completes;
 pub use completes::{
     AbruptSteps, Attests, Blame, Completes, Completion, DEEPEST, Deferral, Excusal, Hop, Part,
-    Provider, Read, Registration, Returned, Scheduler, Stops, Upto, Via, Vouch, before,
+    Provider, Read, Registration, Returned, Scheduler, Stops, Upto, Via, Vouch, before, counted,
     plain_object, skipped,
 };
 

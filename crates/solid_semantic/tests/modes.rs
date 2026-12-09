@@ -27,6 +27,7 @@ fn letter(run: Run) -> char {
         }) => 'Y',
         Run::Unknown(Why::Builtins(_)) => 'B',
         Run::Unknown(Why::TooDeep) => 'T',
+        Run::Unknown(Why::Iterates(_)) => 'I',
     }
 }
 
@@ -1000,6 +1001,37 @@ fn a_loop_over_items_that_leaves() {
             ("outer", "RR"),
             ("throw", "DD"),
             ("callback", "RR"),
+        ],
+    );
+}
+
+/// A loop whose first iteration enters its body: a counted `for` runs it (`Runs`), a `for … of`
+/// over a non-empty array literal with no spread runs it where the array iterator is the
+/// built-in one (`Iterates`: F4 is the caller's); every other condition on the way wins the
+/// meet; what follows a loop whose body leaves is data again.
+#[test]
+fn a_loop_entered_at_once() {
+    check(
+        &format!(
+            "{PLAIN}function a() {{ for (let i = 0; i < 2; i++) {{ m(\"counted\"); }} }}
+            function b() {{ for (let i = 0; i < 0; i++) {{ m(\"zero\"); }} }}
+            function c() {{ for (const x of [1]) {{ m(\"array\"); if (data) {{ m(\"inner data\"); }} }} }}
+            function d() {{ for (const x of []) {{ m(\"empty\"); }} for (const x of [...data]) {{ m(\"spread\"); }} }}
+            async function e() {{ for await (const x of [1]) {{ m(\"await\"); }} }}
+            function f() {{ for (const x of [1]) return; m(\"after\"); }}
+            function g() {{ for (let i = 0; i < 2; i += 1) {{ m(\"compound\"); }} }}
+            a(); b(); c(); d(); e(); f(); g();"
+        ),
+        &[
+            ("counted", "RR"),
+            ("zero", "DD"),
+            ("array", "II"),
+            ("inner data", "DD"),
+            ("empty", "DD"),
+            ("spread", "DD"),
+            ("await", "DD"),
+            ("after", "DD"),
+            ("compound", "DD"),
         ],
     );
 }

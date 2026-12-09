@@ -58,7 +58,9 @@
 //!     the seed's prototype);
 //!   - in the client build only (Solid's client entry passes these on spread), with such a
 //!     seed and options a [`plain_object`] of `shallow`,
-//!     `key` and `seedLoadingValue` alone (each only compared or tested; `name` may be
+//!     `key` and `seedLoadingValue` alone (and `ownedWrite` in a plain `createStore(seed,
+//!     options)`, which never reads it; the literal's absent options are read through
+//!     `Object.prototype`, so F4 must vouch for it) (each only compared or tested; `name` may be
 //!     converted in development), and where `shallow` holds anything but the literal `false`,
 //!     a seed whose every value is a primitive literal or a fresh array or object literal
 //!     (Solid ingests each value: development throws on one a deep store already wraps, and
@@ -170,8 +172,24 @@
 //!     to the tag ([`Oracle::reader`]); each tag answers them from its own attributes
 //!     ([`Oracle::passes`]), kept per tag. The tag's binding, the props' eager values are
 //!     steps of their own; a getter no read runs never runs.
+//! - **A store write in the module's own code** ([`Hazard::StoreWrite`], in the client build
+//!   only where F4 answers that the module leaves `Array`, `Object.prototype`, the conversions
+//!   and the diagnostics intact, [`STORE_WRITE`]): `s.key = v` or `delete s.key` (a static key
+//!   or a string or number literal one, not optional, not `delete s.length`: an array store's
+//!   `length` is non-configurable and the proxy invariant throws), `s` the store binding of a
+//!   proven, non-spread `createStore`, `createOptimisticStore` or `createProjection` over a
+//!   fresh array literal, an object literal with no `__proto__` key, or no seed. Outside a
+//!   setter Solid 2.0.4's `set` and `deleteProperty` traps return `true`; development first
+//!   warns (`WeakMap`, `Set`, `RegExp#test`, `String`, `JSON.stringify`, `console.warn`). The
+//!   module body never runs inside a setter (ruling O7). The value is a step of its own;
+//! - **A loop entered at once** (its body runs a first time; later iterations stay
+//!   [`Completion::looped`]): a `for` with no test, a truthy literal test or a [`counted`] one
+//!   (`for (let i = 0; i < 3; i++)`: a single numeric declarator, compared to a number literal
+//!   it passes, the update absent or `i++`/`i--`, neither a step); `while` with a truthy
+//!   literal test; `do … while` (its test looped); `for (const x of [a, b])` over a non-empty
+//!   array literal with no spread, plain bindings, where F4 answers that `Array` is intact;
 //! - **Everything else may not**: `throw`; `return`, `break` and `continue` in the chain's own
-//!   code (a fold the facts do not decide may leave there); loops (they may not end); `await`,
+//!   code (a fold the facts do not decide may leave there); other loops (they may not end); `await`,
 //!   `yield`; other operators (`+`, `<`, `==`, unary `-`: `valueOf`), templates with
 //!   substitutions (`toString`), member reads (getters), `new`, tagged templates, `import()`,
 //!   spreads, destructuring (iterators, getters), classes, decorators, `enum`s, TypeScript
@@ -258,7 +276,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Ask, Builds, Kind, Oracle, Runs};
 use crate::calls::{
     Calls, Escape, FnId, FunctionKind, Role, Site, SiteKind, SolidComponent, SolidPackage,
-    SolidPrimitive,
+    SolidPrimitive, Tracked,
 };
 use crate::imports::Imports;
 use crate::intrinsics::Builtin;
@@ -384,6 +402,13 @@ enum Hazard {
     /// where `C`, called with this tag's props, completes and returns a value the renderer
     /// takes as is ([`Completion::delivers`]), outside ruling E's context.
     Component(FnId, u32),
+    /// A write to a store's read proxy in the module's own code ([`Items::store_write`]):
+    /// `store.key = value` or `delete store.key`. In the client build, where `proven` (F4
+    /// vouches for what the development build's warning runs: [`STORE_WRITE`]), Solid 2.0.4's
+    /// `set` or `deleteProperty` trap returns `true` at once (no setter is open in a module
+    /// body: owner ruling O7), development warning first; abrupt in any other build (the
+    /// server's store is the plain seed, whose own setter may run).
+    StoreWrite(bool),
     /// Abrupt in the client build only: a native element where F4 does not answer that the
     /// module leaves intact the DOM the client build's template clones (`document`,
     /// `cloneNode`, `importNode`: [`Builtin::Dom`]) and, with an `on…` attribute, the
@@ -557,6 +582,18 @@ const USES: &[Builtin] = &[
 /// What `const [a, b] = call(…)` relies on to destructure the fresh array a primitive returns:
 /// the built-in array iterator ([`Hazard::Tuple`]).
 const TUPLE: &[Builtin] = &[Builtin::ArrayProto];
+/// What Solid 2.0.4's development build runs for a store write outside its setter
+/// ([`Hazard::StoreWrite`]): `warnWriteOutsideSetter` (a `WeakMap`, `Set`s, a `RegExp`'s
+/// `test`, `String` and `JSON.stringify` of the key), `emitDiagnostic` (an object spread, the
+/// entry's absent keys read through `Object.prototype`, a `Set`'s iteration) and
+/// `reportDiagnostic` (solid-js's footer, `toLowerCase`, an array spread into
+/// `console.warn`).
+const STORE_WRITE: &[Builtin] = &[
+    Builtin::ArrayProto,
+    Builtin::ObjectProto,
+    Builtin::Conversions,
+    Builtin::Diagnostics,
+];
 
 /// What `merge` and `omit` rely on to build a view of the sources [`Items::view`] accepts
 /// (M14-P2): `Array` (`new Array(n)`, a `length` written, the server build's spread, a nested
@@ -1140,6 +1177,10 @@ impl Completion {
             params: FxHashSet::default(),
             stack: vec![Some(FnId::MODULE)],
             depths: vec![0],
+            stores: FxHashSet::default(),
+            store_deleted: FxHashSet::default(),
+            counted: None,
+            counted_update: None,
             tuple: None,
             lexical: false,
             constant: false,
@@ -1731,6 +1772,127 @@ fn keys(pattern: &ObjectPattern<'_>) -> Option<Box<[CompactStr]>> {
 }
 
 /// Whether one of `regions` (disjoint, in source order) holds `offset`.
+/// Whether Solid 2.0.4 wraps the root of the store `call` creates in its proxy: a fresh array
+/// literal, a fresh object literal with no `__proto__` key (its prototype `Object.prototype`),
+/// or no seed (a fresh `{}`). The root is the first argument, or the second where the first is
+/// a function literal (a derived store) and always for `createProjection`. A value from
+/// elsewhere may be `markRaw`'d, ingested by a shallow store or of an unwrappable class.
+fn wraps(primitive: SolidPrimitive, call: &CallExpression<'_>) -> bool {
+    let first = call.arguments.first();
+    let derived = primitive == SolidPrimitive::CreateProjection
+        || first.is_none_or(|first| {
+            first.as_expression().is_some_and(|first| {
+                matches!(
+                    first.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                )
+            })
+        });
+    let root = if derived {
+        call.arguments.get(1)
+    } else {
+        first
+    };
+    let Some(root) = root else {
+        return true;
+    };
+    match root.as_expression().map(Expression::get_inner_expression) {
+        Some(Expression::ArrayExpression(_)) => true,
+        Some(Expression::ObjectExpression(object)) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !matches!(&property.key,
+                        PropertyKey::StaticIdentifier(key) if key.name == "__proto__")
+                        && !matches!(&property.key,
+                            PropertyKey::StringLiteral(key) if key.value == "__proto__")
+                }
+                _ => true,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The test of a counted `for` loop whose first evaluation holds (`for (let i = 0; i < 3;
+/// i++)`): a single `let` or `var` declarator of a plain name initialized with a number literal,
+/// compared with a number literal by `<`, `<=`, `>`, `>=`, `!=` or `!==`, the comparison true
+/// for those two numbers. Nothing runs between the init and the first test, so it compares two
+/// numbers (no conversion) and enters the body.
+pub fn counted(scoping: &Scoping, statement: &ForStatement<'_>) -> Option<Span> {
+    let test = statement.test.as_ref()?;
+    let Some(ForStatementInit::VariableDeclaration(declaration)) = &statement.init else {
+        return None;
+    };
+    if !matches!(
+        declaration.kind,
+        VariableDeclarationKind::Let | VariableDeclarationKind::Var
+    ) || declaration.declarations.len() != 1
+    {
+        return None;
+    }
+    let declarator = &declaration.declarations[0];
+    let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
+        return None;
+    };
+    let Some(Expression::NumericLiteral(start)) = declarator.init.as_ref() else {
+        return None;
+    };
+    let Expression::BinaryExpression(binary) = test.without_parentheses() else {
+        return None;
+    };
+    let (Expression::Identifier(left), Expression::NumericLiteral(bound)) =
+        (&binary.left, &binary.right)
+    else {
+        return None;
+    };
+    let read = left
+        .reference_id
+        .get()
+        .and_then(|reference| scoping.get_reference(reference).symbol_id());
+    if read.is_none() || read != binding.symbol_id.get() {
+        return None;
+    }
+    // The update, if any, `i++`, `i--`, `++i` or `--i` of the counter: a step of its own that
+    // runs only after the body's first iteration (written before the body, it is left out of
+    // the steps: [`Items::counted`]).
+    if let Some(update) = &statement.update {
+        let Expression::UpdateExpression(update) = update.without_parentheses() else {
+            return None;
+        };
+        let SimpleAssignmentTarget::AssignmentTargetIdentifier(target) = &update.argument else {
+            return None;
+        };
+        let written = target
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id());
+        if written != binding.symbol_id.get() {
+            return None;
+        }
+    }
+    let (a, b) = (start.value, bound.value);
+    let holds = match binary.operator {
+        BinaryOperator::LessThan => a < b,
+        BinaryOperator::LessEqualThan => a <= b,
+        BinaryOperator::GreaterThan => a > b,
+        BinaryOperator::GreaterEqualThan => a >= b,
+        BinaryOperator::Inequality | BinaryOperator::StrictInequality => a != b,
+        _ => false,
+    };
+    holds.then_some(binary.span)
+}
+
+/// Whether `test` is a truthy literal (`true`, a number other than `0` and `NaN`, a non-empty
+/// string), through parentheses and TypeScript's wrappers.
+fn truthy(test: &Expression<'_>) -> bool {
+    match test.get_inner_expression() {
+        Expression::BooleanLiteral(literal) => literal.value,
+        Expression::NumericLiteral(literal) => literal.value != 0.0 && !literal.value.is_nan(),
+        Expression::StringLiteral(literal) => !literal.value.is_empty(),
+        _ => false,
+    }
+}
+
 fn within(regions: &[Span], offset: u32) -> bool {
     let after = regions.partition_point(|region| region.start <= offset);
     after
@@ -2131,6 +2293,7 @@ impl Oracle<'_> {
             Hazard::Tuple(proven) => !proven,
             Hazard::Client(_) => ask.builds != Builds::Server,
             Hazard::Timer => ask.builds != Builds::Client,
+            Hazard::StoreWrite(proven) => !proven || ask.builds != Builds::Client,
             Hazard::Read(_) => true,
             Hazard::Hoisted(symbol) => {
                 ask.builds != Builds::Client
@@ -2619,6 +2782,7 @@ impl Item {
             Hazard::Call(_) | Hazard::Read(Read::Call(_)) | Hazard::Timer => Kind::Call,
             Hazard::Read(Read::Member(_)) => Kind::Getter,
             Hazard::Tuple(_) => Kind::Iterator,
+            Hazard::StoreWrite(_) => Kind::Setter,
             Hazard::Client(kind) => kind.clone(),
             Hazard::Component(..) => Kind::Jsx,
         }
@@ -2667,6 +2831,17 @@ struct Items<'w> {
     stack: Vec<Option<FnId>>,
     /// For each of them, how many loops and `catch` clauses of its own code the walk is in.
     depths: Vec<u32>,
+    /// The stores ([`Calls::tracked`]) of proven calls, met so far, whose root Solid 2.0.4
+    /// wraps in its proxy ([`wraps`]).
+    stores: FxHashSet<SymbolId>,
+    /// The starts of the store members a `delete` in [`Hazard::StoreWrite`] removes: the trap
+    /// reads nothing, so the member is no step of its own.
+    store_deleted: FxHashSet<u32>,
+    /// The test of the counted `for` loop being walked ([`Items::entered_for`]): its first
+    /// evaluation compares two numbers and completes.
+    counted: Option<Span>,
+    /// That loop's update (`i++`), run only after the body's first iteration: no step.
+    counted_update: Option<Span>,
     /// The array pattern of `const [a, b] = call(…)` about to be walked, and the call.
     tuple: Option<(NodeId, NodeId)>,
     /// The walk is in a `let`, `const` or `using` declaration.
@@ -2857,8 +3032,15 @@ impl Items<'_> {
     /// Walks `inner`, the loop or `catch` clause at `span`, in the current function.
     fn region(&mut self, span: Span, inner: impl FnOnce(&mut Self)) {
         if let (Some(depth), Some(Some(function))) = (self.depths.last_mut(), self.stack.last()) {
-            if *depth == 0 {
-                self.record.loops[function.index()].push(span);
+            let loops = &mut self.record.loops[function.index()];
+            // Inside the part of an entered loop that may run zero times ([`Items::entered_loop`]):
+            // already covered.
+            if *depth == 0
+                && !loops
+                    .last()
+                    .is_some_and(|last| last.start <= span.start && span.end <= last.end)
+            {
+                loops.push(span);
             }
             *depth += 1;
         } else if let Some(depth) = self.depths.last_mut() {
@@ -2868,6 +3050,113 @@ impl Items<'_> {
         if let Some(depth) = self.depths.last_mut() {
             *depth -= 1;
         }
+    }
+
+    /// Walks `inner`, a loop whose first iteration's body is entered once its head completes
+    /// ([`Items::entered_for`], [`Items::entered_for_of`], a `while` over a truthy literal, a
+    /// `do … while`): its body runs at least once there, as straight-line code would (a
+    /// `break` or `continue` in it is a step of its own); only `looped`, the part that may run
+    /// zero times (a `for`'s update, a `do … while`'s test), is recorded as a loop. Nested
+    /// loops and `catch` clauses in the body are recorded on their own.
+    fn entered_loop(&mut self, looped: Option<Span>, inner: impl FnOnce(&mut Self)) {
+        if let (Some(0), Some(Some(function)), Some(span)) =
+            (self.depths.last(), self.stack.last(), looped)
+        {
+            let loops = &mut self.record.loops[function.index()];
+            if !loops
+                .last()
+                .is_some_and(|last| last.start <= span.start && span.end <= last.end)
+            {
+                loops.push(span);
+            }
+        }
+        inner(self);
+    }
+
+    /// Records the store `call` creates ([`Items::stores`]): a proven call (no spread) whose
+    /// first tuple element or result [`Calls::tracked`] holds a store, over a root Solid wraps.
+    fn store_created(&mut self, call: &CallExpression<'_>) {
+        if let Some(primitive) = self.calls.primitive(call.node_id())
+            && primitive.proven
+            && !primitive.spread
+            && let Some(symbol) = primitive.getter.or(primitive.result)
+            && self.calls.tracked(symbol) == Some(Tracked::Store)
+            && wraps(primitive.primitive, call)
+        {
+            self.stores.insert(symbol);
+        }
+    }
+
+    /// `Some(proven)` where `member`, written (`=`) or deleted (`delete`) in the module's own
+    /// code, is a key of a store's read proxy: `store.key` or `store["key"]` (a string or number
+    /// literal: no conversion runs), no `?.`, `store` a binding of [`Items::stores`] itself
+    /// (its temporal dead zone is the identifier's own step); not `delete` of `length` (an
+    /// array store's shell owns a non-configurable `length`: the proxy's invariant throws a
+    /// `TypeError` when the trap returns `true`). `proven` where F4 vouches for
+    /// [`STORE_WRITE`]. `None` otherwise: the write is the setter step it always was.
+    fn store_write(&self, member: &MemberExpression<'_>, delete: bool) -> Option<bool> {
+        if self.stack.last() != Some(&Some(FnId::MODULE)) || member.optional() {
+            return None;
+        }
+        let key = match member {
+            MemberExpression::StaticMemberExpression(member) => member.property.name.as_str(),
+            MemberExpression::ComputedMemberExpression(member) => {
+                match member.expression.without_parentheses() {
+                    Expression::StringLiteral(key) => key.value.as_str()?,
+                    Expression::NumericLiteral(_) => "0",
+                    _ => return None,
+                }
+            }
+            MemberExpression::PrivateFieldExpression(_) => return None,
+        };
+        if delete && key == "length" {
+            return None;
+        }
+        let Expression::Identifier(object) = member.object() else {
+            return None;
+        };
+        let symbol = self.symbol(object)?;
+        self.stores
+            .contains(&symbol)
+            .then(|| self.intact(STORE_WRITE))
+    }
+
+    /// Whether the first iteration of the `for` loop `statement` enters its body once its
+    /// init and test complete: no test, a truthy literal, or a counted loop ([`counted`]).
+    /// `Some(Some(test))` for a counted loop: its test's first evaluation compares two numbers,
+    /// runs no conversion and completes; its later ones follow the body's first iteration, past
+    /// what a question about the body asks.
+    fn entered_for(&self, statement: &ForStatement<'_>) -> Option<Option<Span>> {
+        match &statement.test {
+            None => Some(None),
+            Some(test) if truthy(test) => Some(None),
+            Some(_) => counted(self.scoping, statement).map(Some),
+        }
+    }
+
+    /// Whether the first iteration of the `for … of` loop `statement` enters its body: not
+    /// `for await`, over an array literal written in place with at least one element and no
+    /// spread, its head declaring plain names (`const x`, `let x`, `var x`), where F4 answers
+    /// that the module leaves `Array` intact (the built-in array iterator yields the first
+    /// element).
+    fn entered_for_of(&self, statement: &ForOfStatement<'_>) -> bool {
+        let ForStatementLeft::VariableDeclaration(declaration) = &statement.left else {
+            return false;
+        };
+        let Expression::ArrayExpression(array) = statement.right.get_inner_expression() else {
+            return false;
+        };
+        !statement.r#await
+            && declaration.declarations.iter().all(|declarator| {
+                matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+                    && declarator.init.is_none()
+            })
+            && !array.elements.is_empty()
+            && array
+                .elements
+                .iter()
+                .all(|element| !matches!(element, ArrayExpressionElement::SpreadElement(_)))
+            && self.intact(&[Builtin::ArrayProto])
     }
 
     fn enter(&mut self, node: NodeId, scope: Option<ScopeId>, lazy: bool, generator: bool) {
@@ -3127,7 +3416,7 @@ impl Items<'_> {
     /// namespace has no accessors; initialized where the oracle vouches for the import),
     /// `import.meta`'s, or `import.meta.env`'s where the host attests Vite replaces it.
     fn member(&mut self, member: &StaticMemberExpression<'_>) {
-        if self.covered(member.span) {
+        if self.covered(member.span) || self.store_deleted.contains(&member.span.start) {
             return;
         }
         let plain = match &member.object {
@@ -3252,9 +3541,34 @@ impl Items<'_> {
         // the literal `false`), Solid ingests each of the seed's values (`markRawIngest`), which
         // the development build throws on for a value a deep store already wraps, and which
         // reads a value's prototype: only fresh literals there ([`ingested`]).
-        let options = |index: usize, seed: usize| match argument(index) {
-            Some(Expression::ObjectExpression(options)) => store_options(options)
-                .is_some_and(|shallow| !shallow || argument(seed).is_some_and(ingested)),
+        // `plain`: a plain `createStore(seed, options)`, which never reads `ownedWrite`. An
+        // absent option (`options?.shallow`) reads `Object.prototype`'s: F4 answers the module
+        // leaves it intact ([`Builtin::ObjectProto`]).
+        let prototype = self
+            .calls
+            .primitive(call.node_id())
+            .is_some_and(|primitive| {
+                matches!(
+                    primitive.primitive,
+                    SolidPrimitive::CreateStore
+                        | SolidPrimitive::CreateOptimisticStore
+                        | SolidPrimitive::CreateProjection
+                ) && call.arguments.iter().skip(1).any(|argument| {
+                    matches!(
+                        argument
+                            .as_expression()
+                            .map(Expression::get_inner_expression),
+                        Some(Expression::ObjectExpression(_))
+                    )
+                })
+            })
+            && self.intact(&[Builtin::ObjectProto]);
+        let options = |index: usize, seed: usize, plain: bool| match argument(index) {
+            Some(Expression::ObjectExpression(options)) => {
+                prototype
+                    && store_options(options, plain)
+                        .is_some_and(|shallow| !shallow || argument(seed).is_some_and(ingested))
+            }
             _ => false,
         };
         // A function literal in place, never a generator.
@@ -3343,7 +3657,7 @@ impl Items<'_> {
                         | SolidPrimitive::CreateProjection => {
                             Primitive::Client(match (primitive.arity, derive) {
                                 (Some(2), true) => seed(1),
-                                (Some(3), true) => seed(1) && options(2, 1),
+                                (Some(3), true) => seed(1) && options(2, 1, false),
                                 (Some(1), false) => {
                                     primitive.primitive == SolidPrimitive::CreateOptimisticStore
                                         && object
@@ -3351,7 +3665,11 @@ impl Items<'_> {
                                 (Some(2), false) => {
                                     primitive.primitive != SolidPrimitive::CreateProjection
                                         && object
-                                        && options(1, 0)
+                                        && options(
+                                            1,
+                                            0,
+                                            primitive.primitive == SolidPrimitive::CreateStore,
+                                        )
                                 }
                                 _ => false,
                             })
@@ -5289,7 +5607,14 @@ impl Items<'_> {
             _ => None,
         };
         let Some(symbol) = target else {
-            self.always(assignment.span, Kind::Setter);
+            if assignment.operator == AssignmentOperator::Assign
+                && let Some(member) = assignment.left.as_member_expression()
+                && let Some(proven) = self.store_write(member, false)
+            {
+                self.push(assignment.span, Hazard::StoreWrite(proven));
+            } else {
+                self.always(assignment.span, Kind::Setter);
+            }
             return;
         };
         if self.params.contains(&symbol) {
@@ -5318,6 +5643,9 @@ impl Items<'_> {
     /// The getter step of the computed member `expression` (at `span`): an import's value's
     /// under a literal key ([`Items::root`]).
     fn computed(&mut self, span: Span, expression: &Expression<'_>) {
+        if self.store_deleted.contains(&span.start) {
+            return;
+        }
         let root = self.root(expression);
         self.push_rooted(span, Hazard::Always(Kind::Getter), root);
     }
@@ -5378,7 +5706,8 @@ impl Items<'_> {
                 if !matches!(
                     binary.operator,
                     BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-                ) {
+                ) && self.counted != Some(binary.span)
+                {
                     self.discharge(Some(binary), expression);
                     self.always(binary.span, Kind::Conversion);
                 }
@@ -5390,14 +5719,34 @@ impl Items<'_> {
                 {
                     self.deleted.insert(member.span.start);
                 }
-                if !matches!(
+                let store = match unary.argument.get_inner_expression() {
+                    Expression::StaticMemberExpression(_)
+                    | Expression::ComputedMemberExpression(_)
+                        if unary.operator == UnaryOperator::Delete =>
+                    {
+                        unary
+                            .argument
+                            .get_inner_expression()
+                            .as_member_expression()
+                            .and_then(|member| self.store_write(member, true))
+                    }
+                    _ => None,
+                };
+                if let Some(proven) = store {
+                    self.store_deleted
+                        .insert(unary.argument.get_inner_expression().span().start);
+                    self.push(unary.span, Hazard::StoreWrite(proven));
+                } else if !matches!(
                     unary.operator,
                     UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
                 ) {
                     self.always(unary.span, Kind::Conversion);
                 }
             }
-            Expression::CallExpression(call) => self.call(call),
+            Expression::CallExpression(call) => {
+                self.store_created(call);
+                self.call(call);
+            }
             Expression::StaticMemberExpression(member) => self.member(member),
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::CallExpression(call) => self.call(call),
@@ -5425,6 +5774,8 @@ impl Items<'_> {
                 self.always(expression.span, Kind::Import);
             }
             Expression::ClassExpression(class) => self.always(class.span, Kind::Class),
+            // A counted loop's update runs after its body's first iteration ([`counted`]).
+            Expression::UpdateExpression(update) if self.counted_update == Some(update.span) => {}
             Expression::UpdateExpression(update) => self.always(update.span, Kind::Write),
             Expression::ComputedMemberExpression(member) => self.computed(member.span, expression),
             other => self.always(other.span(), Kind::Unlisted),
@@ -5873,9 +6224,27 @@ impl<'a> Visit<'a> for Items<'_> {
 
     fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
         self.always(statement.span, Kind::Control);
-        self.region(statement.span, |walk| {
-            walk::walk_for_statement(walk, statement)
-        });
+        match self.entered_for(statement) {
+            Some(counted) => {
+                let update = statement.update.as_ref().map(GetSpan::span);
+                let outer = std::mem::replace(&mut self.counted, counted);
+                let outer_update = std::mem::replace(
+                    &mut self.counted_update,
+                    counted.and(
+                        statement
+                            .update
+                            .as_ref()
+                            .map(|update| update.without_parentheses().span()),
+                    ),
+                );
+                self.entered_loop(update, |walk| walk::walk_for_statement(walk, statement));
+                self.counted = outer;
+                self.counted_update = outer_update;
+            }
+            None => self.region(statement.span, |walk| {
+                walk::walk_for_statement(walk, statement)
+            }),
+        }
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
@@ -5889,21 +6258,31 @@ impl<'a> Visit<'a> for Items<'_> {
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
         self.head(&statement.left);
         self.always(statement.span, Kind::Control);
-        self.region(statement.span, |walk| {
-            walk::walk_for_of_statement(walk, statement)
-        });
+        if self.entered_for_of(statement) {
+            self.entered_loop(None, |walk| walk::walk_for_of_statement(walk, statement));
+        } else {
+            self.region(statement.span, |walk| {
+                walk::walk_for_of_statement(walk, statement)
+            });
+        }
     }
 
     fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
         self.always(statement.span, Kind::Control);
-        self.region(statement.span, |walk| {
-            walk::walk_while_statement(walk, statement)
-        });
+        if truthy(&statement.test) {
+            self.entered_loop(None, |walk| walk::walk_while_statement(walk, statement));
+        } else {
+            self.region(statement.span, |walk| {
+                walk::walk_while_statement(walk, statement)
+            });
+        }
     }
 
     fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
         self.always(statement.span, Kind::Control);
-        self.region(statement.span, |walk| {
+        // The body runs once whatever the test; the test only where the body completes
+        // normally or continues.
+        self.entered_loop(Some(statement.test.span()), |walk| {
             walk::walk_do_while_statement(walk, statement)
         });
     }
@@ -6106,9 +6485,15 @@ fn anchored(pattern: &BindingPattern<'_>, end: u32) -> Option<(NodeId, u32)> {
 /// `"loadingValue" in`), a [`plain_object`]: never `name` or `loc` (development may convert a
 /// name), nor any other key.
 ///
+/// `plain`: the options of a plain `createStore(seed, options)`, whose `createStore$1` reads
+/// only `shallow`, then `name` and `loc` where an attribution engine is installed: an
+/// `ownedWrite` key is never read there (its value's own evaluation is a step of its own;
+/// the setter guards whatever it holds: twin `wpc-008`, eslint-plugin-solid's invalid #8).
+/// A derived store's options reach its computation, which reads `ownedWrite`.
+///
 /// `Some(shallow)` where they are, `shallow` whether a `shallow` key holds anything but the
 /// literal `false` (Solid then ingests the seed's values: [`ingested`]); `None` otherwise.
-fn store_options(options: &ObjectExpression<'_>) -> Option<bool> {
+fn store_options(options: &ObjectExpression<'_>, plain: bool) -> Option<bool> {
     if !plain_object(options) {
         return None;
     }
@@ -6126,6 +6511,7 @@ fn store_options(options: &ObjectExpression<'_>) -> Option<bool> {
                 );
             }
             "key" | "seedLoadingValue" => {}
+            "ownedWrite" if plain => {}
             _ => return None,
         }
     }

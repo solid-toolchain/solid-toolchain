@@ -36,9 +36,14 @@
 //! - **The module body** (owner ruling O7: an ES module body never runs inside a setter; a
 //!   projection's `writeOverride` is set only around its own draft operations, which run no
 //!   user code): a write in the module's own code (`Calls::enclosing` is the module), after the
-//!   call creating the store, not a logical assignment (it may write nothing), proven to run by
-//!   executes' module entry (a deeper path's at its root: each level's `get` reads an own data
-//!   key of a plain literal and runs no user code).
+//!   call creating the store, proven to run by executes' module entry (a deeper path's at its
+//!   root: each level's `get` reads an own data key of a plain literal and runs no user code):
+//!   past earlier store writes (`Hazard::StoreWrite` in `completes`) and into a loop entered at
+//!   once. A logical assignment only one level deep, where it provably writes
+//!   (`writes_through`): a one-argument `createStore` over an object literal (not exported),
+//!   the key seeded with a primitive literal that makes the operator write, the setter never
+//!   referenced, no call through the store, every other reference a write root or a member
+//!   read.
 //! - **No setter can be open** (`Calls::when`, `Calls::sites`, executes): the write is in the
 //!   own code of a global timer's callback the event loop enters (fact F1-Q,
 //!   `Entry::Timer`, `solid_semantic::executes`), of a registration the rule reads among
@@ -129,7 +134,7 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::SymbolId;
+use oxc_semantic::{ReferenceId, SymbolId};
 use oxc_span::GetSpan;
 use oxc_syntax::node::NodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -207,7 +212,10 @@ impl Check for NoStoreMutationOutsideSetter {
             found: Vec::new(),
             statements: FxHashSet::default(),
             exported: 0,
-            logical: false,
+            logical: None,
+            seeds: FxHashMap::default(),
+            member_reads: FxHashSet::default(),
+            called: FxHashSet::default(),
         };
         walk.visit_program(&cx.module.program);
         let Writes {
@@ -215,6 +223,9 @@ impl Check for NoStoreMutationOutsideSetter {
             literal,
             found,
             statements,
+            seeds,
+            member_reads,
+            called,
             ..
         } = walk;
         if found.is_empty() {
@@ -227,8 +238,19 @@ impl Check for NoStoreMutationOutsideSetter {
         let module_writes: Vec<(Span, Span)> = found
             .iter()
             .filter(|write| {
-                !write.logical
-                    && calls.enclosing(write.target.start) == FnId::MODULE
+                write.logical.is_none_or(|operator| {
+                    write.path.is_none()
+                        && writes_through(
+                            cx,
+                            &stores,
+                            &seeds,
+                            &member_reads,
+                            &called,
+                            &found,
+                            write,
+                            operator,
+                        )
+                }) && calls.enclosing(write.target.start) == FnId::MODULE
                     && wrapped
                         .get(&write.store)
                         .is_some_and(|created| created.end <= write.target.start)
@@ -355,6 +377,74 @@ fn deep_proxy(
         && scoping.get_resolved_reference_ids(store).len() == roots.len()
 }
 
+/// Whether the logical assignment `write` (`operator`: `||=`, `&&=`, `??=`) to a store's
+/// top-level key in the module body writes: its read returns the seed's value, a literal whose
+/// truthiness (or nullishness) makes the assignment write. The seed's value is what the proxy
+/// serves where nothing can have changed it: a `createStore` over an object literal with no
+/// options, the key a plain data property holding a primitive literal (`seeds`), the setter
+/// never read (no setter call, no `reconcile`), every reference of the store a write's root
+/// (each ignored: outside a setter) or a static member read that is no callee
+/// (`member_reads`: it serves a value, never the raw root, and runs no user code; a call of a
+/// member would run the seed's function with the proxy as `this`), its declaration not
+/// exported.
+#[allow(clippy::too_many_arguments)]
+fn writes_through(
+    cx: &CheckCx<'_, '_>,
+    stores: &FxHashMap<NodeId, (SolidPrimitive, SymbolId)>,
+    seeds: &FxHashMap<(SymbolId, String), Seeded>,
+    member_reads: &FxHashSet<ReferenceId>,
+    called: &FxHashSet<SymbolId>,
+    found: &[Write],
+    write: &Write,
+    operator: AssignmentOperator,
+) -> bool {
+    let Some(key) = &write.key else {
+        return false;
+    };
+    let Some(seeded) = seeds.get(&(write.store, key.clone())) else {
+        return false;
+    };
+    let writes = match operator {
+        AssignmentOperator::LogicalOr => !seeded.truthy,
+        AssignmentOperator::LogicalAnd => seeded.truthy,
+        AssignmentOperator::LogicalNullish => seeded.nullish,
+        _ => false,
+    };
+    if !writes || called.contains(&write.store) {
+        return false;
+    }
+    let Some(call) = cx
+        .calls()
+        .primitive_calls()
+        .find(|(node, _)| {
+            stores
+                .get(node)
+                .is_some_and(|(_, symbol)| *symbol == write.store)
+        })
+        .map(|(_, call)| call)
+    else {
+        return false;
+    };
+    let scoping = &cx.facts.scoping;
+    let roots: FxHashSet<ReferenceId> = found
+        .iter()
+        .filter(|other| other.store == write.store)
+        .filter_map(|other| other.reference)
+        .collect();
+    call.setter
+        .is_none_or(|setter| scoping.get_resolved_reference_ids(setter).is_empty())
+        && scoping
+            .get_resolved_reference_ids(write.store)
+            .iter()
+            .all(|reference| roots.contains(reference) || member_reads.contains(reference))
+}
+
+/// A seed's top-level key holding a primitive literal: what a logical assignment reads.
+struct Seeded {
+    truthy: bool,
+    nullish: bool,
+}
+
 /// The store's root expression in the call creating it: `createStore(value)`,
 /// `createStore(fn, seed)`, `createProjection(fn, seed)`, `createOptimisticStore(value)` or
 /// `(fn, seed)`; `None` when the seed is missing (Solid starts from a fresh `{}`).
@@ -419,12 +509,15 @@ struct Write {
     /// The written member.
     target: Span,
     store: SymbolId,
-    /// The store identifier the write's member chain starts from.
+    /// The store identifier the write's member chain starts from, and its reference.
     root: Span,
+    reference: Option<ReferenceId>,
     /// The static keys between the root and the written member; `None` at depth one.
     path: Option<Vec<String>>,
-    /// A logical assignment (`||=`, `&&=`, `??=`): it may write nothing.
-    logical: bool,
+    /// A logical assignment's operator (`||=`, `&&=`, `??=`): it may write nothing.
+    logical: Option<AssignmentOperator>,
+    /// The written key at depth one, when static.
+    key: Option<String>,
 }
 
 /// The writes to a store binding: their targets' spans, in source order.
@@ -445,8 +538,66 @@ struct Writes<'s, 'c, 'x, 'a> {
     statements: FxHashSet<Span>,
     /// Inside an `export` declaration.
     exported: u32,
-    /// The target being recorded is a logical assignment's.
-    logical: bool,
+    /// The target being recorded is a logical assignment's: its operator.
+    logical: Option<AssignmentOperator>,
+    /// The top-level keys of a `createStore` seed (an object literal, no options, its
+    /// declaration not exported) holding a primitive literal, each in a plain object
+    /// ([`seeded`]).
+    seeds: FxHashMap<(SymbolId, String), Seeded>,
+    /// The references of store identifiers read as a static member's object (`store.key`,
+    /// `store["key"]`); a called member's object too, which `called` excludes.
+    member_reads: FxHashSet<ReferenceId>,
+    /// The stores one of whose members is called (`store.method()`).
+    called: FxHashSet<SymbolId>,
+}
+
+/// Records in `out` each key of `object` holding a primitive literal, where `object` is plain
+/// (only static-keyed `key: value` properties, no `__proto__` key) and the key is named once.
+fn seeded(object: &ObjectExpression<'_>, out: &mut Vec<(String, Seeded)>) {
+    let mut keys: Vec<&str> = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return;
+        };
+        let Some(key) = super::static_key(&property.key) else {
+            return;
+        };
+        if key == "__proto__" {
+            return;
+        }
+        keys.push(key);
+    }
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let Some(key) = super::static_key(&property.key) else {
+            continue;
+        };
+        if keys.iter().filter(|other| **other == key).count() != 1 {
+            continue;
+        }
+        let seeded = match property.value.get_inner_expression() {
+            Expression::BooleanLiteral(value) => Seeded {
+                truthy: value.value,
+                nullish: false,
+            },
+            Expression::NullLiteral(_) => Seeded {
+                truthy: false,
+                nullish: true,
+            },
+            Expression::NumericLiteral(value) => Seeded {
+                truthy: value.value != 0.0 && !value.value.is_nan(),
+                nullish: false,
+            },
+            Expression::StringLiteral(value) => Seeded {
+                truthy: !value.value.is_empty(),
+                nullish: false,
+            },
+            _ => continue,
+        };
+        out.push((key.to_owned(), seeded));
+    }
 }
 
 /// Records in `out` every static key path from `object` that names a plain object literal,
@@ -511,12 +662,28 @@ impl Writes<'_, '_, '_, '_> {
                     && self.symbols.contains(&symbol)
                 {
                     path.reverse();
+                    let key = match member {
+                        MemberExpression::StaticMemberExpression(member) => {
+                            Some(member.property.name.as_str().to_owned())
+                        }
+                        MemberExpression::ComputedMemberExpression(member) => {
+                            match &member.expression {
+                                Expression::StringLiteral(key) => {
+                                    key.value.as_str().map(str::to_owned)
+                                }
+                                _ => None,
+                            }
+                        }
+                        MemberExpression::PrivateFieldExpression(_) => None,
+                    };
                     self.found.push(Write {
                         target: member.span(),
                         store: symbol,
                         root: identifier.span,
+                        reference: identifier.reference_id.get(),
                         path: (!path.is_empty()).then_some(path),
                         logical: self.logical,
+                        key,
                     });
                 }
                 return;
@@ -589,7 +756,19 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
                 literal_paths(seed, &mut Vec::new(), &mut paths);
                 self.literal
                     .extend(paths.into_iter().map(|path| (symbol, path)));
+                let mut keys = Vec::new();
+                seeded(seed, &mut keys);
+                self.seeds.extend(
+                    keys.into_iter()
+                        .map(|(key, seeded)| ((symbol, key), seeded)),
+                );
             }
+        }
+        if let Some(member) = call.callee.get_inner_expression().as_member_expression()
+            && let Some(symbol) = self.symbol(member.object())
+            && self.symbols.contains(&symbol)
+        {
+            self.called.insert(symbol);
         }
         walk::walk_call_expression(self, call);
     }
@@ -608,11 +787,37 @@ impl<'a> Visit<'a> for Writes<'_, '_, '_, '_> {
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         if let Some(target) = assignment.left.as_simple_assignment_target() {
-            self.logical = assignment.operator.is_logical();
+            self.logical = assignment
+                .operator
+                .is_logical()
+                .then_some(assignment.operator);
             self.simple(target);
-            self.logical = false;
+            self.logical = None;
         }
         walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(identifier) = &member.object
+            && let Some(symbol) = self.symbol(&member.object)
+            && self.symbols.contains(&symbol)
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.member_reads.insert(reference);
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        if let Expression::Identifier(identifier) = &member.object
+            && matches!(member.expression, Expression::StringLiteral(_))
+            && let Some(symbol) = self.symbol(&member.object)
+            && self.symbols.contains(&symbol)
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.member_reads.insert(reference);
+        }
+        walk::walk_computed_member_expression(self, member);
     }
 
     fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {

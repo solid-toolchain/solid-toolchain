@@ -25,7 +25,10 @@
 //!   state the facts do not follow; [`Why::Component`] when every condition the facts do not
 //!   decide is a component element's (its props and children run when the component reads
 //!   them); [`Why::Builtins`] when the condition folds only through a built-in a program may
-//!   replace; [`Why::TooDeep`] for a module nested deeper than [`MAX_DEPTH`].
+//!   replace; [`Why::Iterates`] for the body of a `for … of` over a non-empty array literal
+//!   with no spread (it runs at once, the first iteration, where `Array.prototype` is intact:
+//!   the caller's F4 question); [`Why::TooDeep`] for a module nested deeper than
+//!   [`MAX_DEPTH`].
 //!
 //! A rule that needs "runs" is silent on `Unknown`; one whose premise is "not excluded by the
 //! build" may read [`Run::possible`], which counts [`Why::Data`] as possible. A question about
@@ -85,7 +88,9 @@
 //! `throw` or jump overrides it (§6), through every finalizer the jump leaves. What follows a
 //! `for … in`/`of` whose body leaves for somewhere else (a `return`, a `throw`, a jump past the
 //! loop) is data. A function's body runs with the reach of the place the
-//! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data; so are
+//! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data (but
+//! [`Why::Iterates`] above), a counted `for`'s (`for (let i = 0; i < 3; i++)`) runs as the
+//! loop does; so are
 //! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
 //! whether and when it reads them; [`Why::Component`], below every other undecided condition
 //! on the way, but a `<Show>` `lowerShow` may rewrite into a ternary, which is data), while a
@@ -528,6 +533,12 @@ pub enum Why {
     Builtins(Span),
     /// The module nests deeper than [`MAX_DEPTH`].
     TooDeep,
+    /// The body of a `for … of` over an array literal (its span) written in place with at least
+    /// one element and no spread, not `for await`: it runs where the realm's array iterator is
+    /// the built-in one, which a program may replace (F4, the caller's: `Array` intact). Every
+    /// other condition on the way runs; ranked just below [`Run::Runs`], so any other reason
+    /// wins the meet.
+    Iterates(Span),
 }
 
 impl Run {
@@ -539,6 +550,7 @@ impl Run {
             Run::Runs
             | Run::Unknown(
                 Why::Data(_)
+                | Why::Iterates(_)
                 | Why::Component {
                     entangled: false, ..
                 },
@@ -570,7 +582,11 @@ impl Run {
             self,
             Run::Runs
                 | Run::Unknown(
-                    Why::Data(_) | Why::Entangled(_) | Why::Environment(_) | Why::Component { .. }
+                    Why::Data(_)
+                        | Why::Iterates(_)
+                        | Why::Entangled(_)
+                        | Why::Environment(_)
+                        | Why::Component { .. }
                 )
         )
     }
@@ -583,8 +599,9 @@ impl Run {
             Run::Never => 0,
             Run::Unknown(Why::Data(_)) => 2,
             Run::Unknown(Why::Component { .. }) => 3,
+            Run::Unknown(Why::Iterates(_)) => 4,
             Run::Unknown(_) => 1,
-            Run::Runs => 4,
+            Run::Runs => 5,
         }
     }
 
@@ -3178,10 +3195,14 @@ impl<'a> Visit<'a> for Walk<'_> {
                 self.visit_expression(test);
                 let leaves = self.condition(test, Want::Truthy(false));
                 self.cut_by(leaves);
-                (
-                    start.and(self.condition(test, Want::Truthy(true))),
-                    start.and(leaves),
-                )
+                // A counted loop's first test holds (`crate::effects::counted`): the body runs
+                // once wherever the loop starts.
+                let entered = if crate::effects::counted(self.scoping, statement).is_some() {
+                    start
+                } else {
+                    start.and(self.condition(test, Want::Truthy(true)))
+                };
+                (entered, start.and(leaves))
             }
             None => {
                 self.cut_by(Reach::NEVER);
@@ -3214,7 +3235,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.nest(-1);
         self.visit_expression(&statement.right);
         self.pending = pending;
-        self.each(statement.right.span(), &statement.body);
+        self.each(statement.right.span(), &statement.body, false);
         self.depth -= 1;
     }
 
@@ -3230,7 +3251,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.nest(-1);
         self.visit_expression(&statement.right);
         self.pending = pending;
-        self.each(statement.right.span(), &statement.body);
+        let iterates = !statement.r#await
+            && matches!(statement.right.get_inner_expression(),
+            Expression::ArrayExpression(array) if !array.elements.is_empty()
+                && array.elements.iter().all(|element| {
+                    !matches!(element, ArrayExpressionElement::SpreadElement(_))
+                }));
+        self.each(statement.right.span(), &statement.body, iterates);
         self.depth -= 1;
     }
 
@@ -4064,11 +4091,15 @@ impl Walk<'_> {
     }
 
     /// A `for … in`/`of` body: runs once per item, runtime data.
-    fn each(&mut self, items: Span, body: &Statement<'_>) {
+    fn each(&mut self, items: Span, body: &Statement<'_>, iterates: bool) {
         let index = self.targets.len() as u32;
         self.push_target(TargetKind::Loop);
         let start = self.reach;
-        let data = Run::Unknown(Why::Data(items));
+        let data = Run::Unknown(if iterates {
+            Why::Iterates(items)
+        } else {
+            Why::Data(items)
+        });
         let entry = start.and(Reach {
             client: data,
             server: data,
@@ -4081,7 +4112,13 @@ impl Walk<'_> {
         // Control goes on after the loop however many items there are, unless the body left
         // for somewhere else (a `return`, a `throw`, a jump past the loop): then only when no
         // item made it, or through a `break`.
-        self.reach = if left { entry.or(target.breaks) } else { start };
+        // (Never fewer than one item is no claim the meet may carry past the loop: no item is
+        // data again there, as for any other `for … of`.)
+        let zero = start.and(Reach {
+            client: Run::Unknown(Why::Data(items)),
+            server: Run::Unknown(Why::Data(items)),
+        });
+        self.reach = if left { zero.or(target.breaks) } else { start };
     }
 
     /// Past a `?.` on `object`: what follows in the chain runs when it is not nullish.

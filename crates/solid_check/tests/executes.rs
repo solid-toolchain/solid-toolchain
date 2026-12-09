@@ -766,8 +766,62 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &["a P P"],
     ),
     (
-        "a site in a loop body",
-        "export function App() { for (const x of [1]) { void \"@a\"; } return <p />; }",
+        "store writes in the module body complete in the client build (Solid 2.0.4's trap \
+         returns `true`, development warning first, where F4 vouches for what it runs); not past \
+         an update, a logical assignment, an array store's `length` deleted, or in the server \
+         build (the plain seed's own setter may run)",
+        "const [s] = createStore({ a: 0, b: 1 });\nconst [l] = createStore([1]);\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\ns[0] = 3;\nvoid \"@a\";\n",
+        &["a P U"],
+    ),
+    (
+        "store writes twin: a computed key the module does not spell (it may write any \
+         built-in: F4's route 5)",
+        "const [s] = createStore({ a: 0, b: 1 });\ns.a = 1;\nvoid \"@a\";\ns[k] = 1;\n",
+        &["a U U"],
+    ),
+    (
+        "store writes twins: an update, a logical assignment, `delete` of an array store's \
+         `length`, a write through an alias, a replaced warning",
+        "const [s] = createStore({ a: 0 });\nconst [l] = createStore([1]);\nconst t = s;\nexport function A() { s.a++; void \"@a\"; return <p />; }\ns.a ||= 1;\nvoid \"@b\";\n",
+        &["a U U", "b U U"],
+    ),
+    (
+        "store writes twins: `delete` of an array store's `length`, an alias, a replaced warning",
+        "const [l] = createStore([1]);\nconst [s] = createStore({ a: 0 });\nconst t = s;\ndelete l.length;\nvoid \"@a\";\n",
+        &["a U U"],
+    ),
+    (
+        "store writes twins: a write through an alias, a replaced warning",
+        "const [s] = createStore({ a: 0 });\nconst t = s;\nt.a = 1;\nvoid \"@a\";\n",
+        &["a U U"],
+    ),
+    (
+        "store writes twins: a replaced warning",
+        "const [s] = createStore({ a: 0 });\nexport function f(c) { c.warn = null; }\ns.a = 1;\nvoid \"@a\";\n",
+        &["a U U"],
+    ),
+    (
+        "a site in a loop body that may run zero times",
+        "export function App() { for (const x of []) { void \"@a\"; } for (const y of props) { void \"@b\"; } for (let i = 0; i < 0; i++) { void \"@c\"; } while (go()) { void \"@d\"; } return <p />; }",
+        &["a U U", "b U U", "c U U", "d U U"],
+    ),
+    (
+        "a site in the first iteration of a loop entered at once (an array literal's, F4 \
+         vouching for `Array`; a counted loop; a truthy test; `do … while`; nested)",
+        "export function A() { for (const x of [1]) { void \"@a\"; } return <p />; }\nexport function B() { for (let i = 0; i < 2; i++) { void \"@b\"; } return <p />; }\nexport function C() { for (;;) { void \"@c\"; break; } return <p />; }\nexport function D() { while (1) { void \"@d\"; break; } return <p />; }\nexport function E() { do { void \"@e\"; } while (go()); return <p />; }\nexport function F() { for (const x of [1, 2]) { for (var j = 3; j > 0; j--) { void \"@f\"; } } return <p />; }",
+        &["a P P", "b P P", "c P P", "d P P", "e P P", "f P P"],
+    ),
+    (
+        "what an entered loop leaves unproven: its update, a `do … while`'s test, a step after \
+         a `break`, code after the loop, `for await`, a spread, a pattern, a replaced iterator",
+        "export function App() { for (let i = 0; i < 2; i++, void \"@a\") {} do {} while (\"@b\"); for (const x of [1]) { if (x) break; void \"@c\"; } for (const x of [1]) {} void \"@d\"; return <p />; }\nexport async function B() { for await (const x of [1]) { void \"@e\"; } }\nexport function C(props) { for (const x of [...props.xs]) { void \"@f\"; } for (const [y] of [[1]]) { void \"@g\"; } return <p />; }\nexport function D() { for (let i = 0; i < 2; i += 1) { void \"@h\"; } return <p />; }\nexport function E() { for (let i = 0; i < 2; i++) { void \"@i\"; } return <p />; }",
+        &[
+            "a U U", "b U U", "c U U", "d U U", "e U U", "f U U", "g U U", "h U U", "i P P",
+        ],
+    ),
+    (
+        "a replaced array iterator: an array literal's loop may run zero times",
+        "export function A() { for (const x of [1]) { void \"@a\"; } return <p />; }\nexport function patch() { Array.prototype[Symbol.iterator] = function* () {}; }",
         &["a U U"],
     ),
     (
@@ -1086,7 +1140,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "a function never created where it is written",
-        "export function App() { return <p />; /*{a*/function get() { return 1; }/*}*/ }\nexport function B() { if (false) { const f = /*{b*/() => 1/*}*/; } for (const x of [1]) { const g = /*{c*/() => 1/*}*/; } return <button onClick={/*{d*/() => 1/*}*/} />; }\nfunction Never() { const f = /*{e*/() => 1/*}*/; return null; }\nexport function C(props) { const { h = /*{f*/() => 1/*}*/ } = props; return <p />; }",
+        "export function App() { return <p />; /*{a*/function get() { return 1; }/*}*/ }\nexport function B() { if (false) { const f = /*{b*/() => 1/*}*/; } for (const x of []) { const g = /*{c*/() => 1/*}*/; } return <button onClick={/*{d*/() => 1/*}*/} />; }\nfunction Never() { const f = /*{e*/() => 1/*}*/; return null; }\nexport function C(props) { const { h = /*{f*/() => 1/*}*/ } = props; return <p />; }",
         &[
             "a created U U",
             "b created U U",
@@ -1336,8 +1390,13 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "F1-Q twin: a callback declared outside a registration in a counted loop (it may run zero times)",
-        "const h = () => { void \"@a\"; };\nfor (let i = 0; i < 1; i++) setTimeout(h);",
+        "const h = () => { void \"@a\"; };\nfor (let i = 0; i < 0; i++) setTimeout(h);",
         &["a U U"],
+    ),
+    (
+        "F1-Q: a registration in a counted loop's first iteration",
+        "const h = () => { void \"@a\"; };\nfor (let i = 0; i < 1; i++) setTimeout(h);",
+        &["a P U"],
     ),
     (
         "F1-Q twin: a callback declared outside a registration under a test the mode facts do not fold",
@@ -2539,8 +2598,8 @@ const WAKES: &[(&str, &str, &[&str])] = &[
         &["a U U", "b U U", "c U U", "d U U"],
     ),
     (
-        "twin, each guard alone: a condition child whose test is the marked step, a wrapper also called directly in a function never called, a read in a loop run once",
-        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction mark(x) { return x; }\nfunction Wrap(props) { return props.children; }\nfunction A(props) { return props.children; }\nfunction never() { A({ children: 5 }); }\nfunction B(props) { do { props.children; } while (false); return null; }\nexport function P() { return <Wrap>{mark(\"@e\") ? 1 : 0}</Wrap>; }\nexport function Q() { return <A><KidB /></A>; }\nexport function R() { return <B><KidC /></B>; }",
+        "twin, each guard alone: a condition child whose test is the marked step, a wrapper also called directly in a function never called, a read in a loop that may run zero times",
+        "function Kid() { void \"@a\"; return null; }\nfunction KidB() { void \"@b\"; return null; }\nfunction KidC() { void \"@c\"; return null; }\nfunction KidD() { void \"@d\"; return null; }\nfunction mark(x) { return x; }\nfunction Wrap(props) { return props.children; }\nfunction A(props) { return props.children; }\nfunction never() { A({ children: 5 }); }\nfunction B(props) { while (go()) { props.children; } return null; }\nexport function P() { return <Wrap>{mark(\"@e\") ? 1 : 0}</Wrap>; }\nexport function Q() { return <A><KidB /></A>; }\nexport function R() { return <B><KidC /></B>; }",
         &["a U U", "b U U", "c U U", "d U U", "e U U"],
     ),
     (

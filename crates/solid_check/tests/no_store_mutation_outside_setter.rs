@@ -2064,8 +2064,160 @@ fn module_body_gates() {
     // A module-level block, loop or class static block is still the module's own code.
     for (code, expected) in [
         ("{ store.count = 5; }\n", &["store.count"][..]),
-        ("for (const k of [1]) { store.count = k; }\n", &[]),
+        // The first iteration of a loop entered at once (an array literal's, F4 vouching for
+        // `Array`; a counted loop; a truthy test; `do … while`).
+        (
+            "for (const k of [1]) { store.count = k; }\n",
+            &["store.count"],
+        ),
     ] {
         assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
     }
+}
+
+/// A store write in the module body completes (`Hazard::StoreWrite`: Solid 2.0.4's trap
+/// returns `true` at once, development warning first, where F4 vouches for what the warning
+/// runs), so a second write, and a `delete`, after it are reached too (twin `second`).
+#[test]
+fn module_body_writes_after_a_write() {
+    let header = "import { createStore } from \"solid-js\";\nconst [store] = createStore({ count: 0, flag: false, items: [1] });\n";
+    for (code, expected) in [
+        (
+            "store.count = 5;\nstore.flag = true;\ndelete store.items;\n",
+            &["store.count", "store.flag", "store.items"][..],
+        ),
+        (
+            "store[\"count\"] = 5;\nstore.flag = true;\n",
+            &["store[\"count\"]", "store.flag"],
+        ),
+        // Not past a write whose key converts, an update (the `get` trap runs first), a logical
+        // assignment (its `get` trap), a deeper path's: each stays the first.
+        ("store[k] = 5;\nstore.flag = true;\n", &[]),
+        ("store.count++;\nstore.flag = true;\n", &["store.count"]),
+        ("store.count += 1;\nstore.flag = true;\n", &["store.count"]),
+        ("store.count ||= 1;\nstore.flag = true;\n", &["store.count"]),
+    ] {
+        assert_eq!(reported(&format!("{header}{code}")), expected, "{code}");
+    }
+    // An array store's shell owns a non-configurable `length`: deleting it throws (the proxy's
+    // invariant, twin `attack-length`), so nothing after it is reached.
+    assert_eq!(
+        reported(
+            "import { createStore } from \"solid-js\";\nconst [list] = createStore([1]);\nconst [store] = createStore({ a: 0 });\ndelete list.length;\nstore.a = 1;\n"
+        ),
+        ["list.length"]
+    );
+    // What the development build's warning runs, replaced anywhere in the module (twins
+    // `attack-console`, `attack-set`): the first write may throw, the second is not reached.
+    for patch in [
+        "console.warn = () => { throw 1; };",
+        "x.warn = null;",
+        "x.add = null;",
+        "x.set = null;",
+        "x.exec = null;",
+        "x.next = null;",
+        "JSON.stringify = null;",
+        "x.toLowerCase = null;",
+        "Set = class {};",
+        "WeakMap = class {};",
+        "RegExp = class {};",
+        "console = {};",
+    ] {
+        let source = format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store] = createStore({{ a: 0, b: 0 }});\nexport function f(x) {{ {patch} }}\nstore.a = 1;\nstore.b = 2;\n"
+        );
+        assert_eq!(reported(&source), ["store.a"], "{patch}");
+    }
+}
+
+/// The first iteration of a module-level loop entered at once runs its body (twin `loops`):
+/// a `for … of` over an array literal (F4 vouching for `Array`), a counted `for`, a truthy
+/// test, `do … while`. Not a loop that may run zero times.
+#[test]
+fn module_body_writes_in_loops() {
+    let header =
+        "import { createStore } from \"solid-js\";\nconst [store] = createStore({ a: 0 });\n";
+    for code in [
+        "for (const k of [1]) { store.a = k; }\n",
+        "for (let i = 0; i < 2; i++) { store.a = i; }\n",
+        "for (var i = 3; i > 0; i--) { store.a = 1; }\n",
+        "for (;;) { store.a = 1; break; }\n",
+        "while (true) { store.a = 1; break; }\n",
+        "do { store.a = 1; } while (false);\n",
+    ] {
+        assert_eq!(reported(&format!("{header}{code}")), ["store.a"], "{code}");
+    }
+    for code in [
+        "for (const k of []) { store.a = k; }\n",
+        "for (const k of list) { store.a = k; }\n",
+        "for (let i = 0; i < 0; i++) { store.a = i; }\n",
+        "for (let i = 0; i < n; i++) { store.a = i; }\n",
+        "for (let i = 0; i < 2; i += 1) { store.a = i; }\n",
+        "while (go()) { store.a = 1; }\n",
+        "for (const k of [1]) { if (k) break; store.a = 1; }\n",
+        "for (let i = 0; i < 2; store.a = i++) {}\n",
+        "do {} while ((store.a = 1, false));\n",
+        "for (const k of [1]) {}\nstore.a = 1;\n",
+        "if (Math.random() > 0.5) { store.a = 1; }\n",
+    ] {
+        silent(&format!("{header}{code}"));
+    }
+    // A replaced array iterator: an array literal's loop may run zero times.
+    silent(&format!(
+        "{header}export function f() {{ Array.prototype[Symbol.iterator] = function* () {{}}; }}\nfor (const k of [1]) {{ store.a = k; }}\n"
+    ));
+}
+
+/// A logical assignment in the module body writes where its read returns a seed's primitive
+/// literal that does not short-circuit (twin `logical`): the setter never read, every other
+/// reference of the store a write's root or a member read that is no callee, the declaration
+/// not exported, no options.
+#[test]
+fn module_body_logical_assignments() {
+    let header = "import { createStore } from \"solid-js\";\nconst [store, setStore] = createStore({ flag: false, on: true, none: null, zero: 0, str: \"\", n: 1 });\n";
+    for code in [
+        "store.flag ||= true;\n",
+        "store.zero ||= 1;\n",
+        "store.str ||= \"x\";\n",
+        "store.on &&= false;\n",
+        "store.n &&= 2;\n",
+        "store.none ??= 1;\n",
+        "store[\"flag\"] ||= true;\n",
+        "store.flag ||= true;\nconsole.log(store.on, store[\"n\"]);\n",
+    ] {
+        let found = reported(&format!("{header}{code}"));
+        assert_eq!(found.len(), 1, "{code}: {found:?}");
+    }
+    for code in [
+        // Short-circuits: writes nothing.
+        "store.on ||= false;\n",
+        "store.flag &&= true;\n",
+        "store.zero ??= 1;\n",
+        // Not a seed's primitive literal.
+        "store.missing ||= 1;\n",
+        // The setter read, the store handed out or a member called: the value may have changed.
+        "setStore((s) => { s.flag = true; });\nstore.flag ||= true;\n",
+        "store.flag ||= true;\nexport { setStore };\n",
+        "store.flag ||= true;\nfoo(store);\n",
+        "store.flag ||= true;\nstore.toString();\n",
+        "store.flag ||= true;\nconst alias = store;\n",
+    ] {
+        silent(&format!("{header}{code}"));
+    }
+    for create in [
+        "createStore({ flag: false }, { shallow: true })",
+        "createStore({ flag: false, ...extra })",
+        "createStore({ get flag() { return false; } })",
+        "createStore({ flag: false, flag: true })",
+        "createStore({ [\"fl\" + \"ag\"]: true, flag: false })",
+        "createStore({ flag: x })",
+        "createStore((d) => {}, { flag: false })",
+    ] {
+        silent(&format!(
+            "import {{ createStore }} from \"solid-js\";\nconst [store] = {create};\nstore.flag ||= true;\n"
+        ));
+    }
+    silent(
+        "import { createStore } from \"solid-js\";\nexport const [store] = createStore({ flag: false });\nstore.flag ||= true;\n",
+    );
 }

@@ -23,6 +23,7 @@ fn letter(run: Run) -> char {
         Run::Unknown(Why::Entangled(_)) => 'X',
         Run::Unknown(Why::Builtins(_)) => 'B',
         Run::Unknown(Why::TooDeep) => 'T',
+        Run::Unknown(Why::Iterates(_)) => 'I',
         Run::Unknown(Why::Component {
             entangled: false, ..
         }) => 'C',

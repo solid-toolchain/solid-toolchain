@@ -440,3 +440,25 @@ hydration wraps both alike (`hydrateSignalLike`), and `solid-js`' `server.js` al
 (`createDeferred(() => { setCount(count() + 1); … })` at module level) is reported, the
 write throwing "(in computed)" (twin C2-018; `solid_equiv`'s `pure_writes` m7; a `lazy` twin,
 m8, never computes and is silent).
+
+## eslint-plugin-solid 0.20.1's invalid cases this rule leaves silent, and #8
+
+The plugin's invalid vector was `[1,1,0,0,1,1,1,1,0,0,0,0,1]`. Each zero was run in Solid
+2.0.4's development build (runtime twins, the brief's `twin.mjs`):
+
+- **#8, now reported.** `createStore({ count: 0 }, { ownedWrite: true })` and its setter called
+  in a memo. A plain `createStore` reads only `options.shallow` (and `name`/`loc` when
+  attribution hooks exist), never `ownedWrite`; `devGuardStoreSetterWrite` throws
+  `REACTIVE_WRITE_IN_OWNED_SCOPE` whatever the options (twins `wpc-008`, and a deep-path
+  variant `wpc-path`; control `wpc-004` without options). So `ownedWrite` is accepted in a
+  plain `createStore`'s options literal (`store_options`, `plain`), not in a derived store's,
+  whose computation does read it. The object-literal options need `Object.prototype` intact
+  (F4 `ObjectProto`): an absent `shallow` is read through it.
+- **#2, #3, silent.** `setLog(query())` and `setWidth(width())`: `query` and `width` are
+  globals no module declares, so the call throws `ReferenceError` before the write (twin
+  `wpc-002`); declared, the write throws `REACTIVE_WRITE_IN_OWNED_SCOPE` (`wpc-002-defined`).
+  Whether an undeclared global exists at run time is outside every static fact, and the plugin's
+  case reports a write that never happens.
+- **#9, #10, #11, silent.** A component (`Counter`, …) that the module never renders: its body
+  never runs (twin `wpc-009`), so nothing throws. Rendered by its own tag, each throws
+  (`wpc-009-rendered`, `wpc-010-rendered`, `wpc-011-rendered`); the plugin's cases are not.

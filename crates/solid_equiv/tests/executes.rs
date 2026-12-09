@@ -1074,6 +1074,41 @@ const T: &str = "const t = () => { throw new Error(\"t\"); };\n";
 /// a local component's getter props and children; the creation anchor.
 const ANCHORS: &[Anchored] = &[
     (
+        "a loop's first iteration: a `for … of` over an array literal",
+        "export function App() { for (const x of [1]) { S(a); } return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "a loop's first iteration: a counted `for`",
+        "export function App() { for (let i = 0; i < 2; i++) { S(a); } return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "a loop's first iteration: a truthy test",
+        "export function App() { while (true) { S(a); break; } return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "a loop's first iteration: `do … while`",
+        "export function App() { do { S(a); } while (false); return <p />; }",
+        &[("a P P", "R R")],
+    ),
+    (
+        "a loop's first iteration twin: may run zero times",
+        "export function App() { for (const x of []) { S(a); } for (let i = 0; i < 0; i++) { S(b); } return <p />; }",
+        &[("a U U", "- -"), ("b U U", "- -")],
+    ),
+    (
+        "store writes in the module body complete in the client build (the trap returns `true`, development warning first); `ownedWrite` in a plain store's options is never read",
+        "const [s] = createStore({ a: 0, b: 1 });\ns.a = 1;\ndelete s.b;\ns[\"a\"] = 2;\nconst [u, setU] = createStore({ a: 0 }, { ownedWrite: true });\nS(a);\nexport function App() { return <p />; }",
+        &[("a P U", "R R")],
+    ),
+    (
+        "store writes twin: deleting an array store's `length` throws (the proxy's invariant)",
+        "const [l] = createStore([1]);\ntry { delete l.length; S(b); } catch (e) {}\nS(a);\nexport function App() { return <p />; }",
+        &[("b U U", "- R"), ("a U U", "R R")],
+    ),
+    (
         "F1-P stores created in a rendered component, hydrated too",
         "import { createOptimisticStore, createProjection } from \"solid-js\";\nexport function App() { const [d] = createStore((x) => { x.a = 2; }, { a: 1 }); createOptimisticStore((x) => {}, { a: 1 }); createProjection((x) => { x.a = 3; }, { a: 1 }, { key: \"id\" }); const [s] = createStore({ a: 1 }, { shallow: true }); S(a); return <p />; }",
         &[("a P U", "R R")],
@@ -1951,9 +1986,9 @@ const WAKES: &[Anchored] = &[
         &[("a U U", "R R")],
     ),
     (
-        "W-a calibration: read in a loop that runs once (not claimed)",
+        "W-a: read in a `do … while`, whose body runs once",
         "function Kid() { S(a); return null; }\nfunction Wrap(props) { do { props.children; } while (false); return null; }\nexport function App() { return <div><Wrap><Kid /></Wrap></div>; }",
-        &[("a U U", "R R")],
+        &[("a P P", "R R")],
     ),
     (
         "W-a calibration: an exported wrapper (an importer may render it with anything; not claimed)",
