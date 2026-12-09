@@ -103,9 +103,11 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    either way. The passes ahead of the JSX compile (the chain above) keep their maps ahead of
    the native compile, and while JSX locations are on, since its errors, diagnostics and the
    locations are placed through them.
-   A build without maps returns `map: null` from the transform hook, so a later plugin that
-   reads `this.getCombinedSourcemap()` in such a build sees no map for these modules: turn
-   `build.sourcemap` on for it (`src/environment.ts`, `requestMaps`).
+   A build without maps returns `map: null` from the transform hook, which the bundler reads
+   as "positions unchanged": a later plugin that reads `this.getCombinedSourcemap()` in such a
+   build (coverage instrumentation forced on in a build, say) gets a wrong or empty map for
+   these modules, and a plugin that turns maps on only in an `outputOptions` hook is not seen.
+   Turn `build.sourcemap` on for it (`src/environment.ts`, `requestMaps`).
 
 Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
 milliseconds per build; the rest is the native compile and Vite.
