@@ -9,6 +9,8 @@ default-members = ["packages/compiler"]
 resolver = "3"
 
 [workspace.dependencies]
+# solid-check's and solid-lsp's global allocator (their src/main.rs; not on wasm).
+mimalloc = "0.1.52"
 oxc_allocator = "0.162"
 oxc_ast = "0.162"
 oxc_ast_visit = "0.162"
