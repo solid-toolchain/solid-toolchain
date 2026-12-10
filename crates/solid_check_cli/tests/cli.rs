@@ -8608,7 +8608,9 @@ fn review11_babel_gives_main_output() {
 /// Review 12 of lane B (`/private/tmp/claude-501/-Users-thomas-dev-solid-toolchain/680a147d-f58e-49f8-91fc-cbd80327ec4c/scratchpad/probes/cases`,
 /// and the part's own probes `probe12-*`, run in Chromium under Vite 8.3.5 and
 /// `@solidjs/vite-plugin` 3.0.1): each project's files, what the branch answers, and what
-/// `main` answers with a Babel configuration added. R12-1: a bridge withdraws a compute's report
+/// `main` answers with a Babel configuration added (the last column is main-with-Babel, which
+/// can differ from plain `main`: in `bridge-local-component` plain `main` reports
+/// `panel.jsx:5:3 solid/no-write-in-pure-computation` and main-with-Babel nothing). R12-1: a bridge withdraws a compute's report
 /// alone (a component's body, a root's callback run as written; `refresh: false`); R12-2: a
 /// throwing diagnostics subscriber installs nothing; R12-3: a TypeScript import the compile may
 /// erase is no first import; R12-4: a module another realm may run (a worker, a service worker,
@@ -10887,3 +10889,1036 @@ fn review12_babel_gives_main_output() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 // review12:end
+
+// review13:begin
+/// Review 13 of lane B (`/private/tmp/claude-501/-Users-thomas-dev-solid-toolchain/f982ba13-f4f7-4327-9fbf-5d5848f88dec/scratchpad/r13/cases`,
+/// run in Chromium under Vite 8.3.5 and `@solidjs/vite-plugin` 3.0.1, and the part's own
+/// probes `x-*`): each project's files, what the branch answers, and what `main` (`7a2402433`)
+/// answers with a Babel configuration added (main-with-Babel). R13-1: a second page Vite serves
+/// from a hidden or gitignored directory (any HTML file under the root but the page) leaves the
+/// page no install; R13-2: an installer chain steps only where the specifier names one file
+/// under any extension order (Vite's default `.mjs, .js, .mts, .ts, .jsx, .tsx, .json`, the
+/// resolver's TypeScript first), a file before a directory's index.
+#[allow(clippy::type_complexity)]
+const REVIEW13_FIXTURES: &[(&str, &[(&str, &str)], &[&str], &[&str])] = &[
+    (
+        "r4-hidden-page-inline",
+        &[
+            (
+                ".dev/second.html",
+                r##"<!doctype html><html><body><script type="module">
+import { read } from '/shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+</script></body></html>
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "r4-hidden-page-script",
+        &[
+            (
+                ".pages/second.html",
+                r##"<!doctype html><html><body><script type="module" src="/.pages/second.js"></script></body></html>
+"##,
+            ),
+            (
+                ".pages/second.js",
+                r##"import { read } from '../shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "r4-ignored-page",
+        &[
+            (
+                ".gitignore",
+                r##"node_modules/
+local/
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "local/second.html",
+                r##"<!doctype html><html><body><script type="module" src="/local/second.js"></script></body></html>
+"##,
+            ),
+            (
+                "local/second.js",
+                r##"import { read } from '../shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "r4-visible-page-inline",
+        &[
+            (
+                "dev/second.html",
+                r##"<!doctype html><html><body><script type="module">
+import { read } from '/shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+</script></body></html>
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "r4-hidden-page",
+        &[
+            (
+                ".pages/second.html",
+                r##"<!doctype html><html><body><script type="module" src="/second.js"></script></body></html>
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "second.js",
+                r##"import { read } from './shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "x-hidden-htm-upper",
+        &[
+            (
+                ".dev/SECOND.HTM",
+                r##"<!doctype html><html><body><script type="module">
+import { read } from '/shared.js';
+try { console.log('second read', read()); } catch (e) { console.log('caught second: ' + e.message.slice(0, 60)); }
+</script></body></html>
+"##,
+            ),
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { read } from './shared.js';
+console.log('main read', read());
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "shared.js",
+                r##"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return 7;
+});
+export function read() { return m(); }
+"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+        &[
+            "shared.js:2:8 solid/no-unused-signal",
+            "shared.js:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "r6-ext-js-noop-ts-bridge",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"console.log('js install ran');
+export {};
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-ext-jsx-noop-tsx-bridge",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.jsx",
+                r##"console.log('jsx install ran');
+export {};
+"##,
+            ),
+            (
+                "install.tsx",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-ext-mjs-noop-ts-bridge",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.mjs",
+                r##"console.log('mjs install ran');
+export {};
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-ext-ts-noop-js-bridge",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "install.ts",
+                r##"console.log('ts install ran');
+export {};
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-explicit-js-from-jsx",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install.js';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"console.log('js install ran');
+export {};
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-explicit-js-from-tsx",
+        &[
+            (
+                "entry.tsx",
+                r##"import './install.js';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.tsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.js",
+                r##"console.log('js install ran');
+export {};
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "tsconfig.json",
+                r##"{"compilerOptions":{"target":"ESNext","module":"ESNext","moduleResolution":"bundler","jsx":"preserve","jsxImportSource":"solid-js","strict":true,"noEmit":true}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.tsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.tsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-dir-index",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install/index.js",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "install.jsx",
+                r##"console.log('jsx install ran');
+export {};
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "r6-dir-index-rev",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install/index.js",
+                r##"console.log('dir install ran');
+export {};
+"##,
+            ),
+            (
+                "install.jsx",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "x-two-index",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install/index.js",
+                r##"console.log('js install ran');
+export {};
+"##,
+            ),
+            (
+                "install/index.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "x-json-and-ts",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.json",
+                r##"{"a":1}
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "x-one-ext",
+        &[
+            (
+                "entry.jsx",
+                r##"import './install';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+const m = createMemo(() => {
+  setCount(1);
+  return count();
+});
+try { console.log('memo', m()); } catch (e) { console.log('caught: ' + e.message.slice(0, 60)); }
+setTimeout(() => console.log('count after', count()), 50);
+"##,
+            ),
+            (
+                "index.html",
+                r##"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"##,
+            ),
+            (
+                "install.ts",
+                r##"import { enableExternalSource } from 'solid-js';
+enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });
+console.log('bridge installed');
+"##,
+            ),
+            (
+                "package.json",
+                r##"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"##,
+            ),
+            (
+                "solid-check.json",
+                r##"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"##,
+            ),
+            (
+                "vite.config.js",
+                r##"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"##,
+            ),
+        ],
+        &[],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+];
+
+/// Review 13 of lane B: each fixture and control answers as pinned ([`REVIEW13_FIXTURES`]):
+/// `main`'s report kept where another page may load the module without the bridge (R13-1) and
+/// where Vite may load another file than the installer the resolver found (R13-2); the
+/// withdrawal kept where the specifier names one file (`x-one-ext`, a file before a directory's
+/// index: `r6-dir-index-rev`).
+#[cfg(unix)]
+#[test]
+fn review13_fixtures_and_controls() {
+    let mut wrong = Vec::new();
+    for (name, files, expected, _) in REVIEW13_FIXTURES {
+        let got = review11(&format!("r13-{name}"), files, false);
+        if got != *expected {
+            wrong.push(format!("{name}: {got:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Review 13 of lane B, the Babel invariant (review 11, B8): with a Babel configuration every
+/// review 13 fixture gives `main`'s output.
+#[cfg(unix)]
+#[test]
+fn review13_babel_gives_main_output() {
+    let mut wrong = Vec::new();
+    for (name, files, _, main) in REVIEW13_FIXTURES {
+        let got = review11(&format!("r13b-{name}"), files, true);
+        if got != *main {
+            wrong.push(format!("{name}: {got:?}, main {main:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+// review13:end

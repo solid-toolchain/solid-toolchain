@@ -586,7 +586,10 @@ impl<R: Resolver> Waves<'_, R> {
     /// project request ([`Routes::first`], hoisted: Solid's own entries before it run no
     /// project code) leads, through files of the project, to the module evaluated first,
     /// whose leading install ([`Routes::installs`]) is it; and no other module of the project
-    /// reaches a hook (one may remove or replace it). Anything else: none (`main`'s answer).
+    /// reaches a hook (one may remove or replace it). Review 13 of lane B: no other HTML file
+    /// is under the root, hidden or gitignored included (R13-1, [`another_page`]), and each
+    /// step's specifier names one file under any extension order (R13-2, [`names_one_file`]).
+    /// Anything else: none (`main`'s answer).
     fn leading(
         &self,
         pages: &[(String, Vec<Script>)],
@@ -629,6 +632,12 @@ impl<R: Resolver> Waves<'_, R> {
         if records.iter().any(|record| record.realm) {
             return Premises::NONE;
         }
+        // Review 13 of lane B, R13-1: Vite serves a page in a hidden or gitignored directory
+        // too (the walk of `pages` skips both): only where no other HTML file is under the root
+        // is this page the program's one.
+        if another_page(Path::new(self.root_name), page) {
+            return Premises::NONE;
+        }
         let Some(Script::Src(first)) = scripts.first() else {
             return Premises::NONE;
         };
@@ -655,7 +664,13 @@ impl<R: Resolver> Waves<'_, R> {
                 return Premises::NONE;
             }
             match self.resolver.resolve_now(&at, specifier, &lookup) {
-                Resolution::File(target) if !target.contains("/node_modules/") => at = target,
+                // Review 13 of lane B, R13-2: the file Vite loads, only where the specifier
+                // names one file under any extension order.
+                Resolution::File(target)
+                    if !target.contains("/node_modules/") && names_one_file(specifier, &target) =>
+                {
+                    at = target;
+                }
                 _ => return Premises::NONE,
             }
         }
@@ -1184,6 +1199,92 @@ fn pages(root: &Path) -> Vec<(String, Vec<Script>)> {
     }
     pages.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     pages
+}
+
+/// Review 13 of lane B, R13-1: whether a file under `root` other than `page` may be a page Vite
+/// serves: an HTML file (`.html`, `.htm`, `.xhtml`, `.xht`, any case) anywhere under the root,
+/// hidden and gitignored paths included (`node_modules` and `.git` skipped: Vite's
+/// `server.fs.deny` refuses `.git`), or a symlinked directory (not walked: unknown). Names
+/// alone, no file read.
+fn another_page(root: &Path, page: &str) -> bool {
+    for entry in ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+    {
+        solid_kernel::work::tick();
+        let Ok(entry) = entry else {
+            return true;
+        };
+        if entry.path_is_symlink() && entry.path().is_dir() {
+            return true;
+        }
+        let path = entry.path();
+        let html = path.extension().is_some_and(|extension| {
+            ["html", "htm", "xhtml", "xht"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        if html
+            && !entry.file_type().is_some_and(|kind| kind.is_dir())
+            && normalize_path(&path.to_string_lossy()) != page
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Review 13 of lane B, R13-2: whether `specifier`, which the project's resolver resolves to
+/// `target`, names that one file under Vite's resolution too, whatever its `resolve.extensions`
+/// order (`.mjs, .js, .mts, .ts, .jsx, .tsx, .json` by default; the resolver's own is
+/// TypeScript first): the specifier names the file whole, or it names `<base>` and exactly one
+/// file `<base>` or `<base>.<extension>` exists (Vite and the resolver both try a file before a
+/// directory), or none does and the directory `<base>` holds exactly one `index.<extension>`
+/// and no `package.json`. Anything else (a `.js` read as `.ts`, a package's entry): no.
+fn names_one_file(specifier: &str, target: &str) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "mjs", "js", "mts", "ts", "jsx", "tsx", "json", "cjs", "cts", "tsrx", "d.ts", "node",
+        "wasm",
+    ];
+    let tail = specifier.rsplit('/').next().unwrap_or(specifier);
+    let Some((directory, name)) = target.rsplit_once('/') else {
+        return false;
+    };
+    if tail == name {
+        return true;
+    }
+    let count = |base: &str| {
+        EXTENSIONS
+            .iter()
+            .filter(|extension| Path::new(&format!("{base}.{extension}")).is_file())
+            .count()
+    };
+    let plain = !tail.is_empty() && tail != "." && tail != "..";
+    if plain
+        && name
+            .strip_prefix(tail)
+            .is_some_and(|rest| rest.starts_with('.'))
+    {
+        let base = format!("{directory}/{tail}");
+        return usize::from(Path::new(&base).is_file()) + count(&base) == 1;
+    }
+    let directory_name = directory.rsplit('/').next().unwrap_or(directory);
+    if name.starts_with("index.") && (!plain || tail == directory_name) {
+        let Some(parent) = directory.rsplit_once('/').map(|(parent, _)| parent) else {
+            return false;
+        };
+        let file_level = if plain {
+            let base = format!("{parent}/{tail}");
+            Path::new(&base).is_file() || count(&base) > 0
+        } else {
+            false
+        };
+        return !file_level
+            && !Path::new(&format!("{directory}/package.json")).exists()
+            && count(&format!("{directory}/index")) == 1;
+    }
+    false
 }
 
 /// The scripts of the page at `page` (`html`): every `<script>` element a browser meets, as
