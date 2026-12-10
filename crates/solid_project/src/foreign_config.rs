@@ -105,6 +105,53 @@ const INERT_PREFIXES: [&str; 19] = [
     "drizzle",
 ];
 
+/// The programs a command may hand a config of their own that moves no JavaScript module
+/// ([`command_targets`]): app shells (Tauri's, Capacitor's: their files are inert by name too),
+/// deploy hosts, and the system, Rust, container, version-control, archive and signing tools a
+/// CI job runs (`cargo -p`, `tar -c`, `security find-certificate -c`). Not a shell: `bash -c
+/// '…'` runs a command, whose words are read as the command's.
+const OTHER_PROGRAMS: [&str; 39] = [
+    "tauri",
+    "@tauri-apps/cli",
+    "cap",
+    "capacitor",
+    "@capacitor/cli",
+    "vercel",
+    "netlify",
+    "cargo",
+    "rustup",
+    "rustc",
+    "docker",
+    "podman",
+    "git",
+    "gh",
+    "python",
+    "python3",
+    "pip",
+    "tar",
+    "gzip",
+    "zip",
+    "unzip",
+    "ditto",
+    "curl",
+    "wget",
+    "ssh",
+    "rsync",
+    "make",
+    "cmake",
+    "go",
+    "security",
+    "codesign",
+    "xcrun",
+    "shasum",
+    "sha256sum",
+    "dpkg",
+    "apt-get",
+    "brew",
+    "psql",
+    "kubectl",
+];
+
 /// The packages whose import makes a code file a bundler's driver: its `plugins`, aliases and
 /// options are read as a config's.
 const BUNDLERS: &[&str] = &[
@@ -155,6 +202,13 @@ pub(crate) struct ConfigRead {
     /// config never spells whole (`'R' + 'ow.jsx'`, `'Row'`) still names the module
     /// (review 4).
     pub(crate) strings: Vec<String>,
+    /// The Jest presets it names by a package's name (`preset: "team-jest"`): one the
+    /// repository holds (a workspace package) is read nowhere, so the walk opens the world on it
+    /// ([`crate::foreign_props`]); an installed package's is out of the premise.
+    pub(crate) presets: Vec<String>,
+    /// The TypeScript configs it hands a runner by path (Playwright's `tsconfig: './x.json'`),
+    /// as written (from the config's directory): each is read as a TypeScript config.
+    pub(crate) tsconfigs: Vec<String>,
 }
 
 /// The code config at `path` (`text`) read: `None` when it opens the world (it does not
@@ -180,10 +234,10 @@ pub(crate) fn config_read(path: &str, text: &str, selected: bool) -> Option<Conf
         .with_build_nodes(false)
         .build(&module.program)
         .semantic;
-    let strings = read_program(&module.program, semantic.scoping(), path)?;
+    let read = read_program(&module.program, semantic.scoping(), path)?;
     Some(ConfigRead {
         keys: alias_keys(&module.program),
-        strings,
+        ..read
     })
 }
 
@@ -569,8 +623,9 @@ fn url_join(reference: &str, base: &str) -> Option<String> {
 }
 
 /// The config's checks: `None` when it opens the world, else the strings it builds
-/// ([`ConfigRead::strings`]). `path` is the config's (`__dirname`, `import.meta.url`).
-fn read_program(program: &Program<'_>, scoping: &Scoping, path: &str) -> Option<Vec<String>> {
+/// ([`ConfigRead::strings`]), the presets and the TypeScript configs it names (its alias keys
+/// left empty). `path` is the config's (`__dirname`, `import.meta.url`).
+fn read_program(program: &Program<'_>, scoping: &Scoping, path: &str) -> Option<ConfigRead> {
     // Each value import's local binding: its source and the name imported.
     let mut imports: FxHashMap<SymbolId, (&str, &str)> = FxHashMap::default();
     for statement in &program.body {
@@ -621,10 +676,17 @@ fn read_program(program: &Program<'_>, scoping: &Scoping, path: &str) -> Option<
         directory: if directory.is_empty() { "/" } else { directory },
         open: false,
         strings: Vec::new(),
+        presets: Vec::new(),
+        tsconfigs: Vec::new(),
         building: 0,
     };
     keys.visit_program(program);
-    (!keys.open).then_some(keys.strings)
+    (!keys.open).then_some(ConfigRead {
+        keys: Vec::new(),
+        strings: keys.strings,
+        presets: keys.presets,
+        tsconfigs: keys.tsconfigs,
+    })
 }
 
 /// The functions and classes a config declares (a `function`, a `class`, a `const` holding a
@@ -738,6 +800,9 @@ struct Keys<'p> {
     directory: &'p str,
     open: bool,
     strings: Vec<String>,
+    /// [`ConfigRead::presets`], [`ConfigRead::tsconfigs`].
+    presets: Vec<String>,
+    tsconfigs: Vec<String>,
     /// Inside a string being built (evaluated whole where it starts).
     building: u32,
 }
@@ -1340,12 +1405,18 @@ impl<'a> Visit<'a> for Keys<'_> {
             Some("babel" | "inject" | "moduleNameMapper") => self.open = true,
             // Jest's `preset` names a file of options (a `moduleNameMapper`) the walk does not
             // read (review 6 B2): only a package's name (`ts-jest`, Nitro's `node-server`) is.
-            Some("preset")
-                if !matches!(self.eval(&it.value, 0),
-                    Some(Value::Text(preset)) if !preset_is_path(&preset)) =>
-            {
-                self.open = true;
-            }
+            Some("preset") => match self.eval(&it.value, 0) {
+                Some(Value::Text(preset)) if !preset_is_path(&preset) => {
+                    self.presets.push(preset);
+                }
+                _ => self.open = true,
+            },
+            // Playwright's `tsconfig` (review 7 N2): a TypeScript config read for the tests'
+            // `paths`, by path; anything else is not read.
+            Some("tsconfig") => match self.eval(&it.value, 0) {
+                Some(Value::Text(tsconfig)) => self.tsconfigs.push(tsconfig),
+                _ => self.open = true,
+            },
             // `configFile: false`: no config file read.
             Some("configFile")
                 if matches!(it.value.without_parentheses(),
@@ -1375,6 +1446,7 @@ impl<'a> Visit<'a> for Keys<'_> {
                             | "inject"
                             | "moduleNameMapper"
                             | "preset"
+                            | "tsconfig"
                             | "projects"
                             | "workspace"
                             | "extends"
@@ -1440,6 +1512,7 @@ impl<'a> Visit<'a> for Keys<'_> {
                                     | "babel"
                                     | "inject"
                                     | "preset"
+                                    | "tsconfig"
                                     | "projects"
                                     | "workspace"
                                     | "extends"
@@ -1668,25 +1741,32 @@ impl<'a> Visit<'a> for Keys<'_> {
 
 /// Whether a manifest the walk reads (`name`, `text`) opens the world: a `package.json` that
 /// mentions Babel outside its dependency lists (a `babel` field, a `babel-jest` transform, a
-/// `babel` command: Babel is detected, never modelled) or names Jest's `moduleNameMapper`.
-/// Babel's own config files open it by their names (`foreign_props::Listing::opens`).
+/// `babel` command: Babel is detected, never modelled), names Jest's `moduleNameMapper`, or whose
+/// `jest` options the walk does not read ([`jest_opens`]). A text with a `\u` escape is read
+/// decoded (`"pre\u0073et"` is Jest's `preset`, review 7 N1); one that then does not parse opens
+/// it. Babel's own config files open it by their names (`foreign_props::Listing::opens`).
 pub(crate) fn manifest_opens(name: &str, text: &str) -> bool {
     if name != "package.json" {
         return false;
     }
+    let decoded;
+    let text = if text.contains("\\u") {
+        let Some(value) = parse_jsonc(text) else {
+            return true;
+        };
+        decoded = value.to_string();
+        decoded.as_str()
+    } else {
+        text
+    };
     if text.contains("moduleNameMapper") {
         return true;
     }
-    // Jest's `preset` (in its `jest` key) naming a file: its options are not read (review 6 B2).
-    if text.contains("preset") {
+    if text.contains("jest") {
         let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
             return true;
         };
-        if let Some(preset) = manifest.get("jest").and_then(|jest| jest.get("preset"))
-            && !preset
-                .as_str()
-                .is_some_and(|preset| !preset_is_path(preset))
-        {
+        if manifest.get("jest").is_some_and(jest_opens) {
             return true;
         }
     }
@@ -1714,78 +1794,315 @@ pub(crate) fn manifest_opens(name: &str, text: &str) -> bool {
     mentions_babel(&serde_json::Value::Object(manifest).to_string())
 }
 
-/// The files a `package.json`'s scripts hand a tool as its config (`--config X`, `--config=X`,
-/// `-c X`) or a runtime as code to run first (`--require`, `-r`, `--import`, `--loader`,
-/// `--experimental-loader`), as written (relative to the manifest's directory). A command whose
-/// program is a tool whose configs are never read ([`INERT_PREFIXES`]) is passed over.
-pub(crate) fn manifest_named_configs(text: &str) -> Vec<String> {
+/// Whether a `package.json`'s `jest` options (`jest`) name options the walk does not read: a
+/// `preset` that is no package's name (a file, review 6 B2) or not a string, or `projects` that
+/// are not inline objects (a config's path or a directory, review 7 N1), at any depth of inline
+/// projects.
+fn jest_opens(jest: &serde_json::Value) -> bool {
+    if let Some(preset) = jest.get("preset")
+        && !preset
+            .as_str()
+            .is_some_and(|preset| !preset_is_path(preset))
+    {
+        return true;
+    }
+    match jest.get("projects") {
+        None => false,
+        Some(serde_json::Value::Array(projects)) => projects
+            .iter()
+            .any(|project| !project.is_object() || jest_opens(project)),
+        Some(_) => true,
+    }
+}
+
+/// The Jest presets a `package.json` names by a package's name (its `jest`'s `preset`, and its
+/// inline projects'), decoded: each must be a package the repository does not hold
+/// ([`ConfigRead::presets`]).
+pub(crate) fn manifest_presets(text: &str) -> Vec<String> {
+    fn presets(jest: &serde_json::Value, out: &mut Vec<String>) {
+        if let Some(preset) = jest.get("preset").and_then(serde_json::Value::as_str) {
+            out.push(preset.to_owned());
+        }
+        for project in jest
+            .get("projects")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            presets(project, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(jest) = parse_jsonc(text)
+        .as_ref()
+        .and_then(|manifest| manifest.get("jest"))
+    {
+        presets(jest, &mut out);
+    }
+    out
+}
+
+/// What commands (a `package.json`'s scripts, a CI job's) hand their tools by path or by name
+/// ([`command_targets`]), as written.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Commands {
+    /// The files handed a tool as its config (`--config X`, `--config=X`, `-c X`,
+    /// `--config-dir`, Jest's `--preset ./x.json` and `--projects x.json`) or a runtime as code
+    /// to run first (`--require`, `-r`, `--import`, `--loader`, `--experimental-loader`): each
+    /// must be a config the walk reads.
+    pub(crate) configs: Vec<String>,
+    /// The files or directories handed a tool as its TypeScript config (`--project`, `--tsconfig`,
+    /// a TypeScript compiler's `-p`, ts-node's `-P`): each is read as one.
+    pub(crate) tsconfigs: Vec<String>,
+    /// Jest presets named by a package's name (`--preset team-jest`) ([`ConfigRead::presets`]).
+    pub(crate) presets: Vec<String>,
+    /// A config handed inline (`--config '{"rootDir": …}'`): not read, so the world is open.
+    pub(crate) inline: bool,
+}
+
+/// The files a `package.json`'s scripts hand their tools ([`command_targets`] of each script).
+pub(crate) fn manifest_named_configs(text: &str) -> Commands {
+    let mut commands = Commands::default();
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
+        return commands;
     };
     let Some(scripts) = manifest
         .get("scripts")
         .and_then(serde_json::Value::as_object)
     else {
-        return Vec::new();
+        return commands;
     };
-    let mut named = Vec::new();
     for script in scripts.values().filter_map(serde_json::Value::as_str) {
-        for command in script.split(['&', '|', ';']) {
-            let words: Vec<&str> = command
-                .split_whitespace()
-                .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-                .collect();
-            // The command's program: past variable assignments and runners (`npx`, `pnpm
-            // exec`, `cross-env`).
-            let program = words
-                .iter()
-                .find(|word| {
-                    !word.contains('=')
-                        && !matches!(
-                            **word,
-                            "npx"
-                                | "pnpm"
-                                | "yarn"
-                                | "npm"
-                                | "bunx"
-                                | "exec"
-                                | "dlx"
-                                | "run"
-                                | "cross-env"
-                                | "env"
-                                | "--"
-                        )
-                })
-                .map(|word| word.rsplit('/').next().unwrap_or(word));
-            // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`). Only the
-            // program counts: a file named after one (`vite --config release.config.mjs`) is
-            // read in full (review 4).
-            if program.is_some_and(|program| INERT_PREFIXES.contains(&program)) {
-                continue;
+        command_targets(script, &mut commands);
+    }
+    commands
+}
+
+/// What the commands of `script` (split at `&`, `|`, `;`) hand their tools ([`Commands`]), as
+/// written. A command whose program is a tool whose configs are never read ([`INERT_PREFIXES`])
+/// is passed over. A value that names nothing (empty, a flag, a shell or CI variable) is no
+/// target.
+pub(crate) fn command_targets(script: &str, out: &mut Commands) {
+    for command in script.split(['&', '|', ';']) {
+        let words: Vec<&str> = command
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
+            .collect();
+        // The command's program: past variable assignments, runners (`npx`, `pnpm exec`,
+        // `cross-env`) and their flags (`npx --yes`), a package's version (`@tauri-apps/cli@2`)
+        // aside; a scoped package by its full name, a path by its last segment.
+        let program = words
+            .iter()
+            .find(|word| {
+                !word.contains('=')
+                    && !word.starts_with('-')
+                    && !matches!(
+                        **word,
+                        "npx"
+                            | "pnpm"
+                            | "yarn"
+                            | "npm"
+                            | "bunx"
+                            | "exec"
+                            | "dlx"
+                            | "run"
+                            | "cross-env"
+                            | "env"
+                    )
+            })
+            .map(|word| {
+                let unversioned = match word.char_indices().skip(1).find(|&(_, c)| c == '@') {
+                    Some((at, _)) => &word[..at],
+                    None => word,
+                };
+                if unversioned.starts_with('@') {
+                    unversioned
+                } else {
+                    unversioned.rsplit('/').next().unwrap_or(unversioned)
+                }
+            });
+        // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`), or a program's that
+        // builds no JavaScript module ([`OTHER_PROGRAMS`]: Tauri's shell, Cargo, Docker, a shell
+        // or archive tool). Only the program counts: a file named after one (`vite --config
+        // release.config.mjs`) is read in full (review 4).
+        if program.is_some_and(|program| {
+            INERT_PREFIXES.contains(&program) || OTHER_PROGRAMS.contains(&program)
+        }) {
+            continue;
+        }
+        // A runtime's preload flags; a TypeScript compiler's project flag.
+        let runtime = matches!(
+            program,
+            Some("node" | "tsx" | "ts-node" | "bun" | "vite-node" | "nodemon")
+        );
+        let compiler = matches!(
+            program,
+            Some("tsc" | "vue-tsc" | "tsc-alias" | "tsc-watch" | "ttsc" | "tspc" | "tsgo")
+        );
+        #[derive(Clone, Copy)]
+        enum Flag {
+            Config,
+            Preset,
+            Projects,
+            Tsconfig,
+        }
+        let flag = |word: &str| match word {
+            "--config" | "-c" | "--config-dir" => Some(Flag::Config),
+            "--require" | "-r" | "--import" | "--loader" | "--experimental-loader" if runtime => {
+                Some(Flag::Config)
             }
-            // A runtime's preload flags; any program's config flags.
-            let runtime = matches!(
-                program,
-                Some("node" | "tsx" | "ts-node" | "bun" | "vite-node" | "nodemon")
-            );
-            let flag = |word: &str| match word {
-                "--config" | "-c" | "--config-dir" => true,
-                "--require" | "-r" | "--import" | "--loader" | "--experimental-loader" => runtime,
-                _ => false,
-            };
-            let mut words = words.into_iter();
-            while let Some(word) = words.next() {
-                if flag(word) {
-                    named.extend(words.next().map(str::to_owned));
-                } else if let Some((name, value)) = word.split_once('=')
-                    && flag(name)
+            "--preset" => Some(Flag::Preset),
+            "--projects" => Some(Flag::Projects),
+            "--project" | "--tsconfig" => Some(Flag::Tsconfig),
+            "-p" if compiler => Some(Flag::Tsconfig),
+            "-P" if program == Some("ts-node") => Some(Flag::Tsconfig),
+            _ => None,
+        };
+        let mut take = |flag: Flag, value: &str| {
+            if value.is_empty() || value.starts_with('-') || value.contains('$') {
+                return;
+            }
+            match flag {
+                Flag::Config if value == "{" || value.starts_with("{\"") => out.inline = true,
+                Flag::Config | Flag::Projects => out.configs.push(value.to_owned()),
+                Flag::Preset if preset_is_path(value) => out.configs.push(value.to_owned()),
+                Flag::Preset => out.presets.push(value.to_owned()),
+                Flag::Tsconfig => out.tsconfigs.push(value.to_owned()),
+            }
+        };
+        let mut words = words.into_iter();
+        while let Some(word) = words.next() {
+            if let Some(found) = flag(word) {
+                take(found, words.next().unwrap_or(""));
+            } else if let Some((name, value)) = word.split_once('=')
+                && let Some(found) = flag(name)
+            {
+                take(found, value);
+            }
+        }
+    }
+}
+
+/// What a CI service's config (`.gitlab-ci.yml`, `.travis.yml`, a GitHub workflow or action, …:
+/// `foreign_props::ci_file`) hands the tools its jobs run ([`ci_read`]).
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct CiRead {
+    /// What its commands hand their tools, as written (from the repository's root, or a
+    /// directory of [`CiRead::directories`]).
+    pub(crate) commands: Commands,
+    /// The directories its jobs change to (`cd X`, `working-directory: X`), as written from the
+    /// root: a command's path may be written from one.
+    pub(crate) directories: Vec<String>,
+    /// The YAML files it may include (GitLab's `include: local:`, Travis's `import:`: any
+    /// scalar naming a `.yml` or `.yaml` file, but a URL), as written from the root: each is
+    /// read as a CI config too.
+    pub(crate) includes: Vec<String>,
+}
+
+/// A CI config (`text`) read line by line, as YAML scalars (a job's `script:` item, a `run: |`
+/// block's line, a quoted string): every command line is read as a `package.json` script is
+/// ([`command_targets`]), a line ending in `\` or in a flag that takes a value continued by the
+/// next. `None` (open) when it mentions Babel (detected, never modelled) or includes files by a
+/// glob (`include: 'ci/*.yml'`), which the walk does not expand.
+pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
+    if mentions_babel(text) {
+        return None;
+    }
+    let mut read = CiRead::default();
+    // The key of the last line holding a key and no value (a block's), and its indentation: a
+    // list item under `include:` is an include.
+    let mut block: (usize, String) = (0, String::new());
+    let mut pending = String::new();
+    for line in text.lines() {
+        solid_kernel::work::tick();
+        let indent = line.len() - line.trim_start().len();
+        let mut rest = line.trim();
+        let item = rest.starts_with("- ") || rest == "-";
+        if item {
+            rest = rest[1..].trim_start();
+        }
+        // `key: value` (a key with no space, a `:` then a space or the end): the value.
+        let mut key = "";
+        if let Some((name, value)) = rest.split_once(':')
+            && !name.is_empty()
+            && !name.contains(char::is_whitespace)
+            && !name.starts_with(['"', '\'', '{', '['])
+            && (value.is_empty() || value.starts_with(char::is_whitespace))
+        {
+            key = name;
+            rest = value.trim();
+            if rest.is_empty() {
+                block = (indent, name.to_owned());
+            }
+        }
+        if !item && key.is_empty() && indent <= block.0 {
+            block = (indent, String::new());
+        }
+        // A block scalar's indicator (`|`, `>-`, `|2`) starts a value on the lines below.
+        let block_scalar = rest.starts_with(['|', '>'])
+            && rest[1..]
+                .chars()
+                .all(|c| matches!(c, '-' | '+') || c.is_ascii_digit());
+        let value = if block_scalar { "" } else { rest }
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        let included = matches!(key, "local" | "include" | "import")
+            || (item && key.is_empty() && indent > block.0 && block.1 == "include");
+        if (value.ends_with(".yml") || value.ends_with(".yaml")) && !value.contains("://") {
+            if included && value.contains('*') {
+                return None;
+            }
+            if !value.contains('*') && !value.contains('$') {
+                read.includes.push(value.trim_start_matches('/').to_owned());
+            }
+        }
+        if matches!(key, "working-directory" | "working_directory") && !value.is_empty() {
+            read.directories.push(value.to_owned());
+        }
+        // The command line, joined with the ones it continues.
+        if !pending.is_empty() {
+            pending.push(' ');
+        }
+        pending.push_str(value.trim_end_matches('\\'));
+        let last = value.split_whitespace().next_back().unwrap_or("");
+        if value.ends_with('\\')
+            || matches!(
+                last,
+                "--config"
+                    | "-c"
+                    | "--config-dir"
+                    | "--preset"
+                    | "--projects"
+                    | "--project"
+                    | "--tsconfig"
+                    | "-p"
+                    | "-P"
+                    | "--require"
+                    | "-r"
+                    | "--import"
+                    | "--loader"
+                    | "--experimental-loader"
+            )
+        {
+            continue;
+        }
+        let command = std::mem::take(&mut pending);
+        command_targets(&command, &mut read.commands);
+        for part in command.split(['&', '|', ';']) {
+            let mut words = part.split_whitespace();
+            if words.next() == Some("cd")
+                && let Some(directory) = words.next()
+            {
+                let directory = directory.trim_matches(|c| c == '"' || c == '\'');
+                if !directory.is_empty() && !directory.starts_with('-') && !directory.contains('$')
                 {
-                    named.push(value.to_owned());
+                    read.directories.push(directory.to_owned());
                 }
             }
         }
     }
-    named
+    command_targets(&pending, &mut read.commands);
+    Some(read)
 }
 
 /// The alias keys and path patterns a manifest declares: `compilerOptions.paths` (a

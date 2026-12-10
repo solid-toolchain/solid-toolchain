@@ -340,9 +340,12 @@ impl Server {
                 })
                 // Every creation and removal, for directories: a folder moved into or out of
                 // the workspace is one event, for the folder (its configs change the coverage).
+                // And every edit in place: the cross-module props fact reads a page of any name
+                // by its text (`solid_project::reads_on_disk`, review 7 B1: a `.page` or
+                // `.shtml` edited may start or stop being one).
                 .chain([FileSystemWatcher {
                     glob_pattern: GlobPattern::String("**/*".to_owned()),
-                    kind: Some(WatchKind::Create | WatchKind::Delete),
+                    kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
                 }])
                 .collect(),
             };

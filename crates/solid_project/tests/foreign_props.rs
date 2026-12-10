@@ -3148,3 +3148,463 @@ fn reads_on_disk_reads_no_ancestor_as_inert() {
         "/srv/test-results/app/other.shtml"
     ));
 }
+
+/// Review 7, under the repo-visible premise (owner ruling 2026-12-10): callers come only from
+/// what the repository's own toolchain sees. B2: a CI config's job hands Jest a config (GitLab,
+/// a GitLab `include: local:`, Travis, a GitHub workflow); N1: Jest options the manifest hides
+/// (an escaped key, `projects`, `--preset`, a workspace package's preset); N2: Playwright's
+/// `tsconfig`; N4: an HTML character reference in a handler, a page's script inserting HTML; a
+/// Babel mention in a page found by its text. Each probe keeps the report; each control shows
+/// the closed world stays closed.
+#[test]
+fn review_7_repo_visible_callers_keep_the_report() {
+    let mapper = r#"{ "rootDir": "..", "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#;
+    let options = ("ci/options.json", mapper);
+    let plain_jest = (
+        "jest.config.mjs",
+        "export default { testEnvironment: 'jsdom' };\n",
+    );
+    let manifest =
+        |extra: &str| format!(r#"{{ "name": "app", "private": true, "type": "module"{extra} }}"#);
+    // B2.
+    let gitlab = "unit:\n  script: \"npx jest --config ci/options.json\"\n";
+    let gitlab_list = "unit:\n  script:\n    - pnpm install\n    - npx jest -c ci/options.json\n";
+    let gitlab_include = "include:\n  - local: ci/unit.yml\n";
+    let gitlab_include_item = "include:\n  - 'ci/unit.yml'\n";
+    let gitlab_include_glob = "include:\n  - local: 'ci/*.yml'\n";
+    let travis = "language: node_js\nscript: \"npx jest --config ci/options.json\"\n";
+    let workflow = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx jest --config ci/options.json\n";
+    let workflow_block = "jobs:\n  test:\n    steps:\n      - run: |\n          npx jest \\\n            --config=ci/options.json\n";
+    let workflow_directory = "jobs:\n  test:\n    steps:\n      - run: npx jest --config ci/options.json\n        working-directory: web\n";
+    let workflow_cd =
+        "jobs:\n  test:\n    steps:\n      - run: cd web && npx jest --config ci/options.json\n";
+    let action = "runs:\n  using: composite\n  steps:\n    - run: npx jest --config ci/options.json\n      shell: bash\n";
+    let gitlab_plain = "unit:\n  script:\n    - npx jest --config jest.config.mjs\n    - npx eslint -c ci/options.json\n    - bash -c 'echo ok'\n    - cargo test -p core\n    - npx --yes @tauri-apps/cli@2 build --config ci/options.json\n";
+    let shell = "unit:\n  script:\n    - bash -c \"npx jest --config ci/options.json\"\n";
+    let inline_config =
+        manifest(r#", "scripts": { "test": "jest --config '{\"roots\":[\"<rootDir>/src\"]}'" }"#);
+    // N1.
+    // The backslash is in the manifest's text (`"pre\u0073et"`).
+    let escaped_key = manifest(&format!(
+        r#", "j{0}u0065st": {{ "pre{0}u0073et": "./ci/options.json" }}"#,
+        '\\'
+    ));
+    // A pattern's mapping: no text spells the module's name.
+    let escaped_mapper = manifest(&format!(
+        r#", "jest": {{ "moduleName{}u004dapper": {{ "^ui/(.*)$": "<rootDir>/src/$1" }} }}"#,
+        '\\'
+    ));
+    let projects_path = manifest(r#", "jest": { "projects": ["<rootDir>/ci/options.json"] }"#);
+    let projects_inline = manifest(r#", "jest": { "projects": [{ "displayName": "unit" }] }"#);
+    let projects_inline_preset =
+        manifest(r#", "jest": { "projects": [{ "preset": "./ci/options.json" }] }"#);
+    let script_preset = manifest(r#", "scripts": { "test": "jest --preset ./ci/options.json" }"#);
+    let script_preset_package = manifest(r#", "scripts": { "test": "jest --preset ts-jest" }"#);
+    let script_preset_workspace = manifest(r#", "scripts": { "test": "jest --preset team-jest" }"#);
+    let preset_workspace = manifest(r#", "jest": { "preset": "team-jest" }"#);
+    let team = r#"{ "name": "team-jest", "exports": { "./jest-preset": "./settings.json" } }"#;
+    let team_plain = r#"{ "name": "team-jest" }"#;
+    let config_workspace = "export default { preset: 'team-jest' };\n";
+    // N2.
+    let playwright =
+        |tsconfig: &str| format!("export default {{ testDir: 'e2e', tsconfig: {tsconfig} }};\n");
+    let playwright_path = playwright("'./ci/options.json'");
+    let playwright_computed = playwright("process.env.TSCONFIG");
+    let tsconfig_paths = r#"{ "compilerOptions": { "allowJs": true, "baseUrl": "..", "paths": { "ui": ["./src/Row.tsx"] } } }"#;
+    let tsconfig_plain = r#"{ "compilerOptions": { "strict": true } }"#;
+    let tsconfig_extends = r#"{ "extends": "./base.json" }"#;
+    let script_tsconfig =
+        manifest(r#", "scripts": { "e2e": "playwright test --tsconfig ci/options.json" }"#);
+    // N4.
+    let page = |body: &str| format!("<div id=\"app\"></div>\n{body}\n");
+    let handler = |code: &str| page(&format!("<button onclick=\"{code}\">go</button>"));
+    let decimal = handler("import&#40;'./src/' + 'R' + 'ow.tsx')");
+    let hexadecimal = handler("imp&#x6F;rt&#x28;'./src/' + 'R' + 'ow.tsx')");
+    let named = handler("import&lpar;'./src/' + 'R' + 'ow.tsx')");
+    let named_comment = handler("import&sol;&ast;x*/('./src/' + 'R' + 'ow.tsx')");
+    let handler_plain = handler("go&#40;)");
+    let inserted = page(
+        "<script type=\"application/json\" id=\"d\">{\"html\": \"<button onclick=\\\"import('/src/' + 'R' + 'ow.tsx')\\\">go</button>\"}</script>\n<script>\nconst data = JSON.parse(document.getElementById('d').textContent);\ndocument.body.insertAdjacentHTML('beforeend', data.html);\n</script>",
+    );
+    // The handler in a data attribute, its `(` a JavaScript escape (the backslash in the text).
+    let inner = page(&format!(
+        "<div id=\"t\" data-html=\"&lt;img src=x onerror=&quot;import{}u0028'./src/' + 'R' + 'ow.tsx')&quot;&gt;\"></div>\n<script type=\"module\">\nconst t = document.getElementById('t');\ndocument.body.innerHTML = JSON.parse('\"' + t.dataset.html + '\"');\n</script>",
+        '\\'
+    ));
+    // `document.write` runs the scripts it writes: whatever it writes.
+    let written = page("<script>\ndocument.write(atob('PHNjcmlwdD4='));\n</script>");
+    let parsed = page(
+        "<script type=\"application/json\" id=\"h\">{\"html\": \"<a href=\\\"javascript:import('./src/' + 'R' + 'ow.tsx')\\\">go</a>\"}</script>\n<script>\nconst html = JSON.parse(document.getElementById('h').textContent).html;\nconst d = new DOMParser().parseFromString(html, 'text/html');\ndocument.body.append(d.body.firstChild);\n</script>",
+    );
+    let script_plain =
+        page("<script>\ndocument.body.append(document.createElement('p'));\n</script>");
+    // Markup built of the page's own literals, no `import` spelled (a site's counters).
+    let inner_literal = page(
+        "<script>\nfetch('/stars').then((r) => r.json()).then((j) => { document.querySelector('[data-stars]').innerHTML = '<b>&nbsp;' + Number(j.count) + '</b>'; });\n</script>",
+    );
+    // Babel in a page found by its text.
+    let babel_comment = "<!-- Babel -->\n<div id=\"app\"></div>\n";
+    let mut wrong = Vec::new();
+    let cases: Vec<Case<'_>> = vec![
+        // B2
+        ("r7-gitlab", vec![(".gitlab-ci.yml", gitlab), options], 1),
+        (
+            "r7-gitlab-list",
+            vec![(".gitlab-ci.yml", gitlab_list), options],
+            1,
+        ),
+        (
+            "r7-gitlab-include",
+            vec![
+                (".gitlab-ci.yml", gitlab_include),
+                ("ci/unit.yml", gitlab),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r7-gitlab-include-item",
+            vec![
+                (".gitlab-ci.yml", gitlab_include_item),
+                ("ci/unit.yml", gitlab),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r7-gitlab-include-glob",
+            vec![(".gitlab-ci.yml", gitlab_include_glob)],
+            1,
+        ),
+        (
+            "r7-gitlab-include-plain",
+            vec![
+                (".gitlab-ci.yml", gitlab_include),
+                ("ci/unit.yml", "unit:\n  script: npm test\n"),
+                options,
+            ],
+            0,
+        ),
+        ("r7-travis", vec![(".travis.yml", travis), options], 1),
+        (
+            "r7-workflow",
+            vec![(".github/workflows/ci.yml", workflow), options],
+            1,
+        ),
+        (
+            "r7-workflow-block",
+            vec![(".github/workflows/ci.yaml", workflow_block), options],
+            1,
+        ),
+        (
+            "r7-workflow-directory",
+            vec![
+                (".github/workflows/ci.yml", workflow_directory),
+                ("web/ci/options.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "r7-workflow-cd",
+            vec![
+                (".github/workflows/ci.yml", workflow_cd),
+                ("web/ci/options.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "r7-action",
+            vec![(".github/actions/test/action.yml", action), options],
+            1,
+        ),
+        (
+            "r7-ci-babel",
+            vec![(".gitlab-ci.yml", "build:\n  script: npx babel src -d lib\n")],
+            1,
+        ),
+        (
+            "r7-ci-plain",
+            vec![(".gitlab-ci.yml", gitlab_plain), plain_jest, options],
+            0,
+        ),
+        ("r7-shell", vec![(".gitlab-ci.yml", shell), options], 1),
+        (
+            "r7-inline-config",
+            vec![("package.json", &inline_config)],
+            1,
+        ),
+        // N1
+        (
+            "r7-escaped-key",
+            vec![("package.json", &escaped_key), options],
+            1,
+        ),
+        (
+            "r7-escaped-mapper",
+            vec![("package.json", &escaped_mapper)],
+            1,
+        ),
+        (
+            "r7-projects-path",
+            vec![("package.json", &projects_path), options],
+            1,
+        ),
+        (
+            "r7-projects-inline",
+            vec![("package.json", &projects_inline)],
+            0,
+        ),
+        (
+            "r7-projects-inline-preset",
+            vec![("package.json", &projects_inline_preset), options],
+            1,
+        ),
+        (
+            "r7-script-preset",
+            vec![("package.json", &script_preset), options],
+            1,
+        ),
+        (
+            "r7-script-preset-package",
+            vec![("package.json", &script_preset_package)],
+            0,
+        ),
+        (
+            "r7-script-preset-workspace",
+            vec![
+                ("package.json", &script_preset_workspace),
+                ("packages/team-jest/package.json", team_plain),
+            ],
+            1,
+        ),
+        (
+            "r7-preset-exports",
+            vec![
+                ("package.json", &preset_workspace),
+                ("packages/team-jest/package.json", team),
+                ("packages/team-jest/settings.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "r7-preset-inert-directory",
+            vec![
+                ("package.json", &preset_workspace),
+                (".github/team-jest/package.json", team_plain),
+                (".github/team-jest/jest-preset.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "r7-config-preset-workspace",
+            vec![
+                ("jest.config.mjs", config_workspace),
+                ("packages/team-jest/package.json", team_plain),
+            ],
+            1,
+        ),
+        (
+            "r7-config-preset-package",
+            vec![("jest.config.mjs", config_workspace)],
+            0,
+        ),
+        // N2
+        (
+            "r7-playwright-tsconfig",
+            vec![
+                ("playwright.config.mjs", &playwright_path),
+                ("ci/options.json", tsconfig_paths),
+            ],
+            1,
+        ),
+        (
+            "r7-playwright-tsconfig-extends",
+            vec![
+                ("playwright.config.mjs", &playwright_path),
+                ("ci/options.json", tsconfig_extends),
+                ("ci/base.json", tsconfig_paths),
+            ],
+            1,
+        ),
+        (
+            "r7-playwright-tsconfig-computed",
+            vec![("playwright.config.mjs", &playwright_computed)],
+            1,
+        ),
+        (
+            "r7-playwright-tsconfig-plain",
+            vec![
+                ("playwright.config.mjs", &playwright_path),
+                ("ci/options.json", tsconfig_plain),
+            ],
+            0,
+        ),
+        (
+            "r7-script-tsconfig",
+            vec![
+                ("package.json", &script_tsconfig),
+                ("ci/options.json", tsconfig_paths),
+            ],
+            1,
+        ),
+        // N4
+        ("r7-reference-decimal", vec![("other.html", &decimal)], 1),
+        ("r7-reference-hex", vec![("other.html", &hexadecimal)], 1),
+        ("r7-reference-named", vec![("other.html", &named)], 1),
+        (
+            "r7-reference-comment",
+            vec![("other.html", &named_comment)],
+            1,
+        ),
+        (
+            "r7-reference-plain",
+            vec![("other.html", &handler_plain)],
+            0,
+        ),
+        ("r7-inserted-json", vec![("other.html", &inserted)], 1),
+        ("r7-inserted-inner", vec![("other.html", &inner)], 1),
+        ("r7-inserted-write", vec![("other.html", &written)], 1),
+        ("r7-inserted-parsed", vec![("other.html", &parsed)], 1),
+        ("r7-inserted-plain", vec![("other.html", &script_plain)], 0),
+        (
+            "r7-inserted-literal",
+            vec![("other.html", &inner_literal)],
+            0,
+        ),
+        // Babel
+        (
+            "r7-babel-page",
+            vec![("public/other.page", babel_comment)],
+            1,
+        ),
+        (
+            "r7-babel-html",
+            vec![("public/other.html", babel_comment)],
+            1,
+        ),
+        (
+            "r7-babel-no-markup",
+            vec![("NOTICE", "This product includes Babel.\n")],
+            0,
+        ),
+    ];
+    for (test, files, expected) in cases {
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 7 N1: a Jest preset named by a package installed as a link into the repository (a
+/// workspace package with no `package.json` name the walk reads) keeps the report; a link to
+/// a package outside the repository is an installed package's (out of the premise).
+#[cfg(unix)]
+#[test]
+fn a_preset_linked_into_the_repository_keeps_the_report() {
+    let manifest = r#"{ "name": "app", "private": true, "type": "module", "jest": { "preset": "team-jest" } }"#;
+    for (test, inside, expected) in [("r7-link-inside", true, 1), ("r7-link-outside", false, 0)] {
+        let fixture = Fixture::new(
+            test,
+            &[
+                ("src/Row.tsx", ROW),
+                ("src/App.tsx", APP),
+                ("package.json", manifest),
+                // What the preset holds is not read either way (its name aside).
+                ("tools/team/README.md", "# team\n"),
+            ],
+        );
+        let outside = std::env::temp_dir().join(format!("{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = if inside {
+            fixture.root.join("tools/team")
+        } else {
+            outside.clone()
+        };
+        std::fs::create_dir_all(fixture.root.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&target, fixture.root.join("node_modules/team-jest")).unwrap();
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "{test}"
+        );
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+}
+
+/// Review 7 B1: a page found by its text (any extension) edited or created in a live session
+/// moves the answer as a cold run's walk would, and hosts forward its edits
+/// (`reads_on_disk`).
+#[test]
+fn a_page_found_by_its_text_edited_on_disk_moves_the_answer() {
+    let names_row = "<div id=\"app\"></div>\n<script type=\"module\">\nimport { Row } from '/src/Row.tsx';\nconsole.log(Row);\n</script>\n";
+    let fixture = Fixture::new(
+        "r7-watch",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("public/other.page", "<div id=\"app\"></div>\n"),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    let reports = |project: &Project<Relative>| fixture.reported(project, "src/Row.tsx").len();
+    assert_eq!(reports(&project), 0);
+    let page = fixture.path("public/other.page");
+    assert!(solid_project::reads_on_disk(&page));
+    assert!(solid_project::reads_on_disk(
+        &fixture.path("views/page.view")
+    ));
+    assert!(solid_project::reads_on_disk(
+        &fixture.path("public/other.shtml")
+    ));
+    assert!(!solid_project::reads_on_disk(
+        &fixture.path("public/logo.png")
+    ));
+    assert!(!solid_project::reads_on_disk(
+        &fixture.path("docs/notes.md")
+    ));
+    // Edited in place: now a page.
+    fixture.write("public/other.page", names_row);
+    project.disk_changed(&[page.as_str()]);
+    assert_eq!(reports(&project), 1, "the edit in place is read as a page");
+    // Edited back: no page.
+    fixture.write("public/other.page", "<div id=\"app\"></div>\n");
+    project.disk_changed(&[page.as_str()]);
+    assert_eq!(reports(&project), 0, "the edit back is read");
+    // Created in an existing directory.
+    let created = fixture.path("public/new.page");
+    fixture.write("public/new.page", names_row);
+    project.disk_changed(&[created.as_str()]);
+    assert_eq!(reports(&project), 1, "the page created is read");
+    std::fs::remove_file(&created).unwrap();
+    project.disk_changed(&[created.as_str()]);
+    assert_eq!(reports(&project), 0);
+    // A Babel mention in markup, edited in.
+    fixture.write(
+        "public/other.page",
+        "<!-- Babel -->\n<div id=\"app\"></div>\n",
+    );
+    project.disk_changed(&[page.as_str()]);
+    assert_eq!(reports(&project), 1, "the Babel mention is read");
+    // A CI config created (a listed kind by its name) and edited in place.
+    fixture.write("public/other.page", "<div id=\"app\"></div>\n");
+    project.disk_changed(&[page.as_str()]);
+    assert_eq!(reports(&project), 0);
+    let ci = fixture.path(".gitlab-ci.yml");
+    assert!(solid_project::reads_on_disk(&ci));
+    fixture.write(".gitlab-ci.yml", "unit:\n  script: npm test\n");
+    fixture.write(
+        "ci/options.json",
+        r#"{ "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#,
+    );
+    project.disk_changed(&[ci.as_str(), fixture.path("ci/options.json").as_str()]);
+    assert_eq!(reports(&project), 0);
+    fixture.write(
+        ".gitlab-ci.yml",
+        "unit:\n  script: npx jest --config ci/options.json\n",
+    );
+    project.disk_changed(&[ci.as_str()]);
+    assert_eq!(reports(&project), 1, "the CI config's edit is read");
+}
