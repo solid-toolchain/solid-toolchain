@@ -5637,10 +5637,12 @@ fn review_7_probes() {
 /// not known `false` keeps base's report for another spelling (B3); a `prop:` or another
 /// spelling in any case, before or after, keeps a new report out where a server may print the
 /// markup (B1, B2); a `javascript:` URL in JSX, a spread or the page is code that may write any
-/// attribute (B4).
+/// attribute (B4). The `r11-…` probes are review 11's: a key repeated in one object literal
+/// keeps its first place with its last value (F1); a string spelling a `javascript:` URL
+/// anywhere is page code (F2), but an inert one as a URL's whole value (N1).
 #[test]
 fn review_8_probes() {
-    const NOT_BASE: [&str; 25] = [
+    const NOT_BASE: [&str; 36] = [
         "a3n-event-null-spread",
         "d1-nesting-input",
         "d2c-adds-control",
@@ -5671,9 +5673,24 @@ fn review_8_probes() {
         "r10-s6-ssr-null-same",
         "r10-t1c-upper-fn-alone",
         "r10-t2d-earlier-spelling-dom",
+        // Review 11: a client-only build's proven case replacement; a repeated key in one
+        // literal keeps its first place and takes the last value (F1: base's `onClick` report
+        // stands, the discarded `"x"`'s goes); the new reports where no other writer may
+        // write the name (an inert `javascript:void(0)` link is none: N1).
+        "r11-b1-dom-case",
+        "r11-j0-control",
+        "r11-j8-void0",
+        "r11-r4-static-after-unk",
+        "r11-r5-dup-static-around-unk",
+        "r11-r5d-dup-static-around-dom",
+        "r11-r6-deleg-dupkey-unk",
+        "r11-r6d-deleg-dupkey-dom",
+        "r11-r6n-deleg-later-null",
+        "r11-r8c-nested-later-dom",
+        "r11-u2-unk-later",
     ];
     // New reports the fixes keep: the gates are not vacuous.
-    const CONTROLS: [&str; 9] = [
+    const CONTROLS: [&str; 15] = [
         "d1-nesting-input",
         "d2c-adds-control",
         "lead-accessor-control",
@@ -5683,6 +5700,12 @@ fn review_8_probes() {
         "lead-nesting-input-visible",
         "r10-t1c-upper-fn-alone",
         "r10-t2d-earlier-spelling-dom",
+        "r11-j0-control",
+        "r11-j8-void0",
+        "r11-r4-static-after-unk",
+        "r11-r5-dup-static-around-unk",
+        "r11-r5d-dup-static-around-dom",
+        "r11-u2-unk-later",
     ];
     let probes: serde_json::Value = serde_json::from_str(include_str!("review8.json")).unwrap();
     let rules = [

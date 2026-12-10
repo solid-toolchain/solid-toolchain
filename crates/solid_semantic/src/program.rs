@@ -927,6 +927,9 @@ struct ModuleWalk<'s> {
     /// The bindings a handler attribute's value names (`onerror={handler}`): [`flags::DOM`]
     /// after the walk unless each is proven to hold a function ([`function_bindings`]).
     handlers: Vec<Option<oxc_semantic::SymbolId>>,
+    /// The string literals (by span start) that are a URL attribute's whole value and an inert
+    /// `javascript:` URL ([`inert_script_url`]): not code ([`spells_script_url`]).
+    inert_urls: rustc_hash::FxHashSet<u32>,
 }
 
 impl<'s> ModuleWalk<'s> {
@@ -945,6 +948,7 @@ impl<'s> ModuleWalk<'s> {
             ref_targets: Vec::new(),
             lets: Vec::new(),
             handlers: Vec::new(),
+            inert_urls: rustc_hash::FxHashSet::default(),
         }
     }
 
@@ -963,6 +967,17 @@ impl<'s> ModuleWalk<'s> {
                 self.handlers.push(symbol);
             }
             _ => self.dom(),
+        }
+    }
+
+    /// A URL's whole value that is a string and an inert `javascript:` URL
+    /// ([`inert_script_url`]): recorded so its string is no code.
+    fn inert_url(&mut self, value: &Expression<'_>) {
+        if let Expression::StringLiteral(literal) =
+            value.without_parentheses().get_inner_expression()
+            && inert_script_url(&literal.value.display().to_string())
+        {
+            self.inert_urls.insert(literal.span.start);
         }
     }
 
@@ -1306,6 +1321,26 @@ impl<'s> ModuleWalk<'s> {
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
+    /// A string spelling a `javascript:` URL anywhere (`"javascript:" + code`, a `const`, a
+    /// property write, an SVG `<set to>`): code the scan does not read (review 11 F2), but an
+    /// inert one as a URL's whole value ([`ModuleWalk::inert_urls`]).
+    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+        if !self.inert_urls.contains(&literal.span.start)
+            && match literal.value.as_str() {
+                Some(text) => spells_script_url(text),
+                None => spells_script_url(&literal.value.display().to_string()),
+            }
+        {
+            self.dom();
+        }
+    }
+
+    fn visit_template_element(&mut self, element: &oxc_ast::ast::TemplateElement<'a>) {
+        if spells_script_url(&element.value.raw) {
+            self.dom();
+        }
+    }
+
     // Types run nothing.
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
     fn visit_ts_interface_declaration(&mut self, _: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {}
@@ -1658,13 +1693,11 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             Some(name) if name.as_str().is_some_and(inline_handler_name) => {
                 self.handler_value(Some(&property.value));
             }
-            // A `javascript:` URL (`href: "javascript:…"`): code the scan does not read
-            // (review 10 B4).
-            Some(name)
-                if name.as_str().is_some_and(url_attribute)
-                    && spelled_key(&property.value).is_some_and(|text| script_url(&text)) =>
-            {
-                self.dom();
+            // An inert `javascript:` URL as a URL's whole value (`href: "javascript:;"`): no
+            // code (review 11 N1). Any other string spelling the scheme is code
+            // ([`ModuleWalk::visit_string_literal`]).
+            Some(name) if name.as_str().is_some_and(url_attribute) => {
+                self.inert_url(&property.value);
             }
             Some(_) => {}
             None => self.dom(),
@@ -1728,15 +1761,26 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             self.handler_value(value);
         }
         // A `javascript:` URL (`href="javascript:…"`): code the scan does not read, as an
-        // inline handler's (review 10 B4).
-        let spelled = match &attribute.value {
-            Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) => {
-                Some(literal.value.display().to_string())
+        // inline handler's (review 10 B4). A JSX string is markup (its character references
+        // may spell the scheme: [`script_url`]); an inert URL as the whole value is no code
+        // (review 11 N1); any other string spelling the scheme is code
+        // ([`ModuleWalk::visit_string_literal`]).
+        if url_attribute(local) {
+            match &attribute.value {
+                Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) => {
+                    let text = literal.value.display().to_string();
+                    if inert_script_url(&text) {
+                        self.inert_urls.insert(literal.span.start);
+                    } else if script_url(&text) {
+                        self.dom();
+                    }
+                }
+                _ => {
+                    if let Some(value) = value {
+                        self.inert_url(value);
+                    }
+                }
             }
-            _ => value.and_then(spelled_key),
-        };
-        if url_attribute(local) && spelled.is_some_and(|text| script_url(&text)) {
-            self.dom();
         }
         // `children={props.children}`: handed on as the receiver's own `children`.
         if name == Some("children")
@@ -1824,7 +1868,9 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
             if attribute.starts_with("on") {
                 marks |= unknown;
             }
-            if url_attribute(attribute) && value.is_some_and(script_url) {
+            if url_attribute(attribute)
+                && value.is_some_and(|value| script_url(value) && !inert_script_url(value))
+            {
                 marks |= unknown;
             }
         }
@@ -2002,9 +2048,52 @@ pub fn markup_runs_code(text: &str) -> bool {
                 || FRAMES.contains(&tag.name.as_str())
                 || tag.attributes.iter().any(|(attribute, value)| {
                     attribute.starts_with("on")
-                        || (url_attribute(attribute) && value.is_some_and(script_url))
+                        || (url_attribute(attribute)
+                            && value
+                                .is_some_and(|value| script_url(value) && !inert_script_url(value)))
                 })
         })
+}
+
+/// The bodies a `javascript:` URL runs nothing with (review 11 N1): matched exactly.
+const INERT_BODIES: [&str; 6] = ["", ";", "void(0)", "void 0", "void(0);", "void 0;"];
+
+/// Whether `value`, as a URL attribute's whole value, is an inert `javascript:` URL
+/// (`javascript:void(0)`, `javascript:;`): as the URL parser reads it, leading and trailing
+/// spaces and C0 controls dropped, tabs and newlines removed, the scheme in any case; the body
+/// exactly one of [`INERT_BODIES`] (a character reference or a `%` never is).
+pub fn inert_script_url(value: &str) -> bool {
+    let text: String = value
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    text.get(..11)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+        && INERT_BODIES.contains(&&text[11..])
+}
+
+/// Whether a JS string `text` spells a `javascript:` URL anywhere (tabs and newlines removed,
+/// any case), but where markup it holds closes an inert one (`href="javascript:;"`: the body
+/// one of [`INERT_BODIES`], then a quote or `>`): written as a URL, code a link or a form runs
+/// (review 11 F2). A string ending in the scheme (`"javascript:" + code`) is code.
+pub fn spells_script_url(text: &str) -> bool {
+    if !text.contains(':') {
+        return false;
+    }
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    text.match_indices("javascript:").any(|(at, scheme)| {
+        let rest = &text[at + scheme.len()..];
+        !INERT_BODIES.iter().any(|body| {
+            rest.strip_prefix(body)
+                .and_then(|after| after.chars().next())
+                .is_some_and(|end| matches!(end, '"' | '\'' | '`' | '>'))
+        })
+    })
 }
 
 /// Whether the attribute `name` (any spelling, any namespace) takes a URL a `javascript:` one
@@ -2637,6 +2726,14 @@ mod tests {
         assert_eq!(page_marks("<a href=\"/docs?a=1&b=2\">x</a>", &all).0, 0);
         assert_eq!(page_marks("<a title=\"javascript:x\">x</a>", &all).0, 0);
         assert!(markup_runs_code("<a href='javascript:x()'>x</a>"));
+        assert_eq!(
+            page_marks("<a href=\"javascript:void(0)\">x</a>", &all).0,
+            0
+        );
+        assert!(inert_script_url(" javascript:void(0) "));
+        assert!(inert_script_url("javascript:"));
+        assert!(!inert_script_url("javascript:void(0);x()"));
+        assert!(!inert_script_url("&#106;avascript:;"));
         for (source, dom) in [
             (
                 "export const A = () => <a href=\"javascript:x()\">x</a>;",
@@ -2659,10 +2756,58 @@ mod tests {
                 true,
             ),
             ("export const A = () => <a href=\"/docs\">x</a>;", false),
+            // Review 11 F2: any string spelling the scheme.
+            (
+                "export const A = () => <a href={\"javascript:\" + \"x()\"}>x</a>;",
+                true,
+            ),
+            (
+                "export const A = (p) => <a href={`javascript:${p.code}`}>x</a>;",
+                true,
+            ),
+            (
+                "const go = \"javascript:x()\";\nexport const A = () => <a href={go}>x</a>;",
+                true,
+            ),
+            (
+                "export const f = (a) => { a.href = \"javascript:x()\"; };",
+                true,
+            ),
+            (
+                "export const A = () => <svg><a><set attributeName=\"href\" to=\"javascript:x()\" /></a></svg>;",
+                true,
+            ),
+            (
+                "export const A = () => <a href={\"javascript:void(0)\" + \";x()\"}>x</a>;",
+                true,
+            ),
             (
                 "export const A = () => <a title=\"javascript:x()\">x</a>;",
+                true,
+            ),
+            (
+                "export const A = () => <a href=\"javascript:void(0)%3Bx()\">x</a>;",
+                true,
+            ),
+            // Review 11 N1: an inert URL as the whole value runs nothing.
+            (
+                "export const A = () => <a href=\"javascript:void(0)\">x</a>;",
                 false,
             ),
+            (
+                "export const A = () => <a href={\"JavaScript:;\"}>x</a>;",
+                false,
+            ),
+            (
+                "export const A = () => <a {...{ href: \"javascript:void 0\" }}>x</a>;",
+                false,
+            ),
+            (
+                "export const m = '<a href=\"javascript:void(0)\">x</a>';",
+                false,
+            ),
+            // Review 11 N2: a JS value's `&` is an ampersand.
+            ("export const o = { data: \"R&D\", src: \"a&b\" };", false),
         ] {
             let flags = scan_module(source, SourceType::jsx()).flags;
             assert_eq!(flags & flags::DOM != 0, dom, "{source}");

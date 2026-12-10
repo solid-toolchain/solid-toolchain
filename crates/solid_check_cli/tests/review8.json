@@ -1843,6 +1843,490 @@
    "solid-check.json": "{\"render\":{\"generate\":{\"dynamic\":[\"div\",\"a\",\"img\"]},\"hydratable\":false}}"
   }
  },
+ "r11-b1-dom-case": {
+  "base": [
+   "App.jsx:3 no-unused-signal",
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:3 no-unused-signal"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" title={label} {...{ TITLE: \"Save\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-b2-dom-case-babel": {
+  "base": [
+   "App.jsx:3 no-unused-signal",
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:3 no-unused-signal",
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" title={label} {...{ TITLE: \"Save\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "babel.config.json": "{\"presets\":[\"solid\"]}\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-j0-control": {
+  "base": [],
+  "expected": [
+   "App.jsx:3 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a href=\"/docs\">fix</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j1-concat": {
+  "base": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "expected": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a href={\"javascript:\" + \"void(document.getElementById('label').title='Save')\"}>fix</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j2-template-expr": {
+  "base": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "expected": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst code = \"void(document.getElementById('label').title='Save')\";\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a href={`javascript:${code}`}>fix</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j3-const": {
+  "base": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "expected": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst go = \"javascript:void(document.getElementById('label').title='Save')\";\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a href={go}>fix</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j4-svg-set": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><svg width=\"200\" height=\"50\"><a><set attributeName=\"href\" to=\"javascript:void(document.getElementById('label').title='Save')\" /><text y=\"20\">fix</text></a></svg></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j5-srcdoc": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><iframe srcdoc={\"<script>parent.document.getElementById('label').title='Save'</script>\"} /></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j6-prop-href": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nlet a;\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a ref={(el) => (a = el)}>fix</a></div>, document.getElementById(\"root\"));\na.href = \"javascript:void(document.getElementById('label').title='Save')\";\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j7-location": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div></div>, document.getElementById(\"root\"));\nlocation.href = \"javascript:void(document.getElementById('label').title='Save')\";\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j8-void0": {
+  "base": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "expected": [
+   "App.jsx:3 jsx-no-script-url",
+   "App.jsx:3 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a href=\"javascript:void(0)\">menu</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-j9-prop-colon": {
+  "base": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "expected": [
+   "App.jsx:3 jsx-no-script-url"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" title={() => \"Save\"}>x</div><a prop:href=\"javascript:void(document.getElementById('label').title='Save')\">fix</a></div>, document.getElementById(\"root\"));\n\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}"
+  }
+ },
+ "r11-r1-dupkey-after-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" {...{ title: \"a\", TITLE: \"x\", title: () => \"Save\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r1u-dupkey-after-unk": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" {...{ title: \"a\", TITLE: \"x\", title: () => \"Save\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r2-dupkey-lost-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" {...{ TITLE: \"x\", title: () => \"Save\", TITLE: \"y\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r2u-dupkey-lost-unk": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" {...{ TITLE: \"x\", title: () => \"Save\", TITLE: \"y\" }}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r3-ev-dupkey-lost-dom": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><img id=\"label\" src=\"data:,\" {...{ ONERROR: \"x\", onerror: () => 1, ONERROR: \"y\" }} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r3c-ev-plain": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><img id=\"label\" src=\"data:,\" {...{ onerror: () => 1 }} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r3u-ev-dupkey-lost-unk": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><img id=\"label\" src=\"data:,\" {...{ ONERROR: \"x\", onerror: () => 1, ONERROR: \"y\" }} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r4-static-after-unk": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" title={() => \"Save\"} TITLE=\"x\">Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r5-dup-static-around-unk": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" TITLE=\"a\" title={() => \"Save\"} TITLE=\"b\">Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r5d-dup-static-around-dom": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nrender(() => <div><div id=\"label\" TITLE=\"a\" title={() => \"Save\"} TITLE=\"b\">Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r6-deleg-dupkey-unk": {
+  "base": [
+   "App.jsx:5 event-handlers",
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:5 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><button id=\"label\" {...{ onCLICK: \"x\", onClick: \"go()\", onCLICK: null }}>b</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r6c-deleg-plain": {
+  "base": [
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:5 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><button id=\"label\" {...{ onClick: \"go()\" }}>b</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r6d-deleg-dupkey-dom": {
+  "base": [
+   "App.jsx:5 event-handlers",
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:5 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><button id=\"label\" {...{ onCLICK: \"x\", onClick: \"go()\", onCLICK: null }}>b</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r6n-deleg-later-null": {
+  "base": [
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><button id=\"label\" {...{ onClick: \"go()\", onCLICK: null }}>b</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-r7-const-dupkey-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\nconst o = { ONERROR: \"x\", onerror: () => 1, ONERROR: \"y\" };\nrender(() => <div><img id=\"label\" src=\"data:,\" {...o} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r8-nested-dupkey-dom": {
+  "base": [
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:5 event-handlers"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><img id=\"label\" src=\"data:,\" {...{ ...{ ONERROR: \"x\" }, onerror: () => 1, ONERROR: \"y\" }} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-r8c-nested-later-dom": {
+  "base": [
+   "App.jsx:5 event-handlers"
+  ],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { createSignal } from \"solid-js\";\nimport { render } from \"@solidjs/web\";\nconst [label] = createSignal(\"Save\");\n\nrender(() => <div><img id=\"label\" src=\"data:,\" {...{ onerror: () => 1, ONERROR: \"y\" }} /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-u1-unk-earlier": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst L = () => <a id=\"label\" TITLE=\"x\" title={() => \"Save\"}>L</a>;\nrender(() => <div><L /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-u2-unk-later": {
+  "base": [],
+  "expected": [
+   "App.jsx:2 no-accessor-as-prop"
+  ],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst L = () => <a id=\"label\" title={() => \"Save\"} TITLE=\"x\">L</a>;\nrender(() => <div><L /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-u3-unk-spread-earlier": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst L = () => <a id=\"label\" {...{ TITLE: \"x\" }} title={() => \"Save\"}>L</a>;\nrender(() => <div><L /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-u4-unk-dupspread": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst L = () => <a id=\"label\" {...{ title: () => \"Save\", TITLE: \"x\", title: () => \"Save\" }}>L</a>;\nrender(() => <div><L /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-u5-svgfrag-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><svg><><a id=\"label\" TITLE=\"x\" title={() => \"Save\"}><text>t</text></a></></svg></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-u6-svgfrag-spreadafter-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><svg><><a id=\"label\" title={() => \"Save\"} {...{ TITLE: \"x\" }}><text>t</text></a></></svg></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
+ "r11-u7-unk-ev-earlier": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\nconst L = () => <a id=\"label\" ONFOOBAR=\"x\" onfoobar={() => 1}>L</a>;\nrender(() => <div><L /></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{}"
+  }
+ },
+ "r11-u8-dupkey-onfoobar-dom": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "node_modules\n",
+   "App.jsx": "import { render } from \"@solidjs/web\";\n\nrender(() => <div><div id=\"label\" {...{ onfoobar: () => 1, ONFOOBAR: \"x\", onfoobar: () => 2 }}>x</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\":\"fx\",\"type\":\"module\",\"dependencies\":{\"solid-js\":\"2.0.4\",\"@solidjs/web\":\"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"generate\":\"dom\",\"hydratable\":false}}"
+  }
+ },
  "r9-case-c1": {
   "base": [
    "App.jsx:3 no-unused-signal",

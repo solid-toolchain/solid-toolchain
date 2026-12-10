@@ -425,6 +425,11 @@ impl ConstObjects {
         for (&symbol, object) in &literals {
             let mut keys = Vec::new();
             if flatten(object, scoping, &literals, &mut keys, 0) {
+                let keys = first_place_last_value(
+                    keys,
+                    |(name, _)| name,
+                    |kept, (_, written)| kept.1 = written,
+                );
                 found.insert(symbol, keys);
             }
         }
@@ -572,9 +577,11 @@ fn plain_attribute_name(name: &str) -> bool {
 /// Every sink's last writer on one native element, found in one pass ([`Writers::of`]).
 pub struct Writers<'e, 'a> {
     /// Per attribute name (ASCII-lowercased where the element may be HTML), the last writer.
-    attributes: FxHashMap<String, (Key, Written<'e, 'a>)>,
+    /// Each with its writer's own place (a repeated spread key's last occurrence, placed at
+    /// its first: review 11 F1).
+    attributes: FxHashMap<String, (Key, At, Written<'e, 'a>)>,
     /// Per listener slot ([`Writers::slot`]), the last writer of its listener.
-    listeners: FxHashMap<String, (Key, Written<'e, 'a>)>,
+    listeners: FxHashMap<String, (Key, At, Written<'e, 'a>)>,
     /// A spread merges the element's props: the runtime binds every handler (`assignProp`).
     spread: bool,
     /// The last writer the model cannot name (it may write any sink).
@@ -714,16 +721,25 @@ impl<'e, 'a> Writers<'e, 'a> {
                     let dynamic = spread
                         || name.starts_with("prop:")
                         || !matches!(written, Written::Bare | Written::Text);
-                    writers.add(
-                        &name,
-                        (dynamic, At::new(index, attribute.span.start)),
-                        written,
-                    );
+                    let at = At::new(index, attribute.span.start);
+                    writers.add(&name, (dynamic, at), at, written);
                 }
                 JSXAttributeItem::SpreadAttribute(item) => {
                     let mut found = Vec::new();
                     if keys(&item.argument, scoping, consts, index, &mut found, 0) {
-                        for (name, at, written) in found {
+                        // Placed at its first occurrence, the writer its last (review 11 F1).
+                        let found = first_place_last_value(
+                            found
+                                .into_iter()
+                                .map(|(name, at, written)| (name, at, at, written))
+                                .collect(),
+                            |(name, _, _, _)| name,
+                            |kept, (_, _, own, written)| {
+                                kept.2 = own;
+                                kept.3 = written;
+                            },
+                        );
+                        for (name, at, own, written) in found {
                             // A key no attribute may be named (`"title "`): `setAttribute`
                             // throws and the render stops there (review 3 nit).
                             if matches!(binding(&name), Binding::Attribute)
@@ -732,7 +748,7 @@ impl<'e, 'a> Writers<'e, 'a> {
                             {
                                 halted = true;
                             }
-                            writers.add(&name, (true, at), written);
+                            writers.add(&name, (true, at), own, written);
                         }
                     } else {
                         let key = (true, At::new(index, item.span.start));
@@ -749,7 +765,7 @@ impl<'e, 'a> Writers<'e, 'a> {
         writers
     }
 
-    fn add(&mut self, name: &str, key: Key, written: Written<'e, 'a>) {
+    fn add(&mut self, name: &str, key: Key, own: At, written: Written<'e, 'a>) {
         let (table, name) = if let Some(property) = name.strip_prefix("prop:") {
             if !prop_may_reflect(property) {
                 return;
@@ -816,9 +832,9 @@ impl<'e, 'a> Writers<'e, 'a> {
                 }
             }
         };
-        let entry = table.entry(name).or_insert((key, written));
+        let entry = table.entry(name).or_insert((key, own, written));
         if key > entry.0 {
-            *entry = (key, written);
+            *entry = (key, own, written);
         }
     }
 
@@ -901,7 +917,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             })
         };
         let after =
-            |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _)| key > *best));
+            |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _, _)| key > *best));
         // Another spelling after it in the compiler's order (the client's last, where the
         // element may be HTML: a foreign one keeps the case). Where printed markup may stand,
         // also one before it in the source (the tokenizer folds every name and the parser
@@ -911,18 +927,40 @@ impl<'e, 'a> Writers<'e, 'a> {
             && after(others().map(|(_, key, _)| *key).max()))
             || (self.markup.printed
                 && others().any(|(spelling, _, first)| {
-                    spelling.starts_with("prop:") || best.is_none_or(|((_, at), _)| first < at)
+                    spelling.starts_with("prop:") || best.is_none_or(|((_, at), _, _)| first < at)
                 }));
         Last {
             unknown_after: outside || after(unknown) || spelling_unknown,
             unknown_any: unknown.is_some(),
-            known: best.map(|((_, at), written)| (*at, *written)),
+            known: best.map(|(_, own, written)| (*own, *written)),
         }
     }
 }
 
 /// Each key a spread's `value` writes, in order, into `found`; `false` where it may write a
 /// key not named (the [module documentation](self)).
+/// The keys of the object one spread item builds, each once: a JS object keeps a repeated key
+/// where it first came (through a nested literal spread too) with its last value (review 11
+/// F1). `name` reads an entry's key, `value` its value.
+fn first_place_last_value<T>(
+    found: Vec<T>,
+    name: impl Fn(&T) -> &str,
+    mut take: impl FnMut(&mut T, T),
+) -> Vec<T> {
+    let mut place: FxHashMap<String, usize> = FxHashMap::default();
+    let mut kept: Vec<T> = Vec::with_capacity(found.len());
+    for entry in found {
+        match place.get(name(&entry)) {
+            Some(&at) => take(&mut kept[at], entry),
+            None => {
+                place.insert(name(&entry).to_owned(), kept.len());
+                kept.push(entry);
+            }
+        }
+    }
+    kept
+}
+
 fn keys<'e, 'a>(
     value: &'e Expression<'a>,
     scoping: &Scoping,
