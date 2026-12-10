@@ -4472,6 +4472,9 @@ fn review_4_writers_refs_nesting_and_holders() {
                     "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"/App.jsx\"></script>",
                 ),
                 ("App.jsx", source),
+                // Solid 2 installed (`removed-api`'s context rows: every copy exports `isEqual`).
+                SOLID_2_MANIFEST,
+                SOLID_2_MODULE,
             ],
         );
         let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
@@ -4486,6 +4489,135 @@ fn review_4_writers_refs_nesting_and_holders() {
                 Some(format!("{} {rule}", parts.next()?))
             })
             .filter(|row| !row.ends_with("no-unused-signal"))
+            .collect();
+        assert_eq!(rows, expected, "{name}\n{out}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A minimal installed Solid 2 (`solid-js` 2.0.4's entry, as `removed-api` asks of it: it
+/// exports `isEqual`, which no 1.x release does).
+const SOLID_2_MANIFEST: (&str, &str) = (
+    "node_modules/solid-js/package.json",
+    r#"{ "name": "solid-js", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+);
+const SOLID_2_MODULE: (&str, &str) = (
+    "node_modules/solid-js/dist/solid.js",
+    "export function createContext() {}\nexport function createSignal() {}\nexport function useContext() {}\nexport function isEqual(a, b) { return a === b; }\n",
+);
+
+/// The 2026-12-10 corpus delta (eslint-plugin-solid's `test/valid/stores/context/counter.tsx`):
+/// a context's `.Provider` in a TypeScript module is reported only where every installed copy
+/// of `solid-js` is Solid 2 (it exports `isEqual`); with Solid 1.9 installed, or none (a lint
+/// fixture), silent.
+#[test]
+fn a_context_s_provider_needs_solid_2_installed() {
+    let source = "// @ts-nocheck\nimport { createContext, useContext } from \"solid-js\";\nconst CounterContext = createContext();\nexport function CounterProvider(props) {\n  return <CounterContext.Provider value={1}>{props.children}</CounterContext.Provider>;\n}\nexport function useCounter() { return useContext(CounterContext); }\n";
+    let solid_1 = (
+        "node_modules/solid-js/dist/solid.js",
+        "export function createContext() {}\nexport function useContext() {}\nexport function equalFn(a, b) { return a === b; }\n",
+    );
+    let manifest_1 = (
+        "node_modules/solid-js/package.json",
+        r#"{ "name": "solid-js", "version": "1.9.12", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+    );
+    for (name, installed, expected) in [
+        (
+            "two",
+            vec![SOLID_2_MANIFEST, SOLID_2_MODULE],
+            &["5 removed-api"][..],
+        ),
+        ("one", vec![manifest_1, solid_1], &[][..]),
+        ("none", vec![], &[][..]),
+    ] {
+        let mut files = vec![
+            GIT,
+            ("package.json", r#"{"name":"s","type":"module"}"#),
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "jsx": "preserve" } }"#,
+            ),
+            ("counter.tsx", source),
+        ];
+        files.extend(installed);
+        let dir = layout(&format!("provider-{name}"), &files);
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        let rows: Vec<String> = out
+            .lines()
+            .filter_map(|line| {
+                let rule = line.rsplit("  ").next()?.strip_prefix("solid/")?;
+                let at = line.split_whitespace().next()?;
+                let mut parts = at.split(':');
+                parts.next()?;
+                Some(format!("{} {rule}", parts.next()?))
+            })
+            .filter(|row| row.ends_with("removed-api"))
+            .collect();
+        assert_eq!(rows, expected, "{name}\n{out}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// eslint-plugin-solid's valid-use-server invalid #10 in a module-level directive file (the
+/// parent's 2026-12-10 scoreboard: "missing-export-used"): the question's import token sits in
+/// server code, and the host must still see it to answer the link fact (twin:
+/// `solid_equiv`'s `a_helper_from_web_fails_the_server_build`, "No matching export"). From
+/// `@solidjs/web/server-functions`, or where the installed copy exports it: silent.
+#[test]
+fn a_server_function_helper_in_a_directive_file() {
+    let web_manifest = (
+        "node_modules/@solidjs/web/package.json",
+        r#"{ "name": "@solidjs/web", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/web.js", "./server-functions": "./dist/sf.js" } }"#,
+    );
+    let sf = (
+        "node_modules/@solidjs/web/dist/sf.js",
+        "export function GET(f) { return f; }\n",
+    );
+    for (name, web, source, expected) in [
+        (
+            "missing",
+            "export function render() {}\n",
+            "\"use server\";\nimport { GET } from \"@solidjs/web\";\nexport const listUsers = GET(async () => db.all());\n",
+            &["2 valid-use-server"][..],
+        ),
+        (
+            "right-module",
+            "export function render() {}\n",
+            "\"use server\";\nimport { GET } from \"@solidjs/web/server-functions\";\nexport const listUsers = GET(async () => db.all());\n",
+            &[][..],
+        ),
+        (
+            "exported",
+            "export function render() {}\nexport function GET(f) { return f; }\n",
+            "\"use server\";\nimport { GET } from \"@solidjs/web\";\nexport const listUsers = GET(async () => db.all());\n",
+            &[][..],
+        ),
+    ] {
+        let dir = layout(
+            &format!("vus10-{name}"),
+            &[
+                GIT,
+                ("package.json", r#"{"name":"s","type":"module"}"#),
+                ("solid-check.json", r#"{ "serverDirective": "use server" }"#),
+                web_manifest,
+                ("node_modules/@solidjs/web/dist/web.js", web),
+                sf,
+                ("users.jsx", source),
+            ],
+        );
+        let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!err.contains("error"), "{err}");
+        let rows: Vec<String> = out
+            .lines()
+            .filter_map(|line| {
+                let rule = line.rsplit("  ").next()?.strip_prefix("solid/")?;
+                let at = line.split_whitespace().next()?;
+                let mut parts = at.split(':');
+                parts.next()?;
+                Some(format!("{} {rule}", parts.next()?))
+            })
+            .filter(|row| row.ends_with("valid-use-server"))
             .collect();
         assert_eq!(rows, expected, "{name}\n{out}");
         std::fs::remove_dir_all(dir).unwrap();
@@ -4895,6 +5027,9 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
             ("solid-check.json", config),
             ("package.json", r#"{ "name": "root", "private": true }"#),
             ("index.html", page),
+            // Solid 2 installed (the context's `.Provider` row: every copy exports `isEqual`).
+            SOLID_2_MANIFEST,
+            SOLID_2_MODULE,
             (
                 "app/package.json",
                 r#"{ "dependencies": { "solid-js": "2.0.4" } }"#,
@@ -4933,7 +5068,6 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         &dir,
         &[
             "--no-cache",
-            "--no-packages",
             "--rule",
             "solid/no-boolean-enumerated-attribute=error",
             "--rule",

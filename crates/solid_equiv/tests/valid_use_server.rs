@@ -191,3 +191,40 @@ fn reports_match_the_runtime() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// eslint-plugin-solid's invalid #10 in a module-level directive file (the parent's 2026-12-10
+/// scoreboard, recorded cause "missing-export-used"): the server build runs the module as
+/// written after `transformDirectives`, and its import of `GET` from `@solidjs/web` (a helper of
+/// `@solidjs/web/server-functions`) fails to link against Solid 2.0.4, in production and in
+/// development; from `@solidjs/web/server-functions` it links. The report itself rests on the
+/// project host's link fact (`solid_check_cli`'s `a_server_function_helper_in_a_directive_file`).
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn a_helper_from_web_fails_the_server_build() {
+    let broken = "\"use server\";\nimport { GET } from \"@solidjs/web\";\nexport const listUsers = GET(async () => 1);";
+    let fixed = "\"use server\";\nimport { GET } from \"@solidjs/web/server-functions\";\nexport const listUsers = GET(async () => 1);";
+    let mut cases = Vec::new();
+    for env in ["production", "development"] {
+        for source in [broken, fixed] {
+            let code = compile(source, env);
+            cases.push(serde_json::json!({ "key": source, "env": env, "code": code }));
+        }
+    }
+    for result in run(&cases) {
+        let load = result["load"].as_str().unwrap();
+        if result["key"] == broken {
+            assert!(
+                load.contains("No matching export") && load.contains("GET"),
+                "{}: {load}",
+                result["env"]
+            );
+        } else {
+            // It links (what `GET` then does with its argument is its own matter).
+            assert!(
+                !load.contains("No matching export"),
+                "{}: {load}",
+                result["env"]
+            );
+        }
+    }
+}

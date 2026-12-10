@@ -162,7 +162,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
             "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this member of the namespace is `undefined` and the call throws a `TypeError`. Import it from \"@solidjs/web/server-functions\"."
         );
         let diagnostic = cx.diagnostic(token, message, Vec::new());
-        cx.imported_token(token, &import);
+        cx.imported_token_in_server_code(token, &import);
         cx.ask_in_server_code(
             vec![Question::new(Ask::MissingExport, token)],
             Some(diagnostic),
@@ -175,7 +175,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
             "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this import fails to link (the build stops, Node throws a `SyntaxError`). Import it from \"@solidjs/web/server-functions\"."
         );
         let diagnostic = cx.diagnostic(span, message, Vec::new());
-        cx.imported_token(token, &import);
+        cx.imported_token_in_server_code(token, &import);
         // The link fails in every build, server code's included.
         cx.ask_in_server_code(
             vec![Question::new(Ask::MissingExport, token)],

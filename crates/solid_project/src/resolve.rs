@@ -182,6 +182,17 @@ pub trait Resolver: Sync {
         RuntimeExport::Unknown(RuntimeUnknown::NotAttested)
     }
 
+    /// Whether every file `specifier` can load for the file at `importer`, from any installed
+    /// copy and under any `exports` condition set, exports `name` ([`RuntimeExport::Exported`]),
+    /// whatever compiles the importer: which package copies it loads, not whether its import
+    /// survives a compile ([`Resolver::runtime_export`] asks that too). `solid/removed-api`
+    /// reads it to prove the installed `solid-js` is Solid 2 (it exports `isEqual`). Unknown
+    /// by default.
+    fn installed_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
+        let _ = (importer, specifier, name);
+        RuntimeExport::Unknown(RuntimeUnknown::NotAttested)
+    }
+
     /// Whether `import … from "specifier"`, written in the file at `importer`, loads a module
     /// when the module runs ([`RuntimeModule`]): the module half of
     /// [`Resolver::runtime_export`], under the same conditions (a JavaScript importer that runs

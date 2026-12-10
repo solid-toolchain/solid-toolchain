@@ -141,7 +141,9 @@ fn texts<'s>(source: &'s str, diagnostics: &[Diagnostic]) -> Vec<&'s str> {
 /// 1.x subpaths: every 1.x name and subpath is missing, `isEqual` links; no type layer.
 fn solid_2_0_4(ask: Ask, _token: &str) -> Answer {
     match ask {
-        Ask::MissingExport | Ask::MissingModule | Ask::Renamed(Rename::IsEqual) => Answer::Yes,
+        Ask::MissingExport | Ask::MissingModule | Ask::Renamed(Rename::IsEqual) | Ask::SolidTwo => {
+            Answer::Yes
+        }
         _ => Answer::Unknown,
     }
 }
@@ -1158,7 +1160,7 @@ fn contexts(source: &str) -> Vec<String> {
         unused: true,
         ..Run::default()
     };
-    let ran = run.go(source, |_, _| Answer::Unknown);
+    let ran = run.go(source, solid_2_0_4);
     texts(source, &ran.diagnostics)
         .into_iter()
         .map(str::to_owned)
@@ -1203,7 +1205,7 @@ fn a_context_s_provider() {
     }
     .go(
         "import { createContext } from \"solid-js\";\nconst T = createContext();\nlet el = <T.Provider value={1} />;",
-        |_, _| Answer::Unknown,
+        solid_2_0_4,
     )
     .diagnostics[0]
         .message;
@@ -1328,19 +1330,53 @@ fn a_context_s_provider_where_typescript_checks_the_file() {
     let ran = run.go(source, |_, _| Answer::Unknown);
     assert!(ran.diagnostics.is_empty());
     assert!(
-        matches!(ran.asked.as_slice(), [(Ask::Rejected(codes), token)]
-            if codes.as_slice() == [2339] && token == "Theme.Provider"),
+        matches!(ran.asked.as_slice(), [(Ask::SolidTwo, two), (Ask::Rejected(codes), token)]
+            if two == "createContext" && codes.as_slice() == [2339] && token == "Theme.Provider"),
         "{:?}",
         ran.asked
     );
     let ran = run.go(source, |ask, _| match ask {
         Ask::Rejected(_) => Answer::No,
+        Ask::SolidTwo => Answer::Yes,
         _ => Answer::Unknown,
     });
     assert_eq!(texts(source, &ran.diagnostics), ["Theme.Provider"]);
     let ran = run.go(source, |ask, _| match ask {
         Ask::Rejected(_) => Answer::Yes,
+        Ask::SolidTwo => Answer::Yes,
         _ => Answer::Unknown,
     });
     assert!(ran.diagnostics.is_empty());
+}
+
+/// The 2026-12-10 corpus delta (eslint-plugin-solid's `test/valid/stores/context/counter.tsx`,
+/// a Solid 1 lint fixture with no Solid installed): a context's `Provider` is missing only in
+/// Solid 2, so a check-only host reports it only where every copy of `solid-js` the module can
+/// load is proven Solid 2 (`Ask::SolidTwo`); a compile host emits for Solid 2.0.4's runtime.
+#[test]
+fn a_context_s_provider_needs_solid_2_installed() {
+    let source = "// @ts-nocheck\nimport { createSignal, createContext, useContext } from \"solid-js\";\nconst CounterContext = createContext();\nexport function CounterProvider(props) {\n  return <CounterContext.Provider value={1}>{props.children}</CounterContext.Provider>;\n}\nexport function useCounter() { return useContext(CounterContext); }\n";
+    let run = Run {
+        unused: true,
+        source_type: SourceType::tsx(),
+        ..Run::default()
+    };
+    for answer in [Answer::Unknown, Answer::No] {
+        let ran = run.go(source, |ask, _| match ask {
+            Ask::SolidTwo => answer,
+            _ => Answer::Unknown,
+        });
+        assert!(ran.diagnostics.is_empty(), "{answer:?}");
+    }
+    let ran = run.go(source, solid_2_0_4);
+    assert_eq!(texts(source, &ran.diagnostics), ["CounterContext.Provider"]);
+    let compiled = Run {
+        compiles: true,
+        ..run
+    }
+    .go(source, |_, _| Answer::Unknown);
+    assert_eq!(
+        texts(source, &compiled.diagnostics),
+        ["CounterContext.Provider"]
+    );
 }

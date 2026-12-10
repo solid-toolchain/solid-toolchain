@@ -612,6 +612,13 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         if self.server_code().holds(token) {
             return;
         }
+        self.imported_token_in_server_code(token, import);
+    }
+
+    /// [`CheckCx::imported_token`], in server-only code too: for a question a rule asks there
+    /// ([`CheckCx::ask_in_server_code`]: `valid-use-server`'s import that fails to link in a
+    /// module-level directive file, which the server build runs as written).
+    pub(crate) fn imported_token_in_server_code(&mut self, token: Span, import: &Import) {
         self.out.imported.push(ImportedToken {
             token,
             specifier: import.source.to_string(),

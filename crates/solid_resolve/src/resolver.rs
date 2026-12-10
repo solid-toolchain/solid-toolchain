@@ -831,16 +831,22 @@ impl NodeResolver {
         &self,
         importer: &'p str,
         specifier: &str,
+        as_written: bool,
     ) -> Result<(&'p Path, Arc<[PathBuf]>), RuntimeUnknown> {
         let Some(oxc) = self.oxc.as_ref().filter(|_| self.options.packages) else {
             return Err(RuntimeUnknown::NotAttested);
         };
-        // A TypeScript dialect (`.ts`, `.tsx`, `.tsrx`, ...) is compiled before it runs, and
-        // every compiler erases the imports it finds unused or used as types only.
-        if !(importer.ends_with(".js") || importer.ends_with(".jsx")) || in_node_modules(importer) {
+        if in_node_modules(importer) {
             return Err(RuntimeUnknown::Transformed);
         }
-        let Some(modules) = self.runs_as_written(oxc, importer) else {
+        // A TypeScript dialect (`.ts`, `.tsx`, `.tsrx`, ...) is compiled before it runs, and
+        // every compiler erases the imports it finds unused or used as types only: asked only
+        // where the import must survive as written (not where only the copies loaded matter,
+        // [`NodeResolver::installed_export`]).
+        if as_written && !(importer.ends_with(".js") || importer.ends_with(".jsx")) {
+            return Err(RuntimeUnknown::Transformed);
+        }
+        let Some(modules) = self.runs_as_written(oxc, importer, as_written) else {
             return Err(RuntimeUnknown::TypeScriptEmit);
         };
         let path = Path::new(importer);
@@ -866,10 +872,13 @@ impl NodeResolver {
     /// or with its imports erased (sol-pr34 4). Without a workspace nothing is known. With the
     /// proof comes its walk of everything: every `node_modules` directory of the workspace
     /// ([`Programs::modules`]), which the link fact reads.
+    /// With `as_written` false, only the walk: every `node_modules` directory is known (no
+    /// config sets `checkJs`, [`Programs::modules`]), whatever emits the importer.
     fn runs_as_written(
         &self,
         oxc: &ResolverGeneric<WorkspaceFs>,
         importer: &str,
+        as_written: bool,
     ) -> Option<Arc<[PathBuf]>> {
         let programs = loop {
             match self.programs(oxc) {
@@ -880,7 +889,9 @@ impl NodeResolver {
         };
         programs
             .filter(|programs| {
-                programs.none_check && !programs.may_emit_js && !programs.in_cache(importer)
+                programs.none_check
+                    && !(as_written && programs.may_emit_js)
+                    && !programs.in_cache(importer)
             })
             .map(|programs| Arc::clone(&programs.modules))
     }
@@ -1815,7 +1826,19 @@ impl Resolver for NodeResolver {
     /// ([`NodeResolver::path_mapped`]); read from the installed packages, whatever the
     /// conditions and the platform this resolver resolves the graph with.
     fn runtime_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
-        match self.runtime_importer(importer, specifier) {
+        match self.runtime_importer(importer, specifier, true) {
+            Ok((importer, modules)) => {
+                lock(&self.runtime).export(importer, specifier, name, &modules)
+            }
+            Err(reason) => RuntimeExport::Unknown(reason),
+        }
+    }
+
+    /// The copies half of the runtime link fact (`Resolver::installed_export`): every installed
+    /// copy `specifier` can load exports `name`, under the same conditions as
+    /// [`NodeResolver::runtime_export`] but for whatever compiles the importer.
+    fn installed_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
+        match self.runtime_importer(importer, specifier, false) {
             Ok((importer, modules)) => {
                 lock(&self.runtime).export(importer, specifier, name, &modules)
             }
@@ -1826,7 +1849,7 @@ impl Resolver for NodeResolver {
     /// The module half of the runtime link fact ([`crate::runtime`]), under the same
     /// conditions as [`NodeResolver::runtime_export`].
     fn runtime_module(&self, importer: &str, specifier: &str) -> RuntimeModule {
-        match self.runtime_importer(importer, specifier) {
+        match self.runtime_importer(importer, specifier, true) {
             Ok((importer, modules)) => lock(&self.runtime).loads(importer, specifier, &modules),
             Err(reason) => RuntimeModule::Unknown(reason),
         }

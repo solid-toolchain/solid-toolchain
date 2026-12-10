@@ -877,7 +877,11 @@ pub fn settle_imported<R: Resolver>(
             // imports:begin
             if matches!(
                 question.ask,
-                Ask::MissingExport | Ask::ExportedBy(_) | Ask::MissingModule | Ask::Renamed(_)
+                Ask::MissingExport
+                    | Ask::ExportedBy(_)
+                    | Ask::MissingModule
+                    | Ask::Renamed(_)
+                    | Ask::SolidTwo
             ) {
                 return Some(
                     imported
@@ -965,6 +969,23 @@ impl<'g, R: Resolver> ExportAnswers<'g, R> {
             };
         }
         // removed-api:end
+        // Solid 2's `isEqual` (1.x's `equalFn`): every copy the specifier can load is Solid 2,
+        // whatever compiles the importer. Asked once per file.
+        if ask == Ask::SolidTwo {
+            let link = match self.graph.path(self.file) {
+                Some(importer) => {
+                    self.graph
+                        .resolver()
+                        .installed_export(importer, &token.specifier, "isEqual")
+                }
+                None => RuntimeExport::Unknown(crate::RuntimeUnknown::NotAttested),
+            };
+            return match link {
+                RuntimeExport::Exported => Answer::Yes,
+                RuntimeExport::Unknown(_) => Answer::Unknown,
+                _ => Answer::No,
+            };
+        }
         let (specifier, name) = match ask {
             Ask::ExportedBy(module) => (module.as_str(), token.imported.as_str()),
             // removed-api

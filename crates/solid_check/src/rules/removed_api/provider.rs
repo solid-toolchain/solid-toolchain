@@ -31,6 +31,11 @@
 //!   property value or the argument of Solid's `useContext` (same identity): no member write,
 //!   no export, nothing it is handed to. (A program that defines `Provider` on
 //!   `Function.prototype` is not modeled: no Solid program does.)
+//! - **Solid 2 runs it**: a compile host emits for Solid 2.0.4's runtime; elsewhere every copy
+//!   of `solid-js` the module can load is proven Solid 2 ([`Ask::SolidTwo`]: each exports
+//!   `isEqual`, which no 1.x release does; the project host's resolver). A Solid 1 module, or
+//!   one with no Solid installed (a lint fixture), has a context with a `Provider`, or runs
+//!   nowhere: silent.
 //! - **TypeScript** (TS2339 on the member, `report_where_accepted`): with Solid's types the
 //!   member is TypeScript's error in a file it checks; reported in a file it does not check,
 //!   and elsewhere only where the type layer says it reports none there.
@@ -54,6 +59,7 @@ use oxc_span::GetSpan;
 use rustc_hash::FxHashMap;
 
 use crate::CheckCx;
+use crate::types::{Ask, Question, TypeScope};
 
 /// TypeScript's error for a member the type does not declare.
 const TS_NO_PROPERTY: u32 = 2339;
@@ -76,9 +82,15 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             .collect()
     };
     let create = solid("createContext");
-    if create.is_empty() {
+    let Some(&first) = create.first() else {
         return;
-    }
+    };
+    // The import's token, where the host proves which Solid the module loads (`Ask::SolidTwo`).
+    let create_import = cx
+        .imports()
+        .iter()
+        .find(|(symbol, _)| *symbol == first)
+        .map(|(symbol, import)| (cx.facts.scoping.symbol_span(symbol), import.clone()));
     let use_context = solid("useContext");
     let scoping = &cx.facts.scoping;
     // Module-level `const`s bound to a `createContext(…)` call (not exported), or to another
@@ -282,7 +294,25 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             )
         };
         let diagnostic = cx.diagnostic(span, message, Vec::new());
-        cx.report_where_accepted(&[TS_NO_PROPERTY], span, diagnostic);
+        // A compile emits for Solid 2.0.4's runtime: the module runs on it.
+        if cx.host_compiles() {
+            cx.report_where_accepted(&[TS_NO_PROPERTY], span, diagnostic);
+            continue;
+        }
+        // Elsewhere, every copy of `solid-js` the module can load must be Solid 2: a 1.x
+        // context has its `Provider` (a Solid 1 fixture with no Solid installed is not a
+        // Solid 2 program).
+        let Some((token, import)) = &create_import else {
+            continue;
+        };
+        cx.imported_token(*token, import);
+        let solid_two = Question::new(Ask::SolidTwo, *token);
+        if cx.type_scope() == TypeScope::Unchecked {
+            cx.ask(vec![solid_two], Some(diagnostic), None, None);
+        } else if let Some(rejected) = Question::rejected(&[TS_NO_PROPERTY], span) {
+            // Reported where TypeScript reports no TS2339 there, as `report_where_accepted`.
+            cx.ask(vec![solid_two, rejected], None, Some(diagnostic), None);
+        }
     }
 }
 

@@ -223,6 +223,14 @@ pub enum Ask {
     /// [`Ask::ExportedBy`] is answered). The rule names the name; the host derives nothing
     /// (rule: removed-api, for its rename fix).
     Renamed(Rename),
+    /// Whether every copy of `solid-js` the import at the token (an [`ImportedToken`] of
+    /// `solid-js`) can load is Solid 2: each file it can load, from any installed copy and
+    /// under any `exports` condition set, exports `isEqual` (Solid 1.x's name is `equalFn`; no
+    /// 1.x release exports `isEqual`), as [`Ask::ExportedBy`] is answered. For a fact of Solid
+    /// 2's runtime that no import fails to link on (a context's missing `Provider`). The
+    /// project host answers it from its resolver's runtime link fact; unknown otherwise. A
+    /// **gate** (rule: removed-api).
+    SolidTwo,
     // removed-api:end
     /// Whether the build named loads the module (the span is not read: ask at
     /// [`Question::loaded`]): some entry of that build reaches it through imports every
@@ -266,6 +274,7 @@ impl Ask {
             // removed-api:begin
             Ask::MissingModule => "missing-module",
             Ask::Renamed(Rename::IsEqual) => "renamed:isEqual",
+            Ask::SolidTwo => "solid-two",
             // removed-api:end
             Ask::Loaded(Build::Client) => "loaded:client",
             Ask::Loaded(Build::Server) => "loaded:server",
@@ -309,6 +318,7 @@ impl Ask {
                 | Ask::Any
                 | Ask::MissingExport
                 | Ask::MissingModule
+                | Ask::SolidTwo
                 | Ask::Loaded(_)
                 | Ask::Rendered
                 | Ask::KeyNames
@@ -359,6 +369,7 @@ impl Ask {
             // removed-api:begin
             "missing-module" => Some(Ask::MissingModule),
             "renamed:isEqual" => Some(Ask::Renamed(Rename::IsEqual)),
+            "solid-two" => Some(Ask::SolidTwo),
             // removed-api:end
             "loaded:client" => Some(Ask::Loaded(Build::Client)),
             "loaded:server" => Some(Ask::Loaded(Build::Server)),
@@ -1035,6 +1046,7 @@ mod tests {
             Ask::ExportedBy(super::SolidModule::Web),
             Ask::MissingModule,
             Ask::Renamed(super::Rename::IsEqual),
+            Ask::SolidTwo,
             Ask::Reported,
             Ask::NeverBlank,
             Ask::NeverBlankCalled,
