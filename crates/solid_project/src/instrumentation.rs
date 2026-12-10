@@ -66,6 +66,16 @@
 //! Solid's runtime must resolve into an installed package (a `tsconfig` path or an alias to the
 //! project's own `solid-js` is another runtime, read as the project's code).
 //!
+//! Per realm (review 7 of lane B, [`Program::by_file`]): a module's premises are refuted only by
+//! the hooks of what may run with it, every module a root that loads it loads (a page with its
+//! scripts, or a module no module read loads: a source of the module graph's condensation, an
+//! ES module cycle included); the modules of every package that declares entries (a library:
+//! `exports`, `main`, `module`, `browser`, `bin`) are one realm, as a consumer may load them
+//! together. A realm with a module that may load one the host does not follow
+//! (a load no literal names, a file under a loader the host does not read, a virtual module or a
+//! URL, an unreadable module, a page script the host cannot find) may hold any module: it takes
+//! the whole project's fact, [`Program::uninstrumented`].
+//!
 //! Otherwise `Known(true)`: the premise holds. What the host could not read is assumed
 //! ordinary and listed as such ([`Program::reasons`]: "assumed ordinary: …"): the page or the
 //! Vite config not read, an injection at a release not read, a module unreadable or unparsable
@@ -233,10 +243,18 @@ pub fn program<R: Resolver>(
         .collect();
     let mut seen: FxHashSet<String> = FxHashSet::default();
     let mut wave: Vec<Module> = Vec::new();
-    // The realms' graph: each module read, by name, and each page with its scripts.
+    // The realms' graph: each module read, by name, and each page with its scripts. The modules
+    // of a package that declares entries (a library) are one realm: a consumer may load any of
+    // its entries together, and another library's.
     let mut graph = Graph::default();
+    let libraries = graph.node("libraries");
+    let mut declares: FxHashMap<PathBuf, bool> = FxHashMap::default();
     for (path, _) in files {
         if !tooling(path) && !solid_semantic::host::test_module(path) && seen.insert(path.clone()) {
+            if library(Path::new(path), &mut declares) {
+                let module = graph.node(path);
+                graph.edges[libraries].push(module);
+            }
             wave.push(Module::File(path.clone()));
         }
     }
@@ -426,6 +444,34 @@ impl Graph {
         self.edges.push(Vec::new());
         at
     }
+}
+
+/// Whether the nearest `package.json` above `path` declares entries a consumer loads
+/// (`exports`, `main`, `module`, `browser`, `bin`): a library's module. `declares` keeps each
+/// directory's answer.
+fn library(path: &Path, declares: &mut FxHashMap<PathBuf, bool>) -> bool {
+    let mut visited: Vec<PathBuf> = Vec::new();
+    let mut found = false;
+    for directory in path.ancestors().skip(1) {
+        if let Some(&known) = declares.get(directory) {
+            found = known;
+            break;
+        }
+        visited.push(directory.to_owned());
+        let Ok(text) = std::fs::read_to_string(directory.join("package.json")) else {
+            continue;
+        };
+        found = serde_json::from_str::<serde_json::Value>(&text).map_or(true, |manifest| {
+            ["exports", "main", "module", "browser", "bin"]
+                .iter()
+                .any(|field| manifest.get(field).is_some())
+        });
+        break;
+    }
+    for directory in visited {
+        declares.insert(directory, found);
+    }
+    found
 }
 
 /// An inline script's name in [`Graph`].
