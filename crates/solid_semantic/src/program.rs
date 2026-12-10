@@ -391,6 +391,7 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
         .into_scoping();
     let mut walk = ModuleWalk::new(&scoping, &module.program);
     oxc_ast_visit::Visit::visit_program(&mut walk, &module.program);
+    walk.check_handlers(&module.program);
     walk.finish();
     found |= walk.flags;
     if walk.specifiers.iter().any(|specifier| !quiet(specifier)) {
@@ -923,6 +924,9 @@ struct ModuleWalk<'s> {
     ref_targets: Vec<Option<oxc_semantic::SymbolId>>,
     /// Every `let`/`var` binding declared with a plain name.
     lets: Vec<oxc_semantic::SymbolId>,
+    /// The bindings a handler attribute's value names (`onerror={handler}`): [`flags::DOM`]
+    /// after the walk unless each is proven to hold a function ([`function_bindings`]).
+    handlers: Vec<Option<oxc_semantic::SymbolId>>,
 }
 
 impl<'s> ModuleWalk<'s> {
@@ -940,6 +944,42 @@ impl<'s> ModuleWalk<'s> {
             valued: Vec::new(),
             ref_targets: Vec::new(),
             lets: Vec::new(),
+            handlers: Vec::new(),
+        }
+    }
+
+    /// An inline handler attribute's value (`onerror="…"`, written as an attribute by Solid):
+    /// code the scan does not read (review 8 lead), [`flags::DOM`], but a function written in
+    /// place ([`inert_handler`]) or a binding the walk's end proves holds one
+    /// ([`ModuleWalk::handlers`]), whose text as a handler's body runs nothing.
+    fn handler_value(&mut self, value: Option<&Expression<'_>>) {
+        match value.map(|value| value.without_parentheses().get_inner_expression()) {
+            Some(value) if inert_handler(value) => {}
+            Some(Expression::Identifier(identifier)) => {
+                let symbol = identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id());
+                self.handlers.push(symbol);
+            }
+            _ => self.dom(),
+        }
+    }
+
+    /// Before [`ModuleWalk::finish`]: the handler bindings ([`ModuleWalk::handlers`]) each
+    /// proven to hold a function, else [`flags::DOM`]. One pass of the module, only where one
+    /// is named.
+    fn check_handlers(&mut self, program: &oxc_ast::ast::Program<'_>) {
+        if self.handlers.is_empty() || self.flags & flags::DOM != 0 {
+            return;
+        }
+        let functions = function_bindings(program, self.scoping);
+        if !self
+            .handlers
+            .iter()
+            .all(|symbol| symbol.is_some_and(|symbol| functions.contains(&symbol)))
+        {
+            self.dom();
         }
     }
 
@@ -1601,16 +1641,22 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
         match property.key.static_name() {
             Some(name) if name == "ref" => self.dom(),
-            // A spread may hand it to Solid as markup (review 7 B5).
+            // A spread may hand it to Solid as markup (review 7 B5), under a namespace too
+            // (`"prop:innerHTML"`: review 8 lead).
             Some(name)
                 if MARKUP_ATTRIBUTES.iter().any(|markup| {
                     name.as_str()
-                        .is_some_and(|name| markup.eq_ignore_ascii_case(name))
+                        .is_some_and(|name| markup.eq_ignore_ascii_case(local_name(name)))
                 }) =>
             {
                 if spelled_key(&property.value).is_none_or(|text| markup_runs_code(&text)) {
                     self.dom();
                 }
+            }
+            // A spread may hand it to Solid as an inline handler attribute (`onerror: "…"`):
+            // code the scan does not read (review 8 lead).
+            Some(name) if name.as_str().is_some_and(inline_handler_name) => {
+                self.handler_value(Some(&property.value));
             }
             Some(_) => {}
             None => self.dom(),
@@ -1667,6 +1713,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         if name == Some("ref") && !value.is_some_and(|value| self.stores_only(value)) {
             self.dom();
         }
+        // An inline handler attribute (`onerror="…"`, written as an attribute by Solid): code
+        // the scan does not read (review 8 lead), but a function written in place, whose text
+        // as a handler's body runs nothing.
+        if name.is_some_and(inline_handler_name) {
+            self.handler_value(value);
+        }
         // `children={props.children}`: handed on as the receiver's own `children`.
         if name == Some("children")
             && let Some(object) = value.and_then(children_read)
@@ -1719,6 +1771,7 @@ fn walk_on_stack(
 ) -> (u8, Vec<Box<str>>) {
     let mut walk = ModuleWalk::new(scoping, program);
     oxc_ast_visit::Visit::visit_program(&mut walk, program);
+    walk.check_handlers(program);
     walk.finish();
     let names = sorted_names(walk.names)
         .into_iter()
@@ -1804,8 +1857,10 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
                     marks |= unknown;
                 }
                 names.extend(scanned.names.into_iter().map(Into::into));
-            } else if !(kind.contains("json") || kind == "importmap") {
-                // A type the scan does not know may still run.
+            } else if kind == "importmap" || !kind.contains("json") {
+                // A type the scan does not know may still run; an import map sends a bare
+                // specifier the scan reads as a package's to any module (review 8 lead: a
+                // quiet package's name mapped to a page writer).
                 marks |= unknown;
             }
         }
@@ -1823,6 +1878,92 @@ pub const FRAMES: [&str; 6] = [
     "portal",
     "fencedframe",
 ];
+
+/// The bindings of `program` proven to hold a function: a function declaration never
+/// redeclared or written, a `const` declared with a function or an arrow.
+fn function_bindings(
+    program: &oxc_ast::ast::Program<'_>,
+    scoping: &oxc_semantic::Scoping,
+) -> rustc_hash::FxHashSet<oxc_semantic::SymbolId> {
+    struct Found<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        symbols: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Found<'_> {
+        fn visit_function(
+            &mut self,
+            function: &oxc_ast::ast::Function<'a>,
+            flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            if function.is_declaration()
+                && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+                && self.scoping.symbol_redeclarations(symbol).is_empty()
+                && self
+                    .scoping
+                    .get_resolved_references(symbol)
+                    .all(|reference| !reference.is_write())
+            {
+                self.symbols.insert(symbol);
+            }
+            oxc_ast_visit::walk::walk_function(self, function, flags);
+        }
+        fn visit_variable_declaration(
+            &mut self,
+            declaration: &oxc_ast::ast::VariableDeclaration<'a>,
+        ) {
+            if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+                for declarator in &declaration.declarations {
+                    if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id
+                        && let Some(symbol) = id.symbol_id.get()
+                        && declarator.init.as_ref().is_some_and(inert_handler)
+                    {
+                        self.symbols.insert(symbol);
+                    }
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
+        }
+    }
+    let mut found = Found {
+        scoping,
+        symbols: rustc_hash::FxHashSet::default(),
+    };
+    oxc_ast_visit::Visit::visit_program(&mut found, program);
+    found.symbols
+}
+
+/// A name without its namespace (`prop:innerHTML`: `innerHTML`).
+fn local_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// Whether `name` is an inline handler attribute's (`on` and a lower-case ASCII letter, as
+/// Solid writes it: an attribute, not a listener).
+fn inline_handler_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_lowercase()
+}
+
+/// Whether a handler attribute's value, as text, runs nothing: a function or arrow written in
+/// place (`() => x` as a handler's body is an expression statement that makes a function; a
+/// `function` one does not parse), a number, a boolean, `null`, an array of those.
+fn inert_handler(value: &Expression<'_>) -> bool {
+    match value.without_parentheses().get_inner_expression() {
+        Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        // `[handler, 1]`: its items joined by `,`, each a function or a literal that runs
+        // nothing.
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+            element.as_expression().is_some_and(|item| {
+                !matches!(item, Expression::ArrayExpression(_)) && inert_handler(item)
+            })
+        }),
+        _ => false,
+    }
+}
 
 /// The JSX attributes that write markup or a document an element shows (`innerHTML`'s
 /// `<img onerror>`, a frame's `srcdoc`): code no scan reads, lowercased.

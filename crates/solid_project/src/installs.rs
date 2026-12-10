@@ -119,7 +119,8 @@ pub fn vscode_extension(root: &Path) -> bool {
 /// read is no such package.
 ///
 /// A Babel configuration (review 7 B9: a `.babelrc`, a `babel.config.*`, a manifest's `babel`
-/// key, at or above the root or anywhere under it) leaves the compiler of the modules below it
+/// key, at or above the root or in any directory the walk enters, git-ignored or not: review 8
+/// B5) leaves the compiler of the modules below it
 /// unknown (a plugin may rewrite the JSX before Solid's transform, `{}` included): its
 /// directory and every package below it are such packages too, and one at or above the root
 /// makes every package one.
@@ -151,9 +152,18 @@ pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
         .flatten()
     {
         solid_kernel::work::tick();
-        if babel_name(entry.file_name())
-            && let Some(directory) = entry.path().parent()
-        {
+        // Babel reads its configuration whatever `.gitignore` says (review 8 B5): a directory
+        // the walk enters is read for one, not only the files the walk yields.
+        let in_directory =
+            entry.file_type().is_some_and(|kind| kind.is_dir()) && babel_in(entry.path());
+        let found = if in_directory {
+            Some(entry.path())
+        } else if babel_name(entry.file_name()) {
+            entry.path().parent()
+        } else {
+            None
+        };
+        if let Some(directory) = found {
             if directory == root {
                 babel_everywhere = true;
             } else {
@@ -249,21 +259,29 @@ const FOREIGN_COMPONENTS: [&str; 4] = ["vue", "svelte", "astro", "mdx"];
 /// [`program_scan`] reads (as written, with a source extension, or a directory's `index`),
 /// outside its [`UNSCANNED`] directories. A query (`?raw`) is read as its file.
 fn resolves_inside(root: &Path, directory: &Path, specifier: &str) -> bool {
-    landing(directory, specifier).is_some_and(|candidate| read_under(root, &candidate))
+    landing(directory, specifier)
+        .is_some_and(|candidate| read_under(root, &candidate) && read_as_landed(&candidate))
 }
 
-/// Whether a relative import that does not land inside ([`resolves_inside`]) lands on project
-/// code that may reach the DOM ([`solid_semantic::program::flags::DOM`]): a file there, not a package's in
-/// `node_modules` (which reaches only what it is handed, as a bare import's). An import that
-/// lands on nothing loads no code (the build fails); a file created there is read again
-/// ([`program_moved`]).
-fn lands_on_page_code(directory: &Path, specifier: &str) -> bool {
-    landing(directory, specifier).is_some_and(|candidate| {
-        !std::path::absolute(&candidate)
-            .ok()
-            .and_then(|path| path.to_str().map(crate::normalize_path))
-            .is_some_and(|path| path.split('/').any(|part| part == "node_modules"))
-    })
+/// Assets an import loads as no code (a stylesheet, data, a raster image, a font): the scan
+/// reads what they are. Not an `.svg`, which a plugin may turn into a component (its markup,
+/// handlers and scripts included).
+const INERT_ASSETS: [&str; 17] = [
+    "css", "scss", "sass", "less", "styl", "pcss", "json", "png", "jpg", "jpeg", "gif", "webp",
+    "avif", "ico", "woff", "woff2", "ttf",
+];
+
+/// Whether the scan reads a file an import lands on as what the import loads: a source module
+/// ([`SOURCES`]) or an inert asset ([`INERT_ASSETS`]). An extensionless file, or one of
+/// another kind, may be loaded as code the scan never reads (review 8 lead: `import
+/// "./writer"` on a file named `writer`).
+fn read_as_landed(file: &Path) -> bool {
+    file.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|extension| {
+            SOURCES.contains(&extension.as_str()) || INERT_ASSETS.contains(&extension.as_str())
+        })
 }
 
 /// The file a relative import lands on: the first candidate that is a file, the one a
@@ -453,7 +471,7 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
 /// A source module's flags as [`program_scan`] keeps them ([`program::scan_module`] in its
 /// path's dialect), with [`flags::OUTSIDE`] and [`flags::BUILD`] where a relative import lands
 /// on no file the scan reads ([`resolves_inside`]: it may branch on the build, review lane-a
-/// B1), and that import; and the names its code writes ([`program::ModuleScan::names`]). Where it lands on project code, [`flags::OUTSIDE_DOM`] too
+/// B1), and that import; and the names its code writes ([`program::ModuleScan::names`]). Where a relative or absolute one lands on no file the scan reads (project code, an ignored output, nothing yet: review 8 B6), [`flags::OUTSIDE_DOM`] too
 /// (kept apart from the module's own [`flags::DOM`]: review 5 B3).
 ///
 /// [`flags::OUTSIDE_DOM`]: solid_semantic::program::flags::OUTSIDE_DOM
@@ -489,18 +507,20 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>, Vec<S
             dom = reaches;
             true
         } else if relative {
+            // Landing on no file the scan reads, it may reach the DOM: a file there (project
+            // code, an ignored build output), or one created there later (review 8 B6: an
+            // optional `import("./dist/x.js")` whose file a build writes after the scan).
             let inside = resolves_inside(root, directory, specifier);
-            if !inside && lands_on_page_code(directory, specifier) {
+            if !inside {
                 dom = reaches;
             }
             !inside
         } else if let Some(rest) = specifier.strip_prefix('/') {
             // `/x`: the root's `x` where it is a file, else the file system's `/x`.
-            let from_root = landing(root, rest);
-            let inside = from_root
-                .as_ref()
-                .is_some_and(|candidate| read_under(root, candidate));
-            if !inside && (from_root.is_some() || landing(Path::new("/"), rest).is_some()) {
+            let inside = landing(root, rest).is_some_and(|candidate| {
+                read_under(root, &candidate) && read_as_landed(&candidate)
+            });
+            if !inside {
                 dom = reaches;
             }
             !inside
@@ -753,12 +773,13 @@ mod tests {
     /// Review 4 B1: an import landing outside the root on project code may reach the DOM; one
     /// landing in `node_modules`, or on nothing (a file renamed away), loads no such code.
     #[test]
-    fn an_import_landing_outside_reaches_the_dom_only_on_project_code() {
+    fn an_import_landing_on_no_file_the_scan_reads_may_reach_the_dom() {
         use solid_semantic::program::flags;
         let scratch = project(&[
             ("shared/dom.js", "export const a = 1;\n"),
             ("app/node_modules/x/index.js", "export const b = 1;\n"),
             ("app/src/a.js", "import './x.js';\n"),
+            ("app/src/x.js", "export const x = 1;\n"),
         ]);
         let root = scratch.path().join("app");
         let module = root.join("src/a.js");
@@ -766,12 +787,22 @@ mod tests {
         let outside = flags_of("import { a } from '../../shared/dom.js';\n");
         assert_ne!(outside & flags::OUTSIDE, 0);
         assert_ne!(outside & flags::DOM, 0);
+        // A package's file by path: its code may query the page (review 8 lead).
         let package = flags_of("import { b } from '../node_modules/x/index.js';\n");
         assert_ne!(package & flags::OUTSIDE, 0);
-        assert_eq!(package & flags::DOM, 0);
+        assert_ne!(package & flags::DOM, 0);
+        // No file yet: a build may write one there (review 8 B6).
         let missing = flags_of("import { c } from './gone';\n");
         assert_ne!(missing & flags::OUTSIDE, 0);
-        assert_eq!(missing & flags::DOM, 0);
+        assert_ne!(missing & flags::DOM, 0);
+        // A file the scan does not read as a module (no extension): loaded as code.
+        std::fs::write(root.join("src/writer"), "document.title = 1;\n").unwrap();
+        let extensionless = flags_of("import './writer';\n");
+        assert_ne!(extensionless & flags::OUTSIDE, 0);
+        assert_ne!(extensionless & flags::DOM, 0);
+        // A source module the scan reads: inside.
+        let inside = flags_of("import './x.js';\n");
+        assert_eq!(inside & flags::OUTSIDE, 0);
     }
 
     #[test]

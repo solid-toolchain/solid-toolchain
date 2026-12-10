@@ -13,44 +13,24 @@ pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
 
 /// Whether another JSX runtime compiles `module` (review lane-a F1): the host says so of its
 /// package (`Host::jsx_elsewhere`: the manifests name React's or Preact's runtime and none of
-/// Solid's), and the module does not prove otherwise:
+/// Solid's, or a Babel configuration may rewrite its JSX), and the module does not prove
+/// otherwise: no JSX at all, and an import or re-export of a Solid package (`solid-js`,
+/// `@solidjs/…`): no other runtime compiles anything there, and what it imports is Solid's.
 ///
-/// - a `@jsxImportSource @solidjs/web` pragma, and no other `@jsx…` pragma: Solid 2.0.4's
-///   `@solidjs/web/jsx-runtime` entry (`dist/web.js`) exports no `jsx`, `jsxs` or `Fragment`,
-///   so a toolchain that reads the pragma (React's, esbuild's) fails to link the module, and
-///   only Solid's transform, which ignores it, builds it;
-/// - no JSX at all, and an import or re-export of a Solid package (`solid-js`, `@solidjs/…`):
-///   no other runtime compiles anything there, and what it imports is Solid's.
-///
-/// A module with JSX and neither stays another runtime's: React compiles it as a React
-/// component, one that may well use `solid-js` as a state library (where `aria-expanded={false}`
-/// prints `"false"`), so no Solid premise of its JSX holds.
+/// A module with JSX stays another runtime's: React compiles it as a React component, one that
+/// may well use `solid-js` as a state library (where `aria-expanded={false}` prints `"false"`),
+/// so no Solid premise of its JSX holds. A `@jsxImportSource @solidjs/web` pragma proves
+/// nothing against it: a Babel plugin runs whatever the pragma says (review 8 B5).
 ///
 /// **Base floor** (review 6 B7): a manifest is no proof of the compiler. This fact only ever
-/// withholds a report base (main) does not make, and the pragma attestation
-/// (`RenderConfig::pragma_ignored`) base did not have; it never drops a rule or base's
-/// report. A host that compiles the module itself with Solid's transform (`Host::compiles`:
-/// the native compile) outranks a manifest: never elsewhere there.
+/// withholds a report base (main) does not make, and a drop of a base report on a fact of the
+/// JSX as written (`crate::writers::Last::replaced`, review 8 B3). A host that compiles the
+/// module itself with Solid's transform (`Host::compiles`: the native compile) outranks a
+/// manifest: never elsewhere there.
 pub fn jsx_elsewhere(module: &solid_syntax::Module<'_>, host: bool) -> bool {
     use oxc_ast::ast::Statement;
     use oxc_ast_visit::Visit;
     if !host {
-        return false;
-    }
-    let source = module.source();
-    let comments = &module.program.comments;
-    let pragma = !solid_syntax::comments::other_jsx_runtime(comments, source)
-        && comments.iter().any(|comment| {
-            source
-                .get(comment.span.start as usize..comment.span.end as usize)
-                .is_some_and(|text| {
-                    solid_syntax::comments::jsx_import_source(solid_syntax::comments::body(
-                        text,
-                        comment.is_line(),
-                    )) == Some(solid_syntax::comments::SOLID_JSX_IMPORT_SOURCE)
-                })
-        });
-    if pragma {
         return false;
     }
     let solid = |specifier: &str| {
@@ -115,6 +95,22 @@ impl crate::Shared {
     ) -> &crate::writers::ConstObjects {
         self.const_objects
             .get_or_init(|| crate::writers::ConstObjects::of(&module.program, scoping))
+    }
+
+    /// The module's native elements' proven namespaces ([`crate::writers::Namespaces::of`]),
+    /// found once per run: a template root's own tag decides only where the build hydrates no
+    /// server markup.
+    pub fn namespaces(
+        &self,
+        module: &solid_syntax::Module<'_>,
+        options: &solid_semantic::AnalysisOptions<'_>,
+    ) -> &crate::writers::Namespaces {
+        self.namespaces.get_or_init(|| {
+            crate::writers::Namespaces::of(
+                &module.program,
+                options.host.render.hydratable.known() != Some(&false),
+            )
+        })
     }
 
     /// [`Self::jsx_elsewhere`] as the run read it, else what the host says.

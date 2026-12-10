@@ -1190,9 +1190,10 @@ fn functions_written_as_attributes() {
             "const go = () => {};\nlet el = <div prop:title=\"configured\" title={go} />;",
             "go",
         ),
-        // A `const` object's keys, known, none of them `data-x`.
+        // A `const` object's keys, known, none of them `data-x` (`onfoo: 0`: a string there
+        // is inline handler code, which may reach any element: review 8).
         (
-            "const go = () => {};\nconst text = { onfoo: \"c\", title: \"c\" };\nlet el = <div data-x={go} {...text} />;",
+            "const go = () => {};\nconst text = { onfoo: 0, title: \"c\" };\nlet el = <div data-x={go} {...text} />;",
             "go",
         ),
     ] {

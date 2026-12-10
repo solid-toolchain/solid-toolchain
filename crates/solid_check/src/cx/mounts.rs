@@ -9,9 +9,14 @@
 //! - through the JSX elements around it (a native element: the marks it may write,
 //!   [`own_marks`]; a control-flow component of Solid's, which inserts its children where it
 //!   stands: `Show`, `For`, `Repeat`, `Switch`, `Match`, `Loading`, `Errored`, `Reveal`,
-//!   `Hydration`, `NoHydration`, through its children or its `fallback`), and the expressions
-//!   that hand the JSX on as they stand (`( )`, `?:`'s branches, `&&`, `||`, `??`, a
-//!   TypeScript wrapper, an arrow a JSX child or a `.map` call holds, a `return`);
+//!   `Hydration`, `NoHydration`, through its children or its `fallback`; a `Switch` places
+//!   only the first `Match` whose `when` is proven truthy, every earlier one's proven falsy,
+//!   and its `fallback` only where every `Match`'s is proven falsy: review 8 B4), and the
+//!   expressions that hand the JSX on as they stand (`( )`, `?:`'s branches, a TypeScript
+//!   wrapper, an arrow a JSX child or a `.map` call holds, a `return`; of `&&`, `||` and `??`
+//!   only the operand the expression is proven to return: `a && b`'s `b` where `a` is proven
+//!   truthy, `a || b`'s and `a ?? b`'s `a`, and their `b` where `a` is proven falsy or nullish;
+//!   JSX, an array, an object or a function is always truthy and never nullish: review 8 B4);
 //! - to the function: a component the module declares at its top (`function C`, `const C = …`),
 //!   or the first argument of Solid's `render` or `hydrate` (`@solidjs/web`), whose second
 //!   names a mount point a page holds (`document.getElementById("root")`,
@@ -135,11 +140,12 @@ const ALWAYS_RENDERS: [&str; 68] = [
 
 /// The attribute names (any case, any `prop:`/`attr:` namespace) that replace an element's
 /// children with text or markup: nothing written below it is placed.
-const REPLACES_CHILDREN: [&str; 5] = [
+const REPLACES_CHILDREN: [&str; 6] = [
     "innerhtml",
     "outerhtml",
     "textcontent",
     "innertext",
+    "outertext",
     "children",
 ];
 
@@ -643,6 +649,148 @@ impl Walk<'_, '_, '_, '_> {
             .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
     }
 
+    /// Whether `expression` is proven truthy (`Some(true)`) or falsy (`Some(false)`): an
+    /// object it creates (JSX, an array, an object, a function, a class, `new`) is truthy;
+    /// else the constants' value ([`CheckCx::value`]), every candidate agreeing.
+    fn truthy(&self, expression: &Expression<'_>) -> Option<bool> {
+        if creates_object(expression) {
+            return Some(true);
+        }
+        self.cx
+            .value(expression.without_parentheses().get_inner_expression())
+            .truthy()
+    }
+
+    /// Whether `expression` is proven nullish (`Some(true)`) or not (`Some(false)`), as
+    /// [`Walk::truthy`] reads it.
+    fn nullish(&self, expression: &Expression<'_>) -> Option<bool> {
+        if creates_object(expression) {
+            return Some(false);
+        }
+        let value = self
+            .cx
+            .value(expression.without_parentheses().get_inner_expression());
+        let candidates = value.candidates()?;
+        let first = candidates.first()?.nullish();
+        candidates
+            .iter()
+            .all(|value| value.nullish() == first)
+            .then_some(first)
+    }
+
+    /// Whether a `Match`'s `when` is proven truthy or falsy (no `when`: `undefined`).
+    fn when(&self, element: &JSXElement<'_>) -> Option<bool> {
+        let when = element
+            .opening_element
+            .attributes
+            .iter()
+            .find_map(|item| match item {
+                JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "when") =>
+                {
+                    Some(attribute)
+                }
+                _ => None,
+            });
+        // A spread may hold `when` too.
+        if element
+            .opening_element
+            .attributes
+            .iter()
+            .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)))
+        {
+            return None;
+        }
+        let Some(when) = when else {
+            return Some(false);
+        };
+        match &when.value {
+            None => Some(true),
+            Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                self.truthy(container.expression.as_expression()?)
+            }
+            Some(value) => self.cx.attribute_value(value).truthy(),
+        }
+    }
+
+    /// Which of a `Switch`'s children it renders, as far as proven: `Some(Some(span))` the
+    /// first `Match` whose `when` is proven truthy, every earlier one's proven falsy;
+    /// `Some(None)` none (every `Match`'s proven falsy: the `fallback`); `None` not proven
+    /// (another child than a `Match`, a `when` not proven).
+    fn switch_choice(&self, switch: &JSXElement<'_>) -> Option<Option<oxc_span::Span>> {
+        for child in &switch.children {
+            match child {
+                oxc_ast::ast::JSXChild::Text(text) if text.value.trim().is_empty() => {}
+                oxc_ast::ast::JSXChild::Element(element)
+                    if self.solid_tag(&element.opening_element.name, "Match") =>
+                {
+                    if self.when(element)? {
+                        return Some(Some(element.span));
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(None)
+    }
+
+    /// Whether a JSX tag names Solid's component `known`.
+    fn solid_tag(&self, name: &JSXElementName<'_>, known: &str) -> bool {
+        let JSXElementName::IdentifierReference(identifier) = name else {
+            return false;
+        };
+        self.symbol(identifier)
+            .is_some_and(|symbol| self.cx.imports().is_solid(symbol, known))
+    }
+
+    /// Whether `element` is one of Solid's control-flow components that insert their children
+    /// in place ([`IN_PLACE`]), with no spread (which may set its `when`, `each`, `children`
+    /// or `fallback`: review 8 lead).
+    fn in_place_closed(&self, element: &JSXElement<'_>) -> bool {
+        self.in_place(&element.opening_element.name)
+            && !element
+                .opening_element
+                .attributes
+                .iter()
+                .any(|item| matches!(item, JSXAttributeItem::SpreadAttribute(_)))
+    }
+
+    /// Whether `expression` is proven an empty array (`[]`, `Array.of()`, `Array.from([])`, a
+    /// top-level `const` bound to one): its `.map` callback never runs.
+    fn empty_array(&self, expression: &Expression<'_>, depth: usize) -> bool {
+        match expression.without_parentheses().get_inner_expression() {
+            Expression::ArrayExpression(array) => array.elements.is_empty(),
+            Expression::CallExpression(call) => {
+                let Some(member) = call.callee.as_member_expression() else {
+                    return false;
+                };
+                let Expression::Identifier(object) = member.object().without_parentheses() else {
+                    return false;
+                };
+                let method = member.static_property_name();
+                let method = method.as_ref().and_then(|name| name.as_str());
+                self.unbound(object)
+                    && object.name == "Array"
+                    && match method {
+                        Some("of") => call.arguments.is_empty(),
+                        Some("from") => {
+                            call.arguments.len() == 1
+                                && call.arguments[0]
+                                    .as_expression()
+                                    .is_some_and(|first| self.empty_array(first, depth))
+                        }
+                        _ => false,
+                    }
+            }
+            Expression::Identifier(identifier) if depth == 0 => {
+                self.symbol(identifier).is_some_and(|symbol| {
+                    self.const_init(symbol, |init| self.empty_array(init, depth + 1))
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a JSX tag names one of Solid's control-flow components that insert their
     /// children in place ([`IN_PLACE`]).
     fn in_place(&self, name: &JSXElementName<'_>) -> bool {
@@ -668,12 +816,26 @@ impl Walk<'_, '_, '_, '_> {
         for (index, kind) in self.stack.iter().enumerate().rev() {
             match kind {
                 AstKind::JSXElement(parent) => {
+                    // A `Match` renders its children only as the `Switch` around it chooses it
+                    // (its own position, below), never on its own.
+                    let child_is_match = parent.children.iter().any(|item| {
+                        matches!(item, oxc_ast::ast::JSXChild::Element(element)
+                            if element.span == child
+                                && self.solid_tag(&element.opening_element.name, "Match"))
+                    });
                     if native(&parent.opening_element.name) {
-                        if !renders_children(self.cx, parent) {
+                        if !renders_children(self.cx, parent) || child_is_match {
                             return unknown;
                         }
                         marks |= own_marks(self.cx, parent, &[]);
-                    } else if !self.in_place(&parent.opening_element.name) {
+                    } else if self.solid_tag(&parent.opening_element.name, "Switch")
+                        && self.in_place_closed(parent)
+                    {
+                        // Only the `Match` it is proven to choose.
+                        if !child_is_match || self.switch_choice(parent) != Some(Some(child)) {
+                            return unknown;
+                        }
+                    } else if !self.in_place_closed(parent) || child_is_match {
                         return unknown;
                     }
                     // The parent's own position, already found (pre-order).
@@ -696,8 +858,13 @@ impl Walk<'_, '_, '_, '_> {
                             AstKind::JSXElement(element) => Some(*element),
                             _ => None,
                         });
-                    if !(fallback
-                        && owner.is_some_and(|owner| self.in_place(&owner.opening_element.name)))
+                    if !(fallback && owner.is_some_and(|owner| self.in_place_closed(owner))) {
+                        return unknown;
+                    }
+                    // A `Switch`'s `fallback`: only where it is proven to match nothing.
+                    if let Some(owner) = owner
+                        && self.solid_tag(&owner.opening_element.name, "Switch")
+                        && self.switch_choice(owner) != Some(None)
                     {
                         return unknown;
                     }
@@ -706,7 +873,6 @@ impl Walk<'_, '_, '_, '_> {
                 | AstKind::JSXFragment(_)
                 | AstKind::JSXExpressionContainer(_)
                 | AstKind::ParenthesizedExpression(_)
-                | AstKind::LogicalExpression(_)
                 | AstKind::TSAsExpression(_)
                 | AstKind::TSSatisfiesExpression(_)
                 | AstKind::TSNonNullExpression(_)
@@ -723,6 +889,20 @@ impl Walk<'_, '_, '_, '_> {
                         return unknown;
                     }
                 }
+                AstKind::LogicalExpression(logical) => {
+                    use oxc_syntax::operator::LogicalOperator;
+                    let left = logical.left.span().contains_inclusive(child);
+                    let returned = match logical.operator {
+                        LogicalOperator::And => !left && self.truthy(&logical.left) == Some(true),
+                        LogicalOperator::Or => left || self.truthy(&logical.left) == Some(false),
+                        LogicalOperator::Coalesce => {
+                            left || self.nullish(&logical.left) == Some(true)
+                        }
+                    };
+                    if !returned {
+                        return unknown;
+                    }
+                }
                 AstKind::CallExpression(call) => {
                     // `items.map((item) => <li />)` as a child: the callback's result is
                     // inserted where the call stands.
@@ -733,6 +913,7 @@ impl Walk<'_, '_, '_, '_> {
                             .static_property_name()
                             .is_some_and(|name| matches!(name.as_str(), Some("map" | "flatMap")))
                             && self.array(member.object(), 0)
+                            && !self.empty_array(member.object(), 0)
                     }) && call
                         .arguments
                         .first()
@@ -842,6 +1023,22 @@ impl Walk<'_, '_, '_, '_> {
 }
 
 use oxc_span::GetSpan;
+
+/// Whether `expression` creates an object (always truthy, never nullish): JSX, an array or
+/// object literal, a function, a class, `new`.
+fn creates_object(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression.without_parentheses().get_inner_expression(),
+        Expression::JSXElement(_)
+            | Expression::JSXFragment(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::ClassExpression(_)
+            | Expression::NewExpression(_)
+    )
+}
 
 impl crate::Shared {
     /// [`CheckCx::placed`] for a host's rule that has no facts of the module (`solid_project`'s

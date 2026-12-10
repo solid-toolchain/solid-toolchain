@@ -99,8 +99,15 @@ impl Check for ValidateJsxNesting {
             Mode::Ssr | Mode::SsrHydratable => reach.server.possible() == Some(true),
             _ => reach.client.possible() == Some(true),
         };
+        let elsewhere = cx.jsx_elsewhere();
         for template in refused {
             if !others.iter().all(|spans| spans.contains(&template.span)) {
+                continue;
+            }
+            // Where Babel or another JSX runtime may compile the module, only what base (main)
+            // reports: its markup without the attributes that decide a parse, never a template
+            // holding an `annotation-xml` or an `input` (review 8 B5).
+            if elsewhere && !base_refuses(&template.html) {
                 continue;
             }
             let reach = cx.reach(template.span);
@@ -141,4 +148,25 @@ fn modes(cx: &CheckCx<'_, '_>) -> Vec<Mode> {
         }
     }
     modes
+}
+
+/// Whether base (main) refuses a template the layout reads as `html`: the same markup without
+/// the attributes that decide a parse (`solid_html::validate::decided_attributes`), refused by
+/// the validator, holding no `annotation-xml` or `input` (whose parse an attribute decides,
+/// which base's markup drops).
+fn base_refuses(html: &str) -> bool {
+    let mut base = html.to_owned();
+    for decided in [
+        " encoding=\"text/html\"",
+        " encoding=\"application/xhtml+xml\"",
+        " color=\"\"",
+        " type=\"hidden\"",
+    ] {
+        base = base.replace(decided, "");
+    }
+    let lower = base.to_ascii_lowercase();
+    if lower.contains("<annotation-xml") || lower.contains("<input") {
+        return false;
+    }
+    base == html || solid_html::validate::is_invalid_markup(&base).is_some()
 }

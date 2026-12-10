@@ -214,6 +214,8 @@ struct Candidates<'b> {
     /// (`solid_check::writers`).
     scoping: &'b Scoping,
     consts: &'b solid_check::writers::ConstObjects,
+    /// The module's native elements' proven namespaces (`solid_check::writers::Namespaces`).
+    namespaces: &'b solid_check::writers::Namespaces,
     /// The rules' slots, for what code outside an element may write
     /// (`solid_check::Shared::outside_writers`).
     shared: &'b Shared,
@@ -325,6 +327,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     solid_check::writers::Writers::of(
                         &element.attributes,
                         tag,
+                        self.namespaces.space(element.span.start),
                         self.scoping,
                         self.consts,
                         self.shared.outside_writers(),
@@ -332,7 +335,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 })
                 .last(solid_check::writers::Sink::Attribute(&name));
             let at = solid_check::writers::At::new(index, attribute.span.start);
-            if last.replaced(at) {
+            // Not where Babel or another JSX runtime may compile the module: a plugin may
+            // rewrite the JSX the proof reads (review 8 B3).
+            if last.replaced(at) && !self.elsewhere {
                 continue;
             }
             // A report base never made needs the element proven placed in a page too
@@ -520,6 +525,7 @@ pub fn collect_uses(
         options,
         scoping,
         consts: shared.const_objects(module, scoping),
+        namespaces: shared.namespaces(module, &options),
         shared,
         elsewhere: shared.jsx_elsewhere(module, &options),
     };

@@ -616,9 +616,10 @@ fn names_that_are_no_event() {
         "const handler = () => \"f\";\nlet el = <div onclick={handler} prop:onclick={null} />",
     ));
     assert_eq!(check(RULE, &source).len(), 1, "{source}");
-    // An earlier writer is replaced by the function: still reported.
+    // An earlier writer is replaced by the function: still reported. (A string there is
+    // inline handler code the module holds, which may reach any element: review 8.)
     let source = mounted(&unchecked(
-        "const handler = () => \"f\";\nlet el = <div {...{ onfoo: \"configured\" }} onfoo={handler} />",
+        "const handler = () => \"f\";\nlet el = <div {...{ onfoo: 1 }} onfoo={handler} />",
     ));
     assert_eq!(check(RULE, &source).len(), 1, "{source}");
 }
@@ -847,7 +848,8 @@ fn the_last_writer_in_the_compiler_s_order() {
         "const h = () => \"f\";\nlet el = <svg onfoo={h} ONFOO=\"configured\" />",
         "const h = () => \"f\";\nlet el = <svg {...{ onfoo: h }} {...{ ONFOO: \"configured\" }} />",
         // A `const` object whose keys are known and hold no `onfoo`.
-        "const h = () => \"f\";\nconst text = { onbar: \"c\", title: \"c\" };\nlet el = <div onfoo={h} {...text} />",
+        // (`onbar: 0`: a string there is inline handler code, which may reach any element.)
+        "const h = () => \"f\";\nconst text = { onbar: 0, title: \"c\" };\nlet el = <div onfoo={h} {...text} />",
         // The constant is the last writer: reported.
         "let el = <div {...{ onClick: h, onClick: 1 }} />",
         "const h = () => {};\nlet el = <div onClick={h} {...{ onClick: 1 }} />",

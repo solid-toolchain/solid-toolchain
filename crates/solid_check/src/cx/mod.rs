@@ -78,6 +78,8 @@ pub struct Shared {
     jsx_elsewhere: std::cell::OnceCell<bool>,
     /// The module's `const` objects a spread may read keys from ([`crate::writers`]).
     const_objects: std::cell::OnceCell<crate::writers::ConstObjects>,
+    /// The module's native elements' proven namespaces ([`crate::writers::Namespaces`]).
+    namespaces: std::cell::OnceCell<crate::writers::Namespaces>,
     render: render::Cells,
     retained: retained::Cells,
     rows: rows::Cells,

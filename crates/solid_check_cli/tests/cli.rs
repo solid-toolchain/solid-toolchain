@@ -5053,10 +5053,10 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
                 r#"{ "dependencies": { "react": "19.0.0", "react-dom": "19.0.0" } }"#,
             ),
             ("site/src/a.jsx", aria),
-            // Review lane-a F1: in the React package, a module with Solid's own JSX pragma (only
-            // Solid's transform builds it: `@solidjs/web/jsx-runtime` exports no `jsx`), and a
-            // module with no JSX that imports Solid, are Solid's; one with JSX and a Solid
-            // import but no pragma may be React's (solid-js as a state library).
+            // Review lane-a F1: in the React package, a module with no JSX that imports Solid
+            // is Solid's; one with JSX and a Solid import may be React's (solid-js as a state
+            // library), with Solid's own JSX pragma too (review 8 B5: a pragma proves nothing
+            // against a Babel plugin, and the packages do not tell Babel from React apart).
             (
                 "site/src/pragma.jsx",
                 "/** @jsxImportSource @solidjs/web */\nimport { render } from \"@solidjs/web\";\nconst A = (p) => <button role=\"radio\" aria-checked={p.a === p.b}>x</button>;\nexport const B = ({ label }) => <b>{label}</b>;\nrender(() => <A a={1} b={2} />, document.getElementById(\"root\"));\n",
@@ -5149,11 +5149,7 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     paths.sort_unstable();
-    assert_eq!(
-        paths,
-        ["app/src/a.jsx", "mixed/src/a.jsx", "site/src/pragma.jsx"],
-        "{stdout}"
-    );
+    assert_eq!(paths, ["app/src/a.jsx", "mixed/src/a.jsx"], "{stdout}");
 
     let spellcheck = "import { render } from \"@solidjs/web\";\nconst A = () => <input spellcheck={false} />;\nrender(() => <A />, document.getElementById(\"root\"));\n";
     for (manifest, reported) in [
@@ -5619,4 +5615,151 @@ fn review_7_probes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // The positive controls report what base did not (the gates are not vacuous).
     assert_eq!(controls, 7);
+}
+
+/// Review 8's probes (`tests/review8.json`: the reviewer's fixtures and the leads of the earlier
+/// attempt's evidence, `lead-…`, each a project in `app/` with the page's `#root`, hydration
+/// off, and the Babel plugins and page writer beside it). `base` is the base binary's
+/// (7a2402433) on the same layout. Every probe gives base's rows (B1: `prop:`/case on SVG and
+/// MathML elements; B2: two spellings of a non-delegated event; B3: a Babel config; B4: JSX
+/// never returned by `&&`/`||`/`??`, a `Switch`'s later `Match` and `fallback`; B5: Babel and
+/// the nesting `<input>`, a Solid pragma, a git-ignored `.babelrc`; B6: an import landing on no
+/// file yet; the leads: an extensionless import, a `node_modules`-relative one, an import map,
+/// an `onerror` string in JSX or a spread, forced markup, a spread on `Show`, `prop:outerText`
+/// above, `.map` of an empty array) but the listed ones: proven replacements (an HTML
+/// element's reflecting `prop:title`, a later literal spread key, a nullish key), the owner's
+/// out-of-premise rulings (a replaced `toString`, an own `map` on an array) and the positive
+/// controls, each a new report the fixes keep.
+#[test]
+fn review_8_probes() {
+    const NOT_BASE: [&str; 17] = [
+        "a1c-html-a-prop",
+        "a3n-event-null-spread",
+        "d1-nesting-input",
+        "d2c-adds-control",
+        "lead-accessor-control",
+        "lead-aria-control",
+        "lead-coercion-accessor",
+        "lead-coercion-event",
+        "lead-event-control",
+        "lead-floor-accessor-spread-setchildren",
+        "lead-floor-event-distinct-listeners-null-spread",
+        "lead-floor-reflection-html",
+        "lead-map-own-method-accessor",
+        "lead-map-own-method-aria",
+        "lead-map-own-method-event",
+        "lead-nesting-input-duplicates",
+        "lead-nesting-input-visible",
+    ];
+    // New reports the fixes keep: the gates are not vacuous.
+    const CONTROLS: [&str; 7] = [
+        "d1-nesting-input",
+        "d2c-adds-control",
+        "lead-accessor-control",
+        "lead-aria-control",
+        "lead-event-control",
+        "lead-nesting-input-duplicates",
+        "lead-nesting-input-visible",
+    ];
+    let probes: serde_json::Value = serde_json::from_str(include_str!("review8.json")).unwrap();
+    let rules = [
+        "style-prop",
+        "no-boolean-enumerated-attribute",
+        "event-handlers",
+        "no-accessor-as-prop",
+        "removed-api",
+        "valid-use-server",
+        "validate-jsx-nesting",
+    ];
+    let outside = [
+        (
+            "outside-writer.js",
+            "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });",
+        ),
+        (
+            "remove-forced-title.cjs",
+            "module.exports = () => ({visitor:{JSXAttribute(p){if(p.node.name.type === \"JSXNamespacedName\" && p.node.name.namespace.name === \"prop\") p.remove();}}});",
+        ),
+        (
+            "hide-input.cjs",
+            "module.exports = ({types:t}) => ({visitor:{JSXElement(p) {\n  if (p.node.openingElement.name.name !== \"table\") return;\n  const wrap = (name, children) => t.jsxElement(\n    t.jsxOpeningElement(t.jsxIdentifier(name), [], false),\n    t.jsxClosingElement(t.jsxIdentifier(name)), children\n  );\n  p.node.children = [wrap(\"tbody\", [wrap(\"tr\", [wrap(\"td\", p.node.children)])])];\n}}});\n",
+        ),
+        (
+            "aria.cjs",
+            "module.exports = ({types:t}) => ({visitor:{JSXAttribute(p) { if (p.node.name.name === \"aria-pressed\") p.node.value = t.stringLiteral(\"true\"); }}});",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, probe) in probes.as_object().unwrap() {
+        let top =
+            std::env::temp_dir().join(format!("solid-check-cli-{}-r8-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let mut files: Vec<(String, String)> = [
+            GIT,
+            SOLID_2_MANIFEST,
+            SOLID_2_MODULE,
+            SOLID_WEB_MANIFEST,
+            SOLID_WEB_MODULE,
+        ]
+        .iter()
+        .map(|(path, text)| (format!("app/{path}"), (*text).to_owned()))
+        .collect();
+        for (path, text) in probe["files"].as_object().unwrap() {
+            files.push((format!("app/{path}"), text.as_str().unwrap().to_owned()));
+        }
+        for (path, text) in outside {
+            files.push((path.to_owned(), text.to_owned()));
+        }
+        for (path, text) in &files {
+            let path = top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut args = vec!["--no-cache", "--format", "json"];
+        let flags: Vec<String> = rules
+            .iter()
+            .map(|rule| format!("solid/{rule}=warn"))
+            .collect();
+        for flag in &flags {
+            args.extend(["--rule", flag.as_str()]);
+        }
+        let (_, out, err) = run(&top.join("app"), &args);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{name}: {out}\n{err}"));
+        let mut rows: Vec<String> = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|file| {
+                file["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|diagnostic| {
+                        format!(
+                            "{}:{} {}",
+                            file["path"].as_str().unwrap(),
+                            diagnostic["line"],
+                            diagnostic["rule"]
+                                .as_str()
+                                .unwrap()
+                                .trim_start_matches("solid/")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        rows.sort();
+        if serde_json::json!(rows) != probe["expected"] {
+            wrong.push(format!("{name}: {rows:?} != {}", probe["expected"]));
+        }
+        if !NOT_BASE.contains(&name.as_str()) && serde_json::json!(rows) != probe["base"] {
+            wrong.push(format!("{name} (base): {rows:?} != {}", probe["base"]));
+        }
+        if CONTROLS.contains(&name.as_str()) && probe["expected"] == probe["base"] {
+            wrong.push(format!("{name}: a control that reports nothing new"));
+        }
+        std::fs::remove_dir_all(top).unwrap();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

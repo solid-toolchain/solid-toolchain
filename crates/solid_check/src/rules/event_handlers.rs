@@ -153,6 +153,10 @@ impl Check for EventHandlers {
             });
         let element_cx = Element {
             tag: tag.name.as_str(),
+            space: cx
+                .shared
+                .namespaces(cx.module, cx.options)
+                .space(element.span.start),
             custom,
             path: attribute_path(element),
             attributes: &element.attributes,
@@ -342,6 +346,8 @@ fn is_opaque_spread(item: &JSXAttributeItem<'_>) -> bool {
 /// The element an attribute is on.
 struct Element<'e, 'a> {
     tag: &'e str,
+    /// The element's proven namespace ([`crate::writers::Namespaces`]).
+    space: crate::writers::Space,
     custom: bool,
     path: AttributePath,
     attributes: &'e [JSXAttributeItem<'a>],
@@ -354,13 +360,37 @@ struct Element<'e, 'a> {
     consts: &'e crate::writers::ConstObjects,
     /// What code outside the element may write ([`crate::writers::Writers::of`]).
     outside: &'e crate::Outside,
-    /// Another JSX runtime may compile the module (`CheckCx::jsx_elsewhere`).
+    /// Another JSX runtime, or a Babel configuration, may compile the module
+    /// (`CheckCx::jsx_elsewhere`): no report base never made, and no base report dropped on
+    /// a fact of the JSX as written ([`crate::writers::Last::replaced`]: a plugin may rewrite
+    /// it; review 8 B3).
     elsewhere: bool,
     /// Every sink's last writer, found once per element.
     writers: std::cell::OnceCell<crate::writers::Writers<'e, 'a>>,
 }
 
 impl<'e, 'a> Element<'e, 'a> {
+    /// Whether an object literal spread after the item at `index` sets `name` (base's own
+    /// drop of a truthy constant: kept where the writers' proof is not read).
+    fn set_later(&self, index: usize, name: &str) -> bool {
+        self.attributes.iter().skip(index + 1).any(|item| {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::SpreadAttribute(spread) = item else {
+                return false;
+            };
+            let Expression::ObjectExpression(object) = crate::rules::unwrap_ts(&spread.argument)
+            else {
+                return false;
+            };
+            object.properties.iter().any(|property| {
+                property
+                    .key()
+                    .and_then(crate::rules::static_key)
+                    .is_some_and(|key| key == name)
+            })
+        })
+    }
+
     fn names(&self) -> &Names<'e> {
         self.names.get_or_init(|| Names::of(self.attributes))
     }
@@ -378,6 +408,7 @@ impl<'e, 'a> Element<'e, 'a> {
             crate::writers::Writers::of(
                 self.attributes,
                 self.tag,
+                self.space,
                 self.scoping,
                 self.consts,
                 self.outside,
@@ -556,7 +587,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             // A later writer of the name replaces the function before Solid writes it: base
             // (main) reports unless that is proven (review 6's base floor).
             let (last, at) = element.last(found, crate::writers::Sink::Attribute(name));
-            if last.replaced(at) {
+            if last.replaced(at) && !element.elsewhere {
                 return None;
             }
             let event = name[2..].to_ascii_lowercase();
@@ -625,8 +656,11 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             if element.path == AttributePath::Spread && found.value == Value::Truthy {
                 // The constant must be the listener's last writer: a later attribute, key (in
                 // the same literal, a nested one) or `const` object's key replaces it.
-                let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
-                if last.replaced(at) {
+                let (last, at) = element.last(found, crate::writers::Sink::Listener(name));
+                // Base (main) drops it where a later object literal spread sets the same
+                // name, under any compiler: kept.
+                if last.replaced(at) && (!element.elsewhere || element.set_later(found.index, name))
+                {
                     return None;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -660,8 +694,8 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             }
             // Replaced by a later writer, or a nullish value: no listener is bound under the
             // name (review lane-a B5). Only a proven one (review 6's base floor).
-            let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
-            if last.replaced(at) {
+            let (last, at) = element.last(found, crate::writers::Sink::Listener(name));
+            if last.replaced(at) && !element.elsewhere {
                 return None;
             }
             // A constant on the planned path is written as an attribute, not bound.

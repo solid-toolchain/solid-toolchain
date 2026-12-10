@@ -9,9 +9,12 @@
 //!   source order; the last wins (`{...{ onClick: 1, onClick: h }}` keeps `h`; a nested literal
 //!   spread's keys are the outer literal's, at its place).
 //! - **Names**: an HTML element's attribute names are ASCII case-insensitive (the parser and
-//!   `setAttribute` lower-case them); an SVG element's are not (`ONFOO` is another
-//!   attribute). A listener (`onClick`, `onCLICK`: `click`) writes no attribute and an
-//!   attribute no listener. `prop:X` (an attribute or a spread key) writes the property `X`,
+//!   `setAttribute` lower-case them); a foreign (SVG, MathML) element's are not (`ONFOO` is another
+//!   attribute). The namespace is the one the element's JSX ancestry proves ([`Namespaces`]);
+//!   where none is, another spelling of a name is a writer the model cannot name (review 8 B1:
+//!   an `<a>`, a `<title>` inside an `<svg>` are SVG elements). A listener (`onClick`, `onCLICK`: `click`) writes no attribute and an
+//!   attribute no listener; two spellings of a non-delegated event are two listeners
+//!   ([`Writers::slot`]). `prop:X` (an attribute or a spread key) writes the property `X`,
 //!   which writes the attribute only where the property reflects it: never for an `on…`
 //!   handler property (`prop:onfoo`: an expando); any other name may. A `prop:` write is
 //!   never the template's: it follows the statics.
@@ -36,7 +39,7 @@ use solid_semantic::events::{Binding, binding};
 pub enum Sink<'s> {
     /// The attribute of this name.
     Attribute(&'s str),
-    /// The listener for this event (lowercased).
+    /// The listener the handler prop of this name (`onClick`) binds.
     Listener(&'s str),
 }
 
@@ -131,44 +134,166 @@ impl Last<'_, '_> {
     }
 }
 
-/// The SVG elements by tag (an element named so is built in the SVG namespace, whose
-/// attribute names keep their case); `a`, `title`, `script`, `style`, `image` aside (either).
-const SVG_TAGS: [&str; 30] = [
-    "svg",
-    "g",
-    "path",
-    "circle",
-    "rect",
-    "line",
-    "polyline",
-    "polygon",
-    "ellipse",
-    "defs",
-    "use",
-    "symbol",
-    "text",
-    "tspan",
-    "textPath",
-    "mask",
-    "pattern",
-    "clipPath",
-    "linearGradient",
-    "radialGradient",
-    "stop",
-    "filter",
-    "foreignObject",
-    "marker",
-    "desc",
-    "switch",
-    "animate",
-    "animateMotion",
-    "animateTransform",
-    "set",
-];
+/// What an element's namespace is proven to be ([`Namespaces`], review 8 B1): an HTML element's
+/// attribute names fold case and its global properties reflect ([`REFLECTING`]); a foreign
+/// (SVG, MathML) element's keep their case; an unknown one may be either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    Html,
+    Foreign,
+    Unknown,
+}
 
-/// Whether `tag` may be an HTML element (its attribute names then fold case).
-fn may_fold(tag: &str) -> bool {
-    !SVG_TAGS.contains(&tag) && !tag.starts_with("fe")
+/// Each native JSX element's namespace where its JSX ancestry proves it (by its opening
+/// element's span start), the HTML parser's rules ([`solid_html::namespace`]): a template
+/// root's from its own tag (the wrapper Solid's DOM compiler parses it in) in a client-only
+/// build, else (server markup, printed into an element a caller may write: an `<svg>`) only a
+/// breakout tag; a child written directly inside a native element from its parent's
+/// (`<svg>`, `<math>`, `foreignObject` and the other integration points). A child of a
+/// fragment inside a native element is decided only by a breakout tag.
+#[derive(Default)]
+pub struct Namespaces(FxHashMap<u32, solid_html::namespace::Namespace>);
+
+impl Namespaces {
+    /// `server_markup`: the elements may be the server's markup, hydrated (the build's
+    /// `hydratable` not known `false`).
+    pub fn of(program: &Program<'_>, server_markup: bool) -> Namespaces {
+        let mut walk = SpaceWalk {
+            server_markup,
+            context: SpaceContext::Root,
+            found: FxHashMap::default(),
+        };
+        walk.visit_program(program);
+        Namespaces(walk.found)
+    }
+
+    /// The namespace of the native element whose opening element starts at `start`.
+    pub fn space(&self, start: u32) -> Space {
+        match self.0.get(&start) {
+            Some(solid_html::namespace::Namespace::Html) => Space::Html,
+            Some(_) => Space::Foreign,
+            None => Space::Unknown,
+        }
+    }
+}
+
+/// Where a JSX element is written ([`Namespaces::of`]'s walk).
+#[derive(Clone)]
+enum SpaceContext {
+    /// A template's root: in an expression, an attribute, a component's children, a fragment
+    /// that is itself a root.
+    Root,
+    /// Directly inside a native element: its namespace (if known), its tag, whether a
+    /// `select` may be open around it.
+    Native(Option<solid_html::namespace::Namespace>, String, bool),
+    /// Inside a fragment inside a native element.
+    Uncertain(bool),
+}
+
+struct SpaceWalk {
+    server_markup: bool,
+    context: SpaceContext,
+    found: FxHashMap<u32, solid_html::namespace::Namespace>,
+}
+
+impl SpaceWalk {
+    fn children(&mut self, children: &[oxc_ast::ast::JSXChild<'_>], inside: &SpaceContext) {
+        for child in children {
+            self.context = match child {
+                oxc_ast::ast::JSXChild::Element(_) | oxc_ast::ast::JSXChild::Fragment(_) => {
+                    inside.clone()
+                }
+                _ => SpaceContext::Root,
+            };
+            self.visit_jsx_child(child);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for SpaceWalk {
+    fn visit_jsx_element(&mut self, element: &oxc_ast::ast::JSXElement<'a>) {
+        use solid_html::namespace::{child_namespace, root_namespace};
+        solid_kernel::work::tick();
+        let context = std::mem::replace(&mut self.context, SpaceContext::Root);
+        let opening = &element.opening_element;
+        let oxc_ast::ast::JSXElementName::Identifier(tag) = &opening.name else {
+            // A component, a member or namespaced name: its props and children are roots.
+            walk::walk_jsx_element(self, element);
+            self.context = context;
+            return;
+        };
+        let tag = tag.name.as_str();
+        // A root's static `xmlns` picks its wrapper; one not a plain string, or an object
+        // literal spread that may hold one (a compile may read its keys as attributes), leaves
+        // it undecided. Another spread's keys are the runtime's, after the template is parsed.
+        let xmlns = opening.attributes.iter().find_map(|item| match item {
+            JSXAttributeItem::Attribute(attribute) if attribute.is_identifier("xmlns") => {
+                match &attribute.value {
+                    Some(JSXAttributeValue::StringLiteral(value)) => Some(value.value.as_str()),
+                    _ => Some(None),
+                }
+            }
+            JSXAttributeItem::SpreadAttribute(spread) => {
+                match crate::rules::unwrap_ts(&spread.argument) {
+                    Expression::ObjectExpression(object)
+                        if object.properties.iter().any(|property| match property {
+                            ObjectPropertyKind::SpreadProperty(_) => true,
+                            property => property
+                                .key()
+                                .and_then(static_key)
+                                .is_none_or(|key| key.eq_ignore_ascii_case("xmlns")),
+                        }) =>
+                    {
+                        Some(None)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let (namespace, select) = match &context {
+            // Server markup printed into a caller's element: a breakout tag is HTML anywhere,
+            // an `svg` or `math` start tag never is (the caller's namespace or its own).
+            SpaceContext::Root if self.server_markup => (
+                match tag {
+                    "svg" => Some(solid_html::namespace::Namespace::Svg),
+                    "math" => Some(solid_html::namespace::Namespace::MathMl),
+                    _ => child_namespace(None, "", tag, true),
+                },
+                true,
+            ),
+            SpaceContext::Root => (
+                match xmlns {
+                    Some(None) => None,
+                    xmlns => Some(root_namespace(tag, xmlns.flatten())),
+                },
+                false,
+            ),
+            SpaceContext::Native(parent, parent_tag, select) => {
+                (child_namespace(*parent, parent_tag, tag, *select), *select)
+            }
+            SpaceContext::Uncertain(select) => (child_namespace(None, "", tag, *select), *select),
+        };
+        if let Some(namespace) = namespace {
+            self.found.insert(opening.span.start, namespace);
+        }
+        self.visit_jsx_opening_element(opening);
+        let inside = SpaceContext::Native(namespace, tag.to_owned(), select || tag == "select");
+        self.children(&element.children, &inside);
+        self.context = context;
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &oxc_ast::ast::JSXFragment<'a>) {
+        let context = std::mem::replace(&mut self.context, SpaceContext::Root);
+        let inside = match &context {
+            SpaceContext::Root => SpaceContext::Root,
+            SpaceContext::Native(_, _, select) | SpaceContext::Uncertain(select) => {
+                SpaceContext::Uncertain(*select)
+            }
+        };
+        self.children(&fragment.children, &inside);
+        self.context = context;
+    }
 }
 
 /// Whether `prop:name` may write an attribute (its property may reflect one): not an `on…`
@@ -202,15 +327,11 @@ const REFLECTING: [&str; 15] = [
 ];
 
 /// The attributes `prop:name` on `tag` may write, where no reflection is proven
-/// ([`prop_reflects`]): on a plain HTML element its name lowercased, and the attribute an IDL
+/// ([`prop_reflects`]): on a plain HTML element ([`plain_html`]) its name lowercased, and the attribute an IDL
 /// attribute of another spelling reflects (`className`, `htmlFor`, `ariaPressed`, ...);
 /// `None` (any attribute) for a content or token-list setter, `dataset`, or another element.
-fn prop_may_write(tag: &str, name: &str) -> Option<Vec<String>> {
-    let html = !tag.is_empty()
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && may_fold(tag);
+fn prop_may_write(tag: &str, space: Space, name: &str) -> Option<Vec<String>> {
+    let html = plain_html(tag, space);
     let content = [
         "innerHTML",
         "outerHTML",
@@ -242,15 +363,20 @@ fn prop_may_write(tag: &str, name: &str) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// The attribute `prop:name` on `tag` is proven to write: a plain HTML element (lowercase, no
-/// `-`, not SVG) and a [`REFLECTING`] property spelled exactly.
-fn prop_reflects(tag: &str, name: &str) -> Option<String> {
-    let html = !tag.is_empty()
+/// A plain HTML element: proven in the HTML namespace ([`Namespaces`]), lowercase, no `-` (a
+/// custom element's own properties may write anything).
+fn plain_html(tag: &str, space: Space) -> bool {
+    space == Space::Html
+        && !tag.is_empty()
         && tag
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && may_fold(tag);
-    (html && REFLECTING.contains(&name)).then(|| name.to_ascii_lowercase())
+}
+
+/// The attribute `prop:name` on `tag` is proven to write: a plain HTML element ([`plain_html`])
+/// and a [`REFLECTING`] property spelled exactly.
+fn prop_reflects(tag: &str, space: Space, name: &str) -> Option<String> {
+    (plain_html(tag, space) && REFLECTING.contains(&name)).then(|| name.to_ascii_lowercase())
 }
 
 /// The module's `const` object literals a spread may read keys from ([`ConstObjects::of`]).
@@ -447,8 +573,10 @@ fn plain_attribute_name(name: &str) -> bool {
 pub struct Writers<'e, 'a> {
     /// Per attribute name (ASCII-lowercased where the element may be HTML), the last writer.
     attributes: FxHashMap<String, (Key, Written<'e, 'a>)>,
-    /// Per event (lowercased), the last writer of its listener.
+    /// Per listener slot ([`Writers::slot`]), the last writer of its listener.
     listeners: FxHashMap<String, (Key, Written<'e, 'a>)>,
+    /// A spread merges the element's props: the runtime binds every handler (`assignProp`).
+    spread: bool,
     /// The last writer the model cannot name (it may write any sink).
     unknown: Option<Key>,
     /// The last forced property not proven to reflect a named attribute ([`prop_reflects`])
@@ -457,8 +585,12 @@ pub struct Writers<'e, 'a> {
     /// Per attribute name (folded), the last forced property not proven to reflect it that
     /// may write it ([`prop_may_write`]): no proof, never a replacement (review 7 B1).
     maybe: FxHashMap<String, Key>,
+    /// On an element whose namespace is not proven ([`Space::Unknown`]), per lowercased
+    /// attribute name, its spellings and their last writers: another spelling may be the same
+    /// attribute (HTML) or not (foreign), so it is a writer the model cannot name.
+    spellings: FxHashMap<String, Vec<(String, Key)>>,
     tag: String,
-    fold: bool,
+    space: Space,
     /// What code outside the element may write after it is rendered (a `ref`, a query, ...).
     outside: &'e crate::Outside,
 }
@@ -479,6 +611,7 @@ impl<'e, 'a> Writers<'e, 'a> {
     pub fn of(
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
+        space: Space,
         scoping: &Scoping,
         consts: &ConstObjects,
         outside: &'e crate::Outside,
@@ -492,8 +625,10 @@ impl<'e, 'a> Writers<'e, 'a> {
             unknown: None,
             unknown_attribute: None,
             maybe: FxHashMap::default(),
+            spellings: FxHashMap::default(),
+            spread,
             tag: tag.to_owned(),
-            fold: may_fold(tag),
+            space,
             outside,
         };
         let mut halted = false;
@@ -579,8 +714,8 @@ impl<'e, 'a> Writers<'e, 'a> {
             if !prop_may_reflect(property) {
                 return;
             }
-            let Some(attribute) = prop_reflects(&self.tag, property) else {
-                match prop_may_write(&self.tag, property) {
+            let Some(attribute) = prop_reflects(&self.tag, self.space, property) else {
+                match prop_may_write(&self.tag, self.space, property) {
                     Some(names) => {
                         for name in names {
                             let entry = self.maybe.entry(self.folded(&name)).or_insert(key);
@@ -600,8 +735,19 @@ impl<'e, 'a> Writers<'e, 'a> {
             (&mut self.attributes, attribute)
         } else {
             match binding(name) {
-                Binding::Listener { event } => (&mut self.listeners, event),
+                Binding::Listener { event } => {
+                    let slot = self.slot(name, &event);
+                    (&mut self.listeners, slot)
+                }
                 Binding::Attribute => {
+                    if self.space == Space::Unknown {
+                        let spellings =
+                            self.spellings.entry(name.to_ascii_lowercase()).or_default();
+                        match spellings.iter_mut().find(|(spelling, _)| spelling == name) {
+                            Some((_, last)) => *last = (*last).max(key),
+                            None => spellings.push((name.to_owned(), key)),
+                        }
+                    }
                     let name = self.folded(name);
                     (&mut self.attributes, name)
                 }
@@ -613,8 +759,24 @@ impl<'e, 'a> Writers<'e, 'a> {
         }
     }
 
+    /// The slot the handler prop `name` (for `event`) binds its listener in (review 8 B2).
+    /// Solid's runtime (`assignProp`, `@solidjs/web` 2.0.4) keeps the previous value per prop
+    /// key: a non-delegated event's listener is added with `addEventListener` and removed only
+    /// by its own key's next value, so two spellings (`onDoubleClick`, `onDoubleclick`) are two
+    /// listeners, and a `null` under one removes nothing of the other's. A delegated event's
+    /// handler is the element's one `$$event` property, which any spelling writes: one slot,
+    /// but only where a spread sends every prop through the runtime (without one, the compile
+    /// decides delegation by its `delegateEvents` option, whose default is no attestation).
+    fn slot(&self, name: &str, event: &str) -> String {
+        if self.spread && solid_plan::effective::dom::is_delegated_event(event) {
+            format!("$${event}")
+        } else {
+            name.to_owned()
+        }
+    }
+
     fn folded(&self, name: &str) -> String {
-        if self.fold {
+        if self.space == Space::Html {
             name.to_ascii_lowercase()
         } else {
             name.to_owned()
@@ -625,11 +787,17 @@ impl<'e, 'a> Writers<'e, 'a> {
     pub fn last(&self, sink: Sink<'_>) -> Last<'e, 'a> {
         let best = match sink {
             Sink::Attribute(name) => self.attributes.get(&self.folded(name)),
-            Sink::Listener(event) => self.listeners.get(event),
+            Sink::Listener(name) => match binding(name) {
+                Binding::Listener { event } => self.listeners.get(&self.slot(name, &event)),
+                Binding::Attribute => None,
+            },
         };
         let outside = match sink {
             Sink::Attribute(name) => self.outside.writes(name),
-            Sink::Listener(event) => self.outside.writes(&format!("on{event}")),
+            Sink::Listener(name) => match binding(name) {
+                Binding::Listener { event } => self.outside.writes(&format!("on{event}")),
+                Binding::Attribute => true,
+            },
         };
         let unknown = match sink {
             Sink::Attribute(name) => self
@@ -638,9 +806,26 @@ impl<'e, 'a> Writers<'e, 'a> {
                 .max(self.maybe.get(&self.folded(name)).copied()),
             Sink::Listener(_) => self.unknown,
         };
+        // Another spelling on an element whose namespace is not proven: the same attribute or
+        // another, written where it stands (no code of its own, so never after it is placed).
+        let spelling = match sink {
+            Sink::Attribute(name) => {
+                self.spellings
+                    .get(&name.to_ascii_lowercase())
+                    .and_then(|spellings| {
+                        spellings
+                            .iter()
+                            .filter(|(spelling, _)| spelling != name)
+                            .map(|(_, key)| *key)
+                            .max()
+                    })
+            }
+            Sink::Listener(_) => None,
+        };
+        let after =
+            |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _)| key > *best));
         Last {
-            unknown_after: outside
-                || unknown.is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
+            unknown_after: outside || after(unknown) || after(spelling),
             unknown_any: unknown.is_some(),
             known: best.map(|((_, at), written)| (*at, *written)),
         }
