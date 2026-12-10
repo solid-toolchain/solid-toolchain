@@ -502,6 +502,37 @@ a literal `require` or `import()` of a Solid module) stops the rule at once (`re
 fixes the false positive a same-module `enableExternalSource` bridge gave on `main`
 (`setTarget(1)`). Where no host answers (a lone file, the language server with no project),
 the premise holds too: an ordinary program installs no hook it does not import.
+
+The fact is one, of the whole project: every code file the walk found (test modules and a test
+runner's setup files included: a Vitest `setupFiles` entry under `test/` that installs a bridge
+refutes it, review 8 of lane B, B4) and everything they load. A hook anywhere refutes it for
+every module (a per-entry split was tried and reverted: a module loaded by a glob, a
+template-literal `import()`, a generated entry, an alias the page reader refuses or a runner's
+setup file has an importer the host does not read, review 8's B1–B4). The CLI stamps it into
+every build a module may be checked under (`Checks::with_uninstrumented`): the app's render, a
+test runner's, the server-function pass's, a module outside the app's, and each workspace app's
+(its server-function pass's included; review 8, B5).
+
+**Follow-up (review 8, B7: also on `main`).** The language server's and the napi project
+hosts do not compute the fact: their renders keep it `Unknown`, which reads as an ordinary
+program's premise, so a project whose module installs a bridge (`import "./install.js"` before
+the feature) is reported there and not by the CLI. The design:
+- *Language server* (`solid_lsp`): once the background load is `Done`, compute
+  `instrumentation::program(root, config, the project's texts, its resolver, the disk cache,
+  a Memo kept on the server)` off the main loop, and stamp it with `with_uninstrumented` in
+  `settings::configure`'s checks (`reload_checks` rechecks only where it moved). Recompute it
+  on a watched change the CLI's `watch.rs` recomputes on (a module created or removed, a
+  `package.json`, a lockfile, `node_modules`, an `index.html`, a Vite config) and on a save
+  (not a keystroke) of a module whose own `Routes` (`solid_semantic::instrumentation::routes`)
+  changed. Until the first computation the rule's reports that rest on the fact are held
+  back, not published under `Unknown`.
+- *napi* (`packages/compiler`, `DevProject`): its resolver answers through Vite's
+  asynchronous callbacks, so the walk cannot run inside one synchronous call. Compute it in
+  the plugin's `configResolved` with the project root (`projectRoot`) from a native walk and
+  a `NodeResolver` with the config's conditions (a new `Config::with_root_facts` beside
+  `with_vite`), hand it to the
+  project's checks, and recompute it on the dev server's watcher events for the same files as
+  above.
 Tests: `run_with_owner_callbacks_hold_the_literal` (4 reports, 18 attacks),
 `hooks_installed_anywhere_rereview_b`, and the attested host in `eslint_plugin_solid_invalid`
 (the unattested counts are pinned beside it).

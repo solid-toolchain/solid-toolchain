@@ -3438,7 +3438,8 @@ startWebview(document.getElementById('root'));",
         );
     }
     // An importer that runs the exported boot function in a cleanup: no chain; one that runs
-    // it from a listener (the event loop, never a cleanup): a chain.
+    // it from a load listener (the event loop, never a cleanup): a chain. A click listener may
+    // run from a `.click()` inside a cleanup (review 8, B6): no chain.
     let with_other = |other: &'static str| {
         only_c(owned(&[
             c,
@@ -3474,6 +3475,14 @@ M.main();"
 import { main } from './main.jsx';
 document.addEventListener('click', () => main());"
         ),
+        none
+    );
+    assert_eq!(
+        with_other(
+            "// @ts-nocheck
+import { main } from './main.jsx';
+window.addEventListener('load', () => main());"
+        ),
         owned_c
     );
     // grabient `apps/web/src/client.tsx`: `hydrate` in an async start after awaits, where the
@@ -3502,6 +3511,100 @@ async function start() {
 void start();",
     );
     assert_eq!(only_c(owned_on_page(&page, &[c, start])), owned_c);
+}
+
+/// Review 8 of lane B: F3, a boot function run by a function expression called in place (an
+/// IIFE, arrow or `function`) or by `.then` on an intrinsic resolved promise (a microtask)
+/// starts a chain (the merge base reported each: lost main reports); B6, a listener counts as
+/// run from the event loop only for an event only the browser dispatches (`load`,
+/// `DOMContentLoaded`, `pageshow`) on `window` or `document`: any other may run from a
+/// `dispatchEvent` or a `.click()` inside a cleanup, where Solid's guard stands down (the
+/// review's fixture: Chromium dev and prod print `C wrote`, no error).
+#[test]
+fn owned_components_review8_iife_then_and_listeners() {
+    let c = (
+        "/app/src/c.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); console.log('C wrote'); return <p>{v()}</p>; }",
+    );
+    let main_of = |main: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ createRoot, onCleanup }} from 'solid-js';
+import {{ C }} from './c.jsx';
+function boot() {{ render(() => <C />, document.getElementById('root')); }}
+{main}"
+            )
+            .into_boxed_str(),
+        )
+    };
+    let owned_c = vec![("/app/src/c.jsx".to_owned(), "function C".to_owned())];
+    let none: Vec<(String, String)> = Vec::new();
+    let only_c = |mut owned: Vec<(String, String)>| {
+        owned.retain(|(path, _)| path == "/app/src/c.jsx");
+        owned
+    };
+    for main in [
+        // F3: the review's three lost forms.
+        "(() => boot())();",
+        "(function () { boot(); })();",
+        "Promise.resolve().then(boot);",
+        // Their spellings.
+        "(function () { boot(); }());",
+        "!function () { boot(); }();",
+        "void (() => { boot(); })();",
+        "(async () => { await 0; boot(); })();",
+        "(() => (() => boot())())();",
+        "Promise.resolve(1).then(() => boot());",
+        "Promise.resolve('x').then(boot);",
+        "Promise.resolve(null).then(boot);",
+        "(() => { setTimeout(boot); })();",
+        // B6: the events only the browser dispatches, kept.
+        "window.addEventListener('load', boot);",
+        "document.addEventListener('DOMContentLoaded', boot);",
+        "window.addEventListener(`pageshow`, () => boot());",
+        "addEventListener('load', boot);",
+        "globalThis.addEventListener('load', boot);",
+    ] {
+        assert_eq!(
+            only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
+            owned_c,
+            "{main}"
+        );
+    }
+    for main in [
+        // B6: the review's fixture, a listener a cleanup dispatches to.
+        "window.addEventListener('remount', boot);
+const dispose = createRoot((d) => { onCleanup(() => window.dispatchEvent(new Event('remount'))); return d; });
+dispose();",
+        // Any other event or target, or an event named by no literal.
+        "window.addEventListener('remount', boot);",
+        "window.addEventListener('message', boot);",
+        "document.addEventListener('click', () => boot());",
+        "document.body.addEventListener('load', boot);",
+        "const target = new EventTarget();\ntarget.addEventListener('load', boot);",
+        "const name = 'load';\nwindow.addEventListener(name, boot);",
+        // F3's limits: a generator's call runs nothing; an IIFE never reached, or in a
+        // cleanup; `.then` on a promise not proven intrinsic and resolved.
+        "(function* () { boot(); })();",
+        "throw new Error('stop');\n(() => boot())();",
+        "createRoot(() => { onCleanup(() => (() => boot())()); });",
+        "createRoot(() => { onCleanup(() => { Promise.resolve().then(boot); }); });\nPromise.resolve(window.p).then(boot);",
+        "const Promise = { resolve: () => ({ then: (f) => f() }) };\nPromise.resolve().then(boot);",
+        "fetch('/x').then(boot);",
+        // An async IIFE's code in a component's setup is not all setup code.
+        "function D() { (async () => { await 0; boot(); })(); return null; }\ncreateRoot(() => <D />);",
+    ] {
+        assert_eq!(
+            only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
+            none,
+            "{main}"
+        );
+    }
 }
 
 /// Review 5 of lane B, R5-F2 and R5-F3: a module only a `lazy` wrapper loads is a client

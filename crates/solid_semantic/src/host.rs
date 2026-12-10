@@ -393,8 +393,9 @@ pub struct RenderConfig {
     /// installed package's, and of what its development server injects. What a module's own
     /// code may install it sees itself; this says whether another module installs one before
     /// or while it runs. Only `Known(false)` refutes a premise: the CLI host reads the program
-    /// (`solid_project::instrumentation::program`); the napi and LSP hosts leave it Unknown, an
-    /// ordinary program's premise (the owner's ruling of 2026-12-10: no program pollutes a
+    /// (`solid_project::instrumentation::program`) and stamps it into every render a module may
+    /// be checked under; the napi and LSP hosts leave it Unknown (a follow-up: review 8 of
+    /// lane B, B7, `docs/rules/no-write-in-pure-computation.md`), an ordinary program's premise (the owner's ruling of 2026-12-10: no program pollutes a
     /// built-in, compiles code from strings or edits Solid's internals).
     pub uninstrumented: Uninstrumented,
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by

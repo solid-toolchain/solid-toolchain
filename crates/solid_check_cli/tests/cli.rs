@@ -4741,3 +4741,202 @@ fn watch_follows_the_program_fact() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Review 8 of lane B, B1–B5 and F4: the program fact is one, of the whole project. A bridge
+/// that no importer the host reads loads (a glob, a template-literal `import()`, a page the
+/// config writes, `start.clientSetup`, an alias the page reader refuses, a Vitest setup file
+/// under `test/`, a workspace package) still refutes it for every module, and the rule is
+/// silent (Chromium dev and prod print `bridge skipped compute` and `value: 7` in each; Vitest
+/// passes). Each fixture with the bridge made inert holds the fact (the probe reaches it; the
+/// test-directory setup held it before review 8, when the walk skipped test modules).
+#[test]
+fn the_program_fact_is_the_whole_projects_review8() {
+    const BRIDGE: &str = "import { enableExternalSource } from 'solid-js';\nenableExternalSource({ factory: () => ({ track: () => (console.log('bridge skipped compute'), 7), dispose() {} }) });\n";
+    const INERT: &str = "export const inert = 1;\n";
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (
+            "B1: a glob loads the feature",
+            vec![
+                ("src/install.js", "{bridge}"),
+                (
+                    "src/index.jsx",
+                    "import './install.js';\nconst modules = import.meta.glob('./App.jsx');\nawait modules['./App.jsx']();\n",
+                ),
+            ],
+        ),
+        (
+            "B1: a template-literal import loads the feature",
+            vec![
+                ("src/install.js", "{bridge}"),
+                (
+                    "src/index.jsx",
+                    "import './install.js';\nconst name = new URLSearchParams(location.search).get('p') ?? 'App';\nawait import(`./${name}.jsx`);\n",
+                ),
+            ],
+        ),
+        (
+            "B2a: a serve-only plugin injects the bridge into the page",
+            vec![
+                ("src/install.js", "{bridge}"),
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid(), { name: 'dev-bootstrap', apply: 'serve', transformIndexHtml() { return [{ tag: 'script', attrs: { type: 'module', src: '/src/install.js' }, injectTo: 'head-prepend' }]; } }] });\n",
+                ),
+            ],
+        ),
+        (
+            "B2b: start.clientSetup",
+            vec![
+                ("src/install.js", "{bridge}"),
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid({ start: { clientSetup: './src/install.js' }, ssr: false })] });\n",
+                ),
+            ],
+        ),
+        (
+            "B3: a regex alias the page reader refuses",
+            vec![
+                ("src/install.js", "{bridge}"),
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport { fileURLToPath } from 'node:url';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()], resolve: { alias: [{ find: /^~\\//, replacement: fileURLToPath(new URL('./src/', import.meta.url)) }] } });\n",
+                ),
+                (
+                    "src/index.jsx",
+                    "import '~/install.js';\nimport { render } from '@solidjs/web';\nimport { App } from '~/App.jsx';\nrender(() => <App />, document.getElementById('app'));\n",
+                ),
+            ],
+        ),
+        (
+            "B4: a Vitest setup file under test/",
+            vec![
+                ("test/setup.js", "{bridge}"),
+                (
+                    "vitest.config.js",
+                    "export default { test: { environment: 'jsdom', setupFiles: ['./test/setup.js'] }, resolve: { conditions: ['browser', 'development'] } };\n",
+                ),
+                (
+                    "test/feature.test.js",
+                    "import { expect, test } from 'vitest';\nimport { total } from '../src/App.jsx';\ntest('bridge', () => expect(total()).toBe(7));\n",
+                ),
+                ("src/index.jsx", "export {};\n"),
+            ],
+        ),
+        (
+            "B4: a setup file outside test/",
+            vec![
+                ("src/setupTests.js", "{bridge}"),
+                (
+                    "vitest.config.js",
+                    "export default { test: { environment: 'jsdom', setupFiles: ['./src/setupTests.js'] } };\n",
+                ),
+                (
+                    "src/feature.test.js",
+                    "import { expect, test } from 'vitest';\nimport { total } from './App.jsx';\ntest('bridge', () => expect(total()).toBe(7));\n",
+                ),
+                ("src/index.jsx", "export {};\n"),
+            ],
+        ),
+    ];
+    for (what, files) in &cases {
+        for (bridge, expected) in [(BRIDGE, false), (INERT, true)] {
+            let files: Vec<(&str, String)> = files
+                .iter()
+                .map(|(path, text)| (*path, text.replace("{bridge}", bridge)))
+                .collect();
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (*path, text.as_str()))
+                .collect();
+            let dir = program_project("program-review8", &borrowed);
+            let (answer, reported) = program_answer(&dir);
+            // The fact is the evidence: with the bridge it is refuted and names the bridge's
+            // file; inert, it holds (where the reader notes what it assumed ordinary). The
+            // feature is not reported with the bridge (inert, these fixtures load it where the
+            // owned walk proves no client module, so the report is no control here; the
+            // workspace test below has one).
+            let hook = files
+                .iter()
+                .find(|(_, text)| text.contains("enableExternalSource"))
+                .map(|(path, _)| format!("{path}: may reach a Solid hook"));
+            if expected {
+                assert_eq!(answer[0], "write holds, warn holds, read holds", "{what}");
+                assert!(hook.is_none(), "{what}");
+            } else {
+                assert_eq!(answer[0], "write refuted, warn refuted, read refuted", "{what}");
+                assert!(answer.contains(&hook.unwrap()), "{what}: {answer:?}");
+                assert!(!reported, "{what}: reported under a bridge");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+/// Review 8 of lane B, B5 and F4: in a pnpm workspace whose app has its own Vite config, the
+/// program fact is stamped into the app's render too (a workspace package's bridge refutes it
+/// there: Chromium prints `value: 7`), and the app's `index.html` script `/entry.jsx` is found
+/// from the app's own Vite root (no "cannot find" note). The bridge made inert: reported.
+#[cfg(unix)]
+#[test]
+fn the_program_fact_reaches_workspace_apps_review8() {
+    const BRIDGE: &str = "import { enableExternalSource } from 'solid-js';\nenableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });\n";
+    for (lib, expected) in [(BRIDGE, false), ("export const inert = 1;\n", true)] {
+        let dir = layout(
+            "program-review8-workspace",
+            &[
+                GIT,
+                ("package.json", r#"{ "name": "root", "private": true }"#),
+                ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+                (
+                    "solid-check.json",
+                    r#"{ "render": { "generate": "dom", "serverRender": false, "hydratable": false } }"#,
+                ),
+                (
+                    "lib/package.json",
+                    r#"{ "name": "@example/lib", "version": "1.0.0", "type": "module", "exports": "./index.js" }"#,
+                ),
+                ("lib/index.js", lib),
+                (
+                    "app/package.json",
+                    r#"{ "name": "app", "type": "module", "dependencies": { "@example/lib": "workspace:*" } }"#,
+                ),
+                (
+                    "app/vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport solid from '@solidjs/vite-plugin';\nexport default defineConfig({ plugins: [solid()] });\n",
+                ),
+                (
+                    "app/node_modules/@solidjs/vite-plugin/package.json",
+                    r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+                ),
+                (
+                    "app/index.html",
+                    r#"<!doctype html><html><body><script type="module" src="/entry.jsx"></script></body></html>"#,
+                ),
+                (
+                    "app/entry.jsx",
+                    "import '@example/lib';\nimport { createMemo, createSignal } from 'solid-js';\nconst [state, set] = createSignal(0);\nexport const value = createMemo(() => { set(state() + 1); return 1; });\nconsole.log('value:', value());\n",
+                ),
+            ],
+        );
+        std::fs::create_dir_all(dir.join("app/node_modules/@example")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.join("lib"),
+            dir.join("app/node_modules/@example/lib"),
+        )
+        .unwrap();
+        let (_, out, err) = run(&dir, &["--no-cache", "--no-types", "--timings"]);
+        let reported = out.lines().any(|line| {
+            line.starts_with("app/entry.jsx:")
+                && line.ends_with("solid/no-write-in-pure-computation")
+        });
+        assert_eq!(reported, expected, "{out}\n{err}");
+        assert!(!err.contains("cannot find"), "F4: {err}");
+        assert_eq!(
+            err.contains("lib/index.js: may reach a Solid hook"),
+            !expected,
+            "{err}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

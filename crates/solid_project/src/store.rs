@@ -138,13 +138,36 @@ impl Default for Checks {
 impl Checks {
     /// These checks with the host's proof that no module of the program may install one of
     /// Solid's hooks or change a built-in it reads (`RenderConfig::uninstrumented`,
-    /// `crate::instrumentation::program`): on `render`, the one build that proof is of. Never a
-    /// test runner's compile, a module outside the app, nor a workspace's apps.
+    /// `crate::instrumentation::program`), stamped into every build a module of the project
+    /// may be checked under ([`Checks::render_of`]): `render`, a test runner's compile, the
+    /// server-function pass's, what a module outside the app is checked under, and each
+    /// workspace app's (its server-function pass's included). The proof is of the whole
+    /// project (every module the walk found, test modules and their setup files included, and
+    /// all they load), so it holds of each of those programs; a render left `Unknown` where
+    /// the host computed it would read as an ordinary program's premise and match a facade by
+    /// name (review 8 of lane B, B5).
     pub fn with_uninstrumented(
         mut self,
         uninstrumented: solid_semantic::host::Uninstrumented,
     ) -> Self {
-        self.render.uninstrumented = uninstrumented;
+        self.render.uninstrumented = uninstrumented.clone();
+        if let Some(render) = &mut self.runner_render {
+            render.uninstrumented = uninstrumented.clone();
+        }
+        if let Some((_, render)) = &mut self.server_functions {
+            render.uninstrumented = uninstrumented.clone();
+        }
+        if let Some((_, render)) = &mut self.outside {
+            render.uninstrumented = uninstrumented.clone();
+        }
+        if let Some(workspace) = &mut self.workspace {
+            for app in &mut workspace.apps {
+                app.render.uninstrumented = uninstrumented.clone();
+                if let Some(render) = &mut app.server_functions {
+                    render.uninstrumented = uninstrumented.clone();
+                }
+            }
+        }
         self
     }
 

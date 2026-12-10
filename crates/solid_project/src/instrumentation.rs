@@ -38,11 +38,11 @@
 //!   script it loads by `src` (from the root for `/x`, then the public directory's `public/x`);
 //!   an import map, a remote script (`https:`, `//`) or a script the host cannot find is not
 //!   followed;
-//! - **every code file the walk found** (`.js`, `.jsx`, `.ts`, `.tsx`, `.tsrx`) but a test
-//!   module (`solid_semantic::host::test_module`: a test runner's program is another, and a test
-//!   module is checked under no attestation) and a tool's config (`*.config.*`: Node runs it at
-//!   build time), each still read where a module of the program loads it; and every module any
-//!   of them loads, by any
+//! - **every code file the walk found** (`.js`, `.jsx`, `.ts`, `.tsx`, `.tsrx`), test modules
+//!   and a test runner's setup files included (a runner's program loads a project module with
+//!   them: review 8 of lane B, B4, a Vitest `setupFiles` entry under `test/` installing a
+//!   bridge), but a tool's config (`*.config.*`: Node runs it at build time), still read where
+//!   a module of the program loads it; and every module any of them loads, by any
 //!   spelling the resolver follows (a relative path, a `tsconfig` path, a package's `exports`,
 //!   a workspace link, a `.mjs` or a gitignored file the walk skipped), transitively: through
 //!   re-exports (`export *`, `export { x } from`), ES module cycles (each module is read once,
@@ -230,7 +230,7 @@ pub fn program<R: Resolver>(
     let mut seen: FxHashSet<String> = FxHashSet::default();
     let mut wave: Vec<Module> = Vec::new();
     for (path, _) in files {
-        if !tooling(path) && !solid_semantic::host::test_module(path) && seen.insert(path.clone()) {
+        if !tooling(path) && seen.insert(path.clone()) {
             wave.push(Module::File(path.clone()));
         }
     }
@@ -852,15 +852,35 @@ fn scripts(root: &Path, page: &Path, html: &str) -> Vec<Script> {
     found
 }
 
-/// The file a script's `src` names: from the root for `/x` (then the public directory), from
-/// the page's directory otherwise.
+/// The file a script's `src` names: for `/x`, from the page's own Vite root (the nearest
+/// directory above the page, up to `root`, with a Vite config: a workspace app's, review 8 of
+/// lane B, F4), then `root`, each then its public directory; from the page's directory
+/// otherwise.
 fn source(root: &Path, page: &Path, src: &str) -> Script {
     if src.contains("://") || src.starts_with("//") || src.starts_with("data:") {
         return Script::Unfollowed(format!("a remote script `{src}`"));
     }
     let src = src.split(['?', '#']).next().unwrap_or(src);
     let candidates: Vec<PathBuf> = match src.strip_prefix('/') {
-        Some(rest) => vec![root.join(rest), root.join("public").join(rest)],
+        Some(rest) => {
+            let app = page
+                .ancestors()
+                .skip(1)
+                .take_while(|directory| directory.starts_with(root))
+                .find(|directory| {
+                    ["js", "ts", "mjs", "mts", "cjs", "cts"].iter().any(|extension| {
+                        directory.join(format!("vite.config.{extension}")).is_file()
+                    })
+                });
+            let mut bases: Vec<&Path> = app.into_iter().collect();
+            if !bases.contains(&root) {
+                bases.push(root);
+            }
+            bases
+                .into_iter()
+                .flat_map(|base| [base.join(rest), base.join("public").join(rest)])
+                .collect()
+        }
         None => vec![page.parent().unwrap_or(root).join(src)],
     };
     match candidates.into_iter().find(|candidate| candidate.is_file()) {
