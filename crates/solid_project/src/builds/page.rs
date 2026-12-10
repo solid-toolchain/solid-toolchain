@@ -530,7 +530,11 @@ impl<'b, 'a> Reader<'b, 'a> {
                 .map_or(Value::Unknown, |text| Value::Str(text.to_owned())),
             Expression::NumericLiteral(_) => Value::Num,
             Expression::NullLiteral(_) => Value::Nullish,
-            Expression::Identifier(name) if name.name == "undefined" => Value::Nullish,
+            Expression::Identifier(name)
+                if name.name == "undefined" && !self.bindings.contains_key("undefined") =>
+            {
+                Value::Nullish
+            }
             Expression::ObjectExpression(_)
             | Expression::ArrayExpression(_)
             | Expression::ArrowFunctionExpression(_)
@@ -562,10 +566,18 @@ impl<'b, 'a> Reader<'b, 'a> {
                 use oxc_syntax::operator::BinaryOperator;
                 let left = self.value(&binary.left, depth + 1);
                 let right = self.value(&binary.right, depth + 1);
+                let strict = matches!(
+                    binary.operator,
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+                );
                 let same = match (&left, &right) {
                     (Value::Str(a), Value::Str(b)) => a == b,
                     (Value::Bool(a), Value::Bool(b)) => a == b,
-                    (Value::Str(_), Value::Bool(_)) | (Value::Bool(_), Value::Str(_)) => false,
+                    // Review 10 of lane B, B6: `==` converts both to numbers (`'1' == true`
+                    // holds); only `===` tells the types apart.
+                    (Value::Str(_), Value::Bool(_)) | (Value::Bool(_), Value::Str(_)) if strict => {
+                        false
+                    }
                     _ => return Value::Unknown,
                 };
                 match binary.operator {

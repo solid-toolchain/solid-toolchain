@@ -2254,11 +2254,16 @@ fn children_overwritten_in_the_fresh_dom() {
     let mut cases = Vec::new();
     for (index, (jsx, reported, _)) in probes.iter().enumerate() {
         let source = format!("export const App = () => {jsx};\n");
-        let kinds: Vec<&str> = rule_in(&source, false, true)
+        // Review 10 of lane B, B8: the overwrite is reported under an attested compiler (the
+        // native one here), none where a Babel transform may rewrite the element.
+        let kinds: Vec<&str> = rule_with(&source, false, true, true)
             .iter()
             .map(|diagnostic| kind(&diagnostic.message))
             .collect();
         let expected: &[&str] = if *reported { &["overwritten"] } else { &[] };
+        if !rule_in(&source, false, true).is_empty() {
+            failures.push(format!("{jsx}: reported with no compiler attested"));
+        }
         if kinds != expected {
             failures.push(format!("{jsx}: the rule reports {kinds:?}"));
         }

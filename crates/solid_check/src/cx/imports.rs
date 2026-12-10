@@ -82,6 +82,20 @@ impl CheckCx<'_, '_> {
         self.reaches_names(&hooks, true)
     }
 
+    /// Whether `premise` is certainly broken by a hook installed in the program (review 10 of
+    /// lane B, B5): by a positive installation shape in the module's own code
+    /// (`solid_semantic::instrumentation::installed`), or one a host found in another module
+    /// (`Uninstrumented::installs`). A hook that only may be reached (an escape, a facade, a
+    /// load of Solid's module) is not: it withdraws no report `main` makes.
+    pub(crate) fn installs_instrumentation(
+        &self,
+        premise: solid_semantic::instrumentation::Premise,
+    ) -> bool {
+        solid_semantic::instrumentation::installed(&self.module.program, &self.facts.scoping)
+            .breaks(premise)
+            || self.render_config().uninstrumented.installs(premise)
+    }
+
     /// Whether `premise` holds of the other modules of the program: no host found one that
     /// reaches a Solid runtime hook breaking it (`RenderConfig::uninstrumented`; an ordinary
     /// program installs none unless a host reads one that does: the owner's ruling of

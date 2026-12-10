@@ -795,9 +795,12 @@ fn one_parse_equals_the_separate_entry_points() {
         let expected_check =
             solid_compile::check(text, &CheckOptions::new(&transform, &checks.rules));
         // Without what a cross-module rule decides from the file alone (a signal it declares).
+        // With the cases a host settles (lane B: a report where the project proves no owned
+        // component either way stays `main`'s, settled with the cross-module results), as the
+        // separate check settles them with its own unknown answers.
         let local: Vec<_> = p
-            .local_diagnostics(file)
-            .iter()
+            .diagnostics(file)
+            .into_iter()
             .filter(|diagnostic| diagnostic.code != "solid/no-accessor-as-prop")
             .cloned()
             .collect();

@@ -157,6 +157,130 @@ fn scan(html: &str, browser: bool) -> Vec<RunningScript> {
     scripts
 }
 
+/// What a browser does with one `<script>` element of a page ([`page_scripts`], review 10 of
+/// lane B, B4 and B7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageScript {
+    /// A module script (`type="module"`): by `src`, or inline (`code`).
+    Module {
+        source: Option<String>,
+        code: String,
+    },
+    /// A classic script (no `type`, an empty one, or a JavaScript MIME type: HTML's
+    /// "JavaScript MIME type essence match", `application/ecmascript` among them): by `src`, or
+    /// inline. `nomodule` does not keep it from the walk (an older browser runs it).
+    Classic {
+        source: Option<String>,
+        code: String,
+    },
+    /// An import map: it remaps the specifiers every module loads.
+    ImportMap,
+    /// A data block whose type is known to run nothing (`application/json`,
+    /// `application/ld+json`, `text/template`, …).
+    Data,
+    /// Any other type, a `language` attribute, or a type with parameters: what a browser does
+    /// with it is not read here.
+    Unknown(String),
+}
+
+/// The JavaScript MIME type essences of the HTML standard (a classic script's `type`, compared
+/// ASCII case-insensitively, its surrounding whitespace trimmed).
+const JAVASCRIPT_TYPES: &[&str] = &[
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
+
+/// Types a script element holds data under, which no browser runs.
+const DATA_TYPES: &[&str] = &[
+    "application/json",
+    "application/ld+json",
+    "text/template",
+    "text/x-template",
+    "text/html",
+    "text/plain",
+    "speculationrules",
+];
+
+/// Every `<script>` a browser that runs scripts meets in `html` (review 10 of lane B, B4 and
+/// B7): the page parsed by the HTML standard's tree builder with scripting enabled (a comment's
+/// text, a `<noscript>`'s content and every raw-text element's are no markup), template contents
+/// left out (inert), in document order, each classified by its `type` ([`PageScript`]).
+pub fn page_scripts(html: &str) -> Vec<PageScript> {
+    let options = ParseOpts {
+        tree_builder: TreeBuilderOpts {
+            scripting_enabled: true,
+            ..TreeBuilderOpts::default()
+        },
+        ..ParseOpts::default()
+    };
+    let dom = parse_document(RcDom::default(), options).one(html);
+    let mut scripts = Vec::new();
+    let mut stack: Vec<Handle> = vec![dom.document.clone()];
+    while let Some(node) = stack.pop() {
+        if let NodeData::Element { name, attrs, .. } = &node.data
+            && &*name.local == "script"
+            && (name.ns == html5ever::ns!(html) || name.ns == html5ever::ns!(svg))
+        {
+            let attrs = attrs.borrow();
+            let attribute = |wanted: &str| {
+                attrs
+                    .iter()
+                    .find(|attr| &*attr.name.local == wanted && attr.name.ns.is_empty())
+                    .map(|attr| attr.value.to_string())
+            };
+            let source = attribute("src").or_else(|| {
+                // An SVG script names its source by `href` (or `xlink:href`).
+                (name.ns == html5ever::ns!(svg)).then(|| {
+                    attrs
+                        .iter()
+                        .find(|attr| &*attr.name.local == "href")
+                        .map(|attr| attr.value.to_string())
+                })?
+            });
+            let code = text_of(&node);
+            let kind = attribute("type");
+            let language = attribute("language");
+            let script = match kind.as_deref().map(|kind| {
+                kind.trim_matches(|c: char| c.is_ascii_whitespace())
+                    .to_ascii_lowercase()
+            }) {
+                None if language.is_some() => {
+                    PageScript::Unknown("a `language` attribute".to_owned())
+                }
+                None => PageScript::Classic { source, code },
+                Some(kind) if kind.is_empty() || JAVASCRIPT_TYPES.contains(&kind.as_str()) => {
+                    PageScript::Classic { source, code }
+                }
+                Some(kind) if kind == "module" => PageScript::Module { source, code },
+                Some(kind) if kind == "importmap" => PageScript::ImportMap,
+                Some(kind) if DATA_TYPES.contains(&kind.as_str()) => PageScript::Data,
+                Some(kind) => PageScript::Unknown(kind),
+            };
+            scripts.push(script);
+        }
+        // Children in reverse, so the stack yields them in document order; a template's
+        // contents are a separate fragment, never pushed.
+        for child in node.children.borrow().iter().rev() {
+            stack.push(child.clone());
+        }
+    }
+    scripts
+}
+
 /// The text of `node`'s children.
 fn text_of(node: &Handle) -> String {
     node.children

@@ -652,6 +652,52 @@ evidence of one (an ordinary package installs none). The CLI prints the fact per
   it proves no build flag (`solid_project::builds::compile`,
   `a_vite_config_that_writes_process_env_is_not_read`).
 
+**Review 10 of lane B: affirmative answers only from positive evidence.** Each "yes" (reached,
+runs, renders, certainly registered, refuted, page complete, hook installed) comes from an
+allow-list; anything else answers as `main` (`7a2402433`) does. Pinned in
+`owned_components_review10_invariants` (a list of affirmative-looking but unproved shapes per
+fact, each asserting `main`'s answer, and the controls) and end to end in
+`review10_fixtures_and_controls` (every fixture of the review, `solid_check_cli`):
+
+- **Reach** (B1): a root, a tag or a call is reached only through steps a constant or a proven
+  shape decides: an `if`, a conditional or a logical operand where a constant takes the branch
+  (or `if (root) render(…, root)` on the same `const` mount element); a loop body only under a
+  constant `true` test; no `switch` case, `catch`, optional chain, default value or loop of
+  unknown count; every earlier statement of each list completing (no `return`, `break` or
+  `continue` out of it, no endless loop, no call of the module's own function that always
+  throws, in an argument too). A control flow's slot is reached where a constant decides it
+  (`Show`'s `when`, `For` over an array literal with function children, `Repeat`'s `count`, the
+  taken `Match` and a `Switch`'s fallback when every `Match` is false); `Errored`'s and
+  `Loading`'s fallbacks are not. A component proven rendered runs its setup, so what its setup
+  calls runs (a fixpoint). Recall cost: an unknown `when`, a `For` over a prop, a guard on a
+  parameter (varro's `if (root) return bootstrap(root)`) no longer prove a render.
+- **Registrations** (B2): a timer is certain only where its handle goes nowhere (the call is a
+  statement of its own); `queueMicrotask` always; a listener only on the global object or
+  `document` for an event it certainly fires after an eagerly loaded module ran
+  (`DOMContentLoaded`, `load`, `pageshow` on the window; `DOMContentLoaded` on the document),
+  named by a literal, with at most literal `once`/`capture`/`passive` options, in a module the
+  app's one page loads by static imports from deferred module scripts (no `async` in the page),
+  awaiting nothing at its top level. `requestAnimationFrame` (a hidden page never runs it), a
+  custom event, a click, a method of the module's own object: unknown.
+- **Refutation** (B3, B4): never past an `await` (or in a generator) of the cleanup or ref
+  callback; only where every consumer the page loads is in the walk: the app's one HTML page,
+  every script of it an external module script that is a file of the walk, Solid's hydration
+  script or data; no test module of the walk naming the component (through a barrel too), no
+  relative import that resolves to no file.
+- **Babel** (B8): any Babel configuration (a `babel.config.*` or `.babelrc*` beside or above a
+  loaded module, git-ignored or not; a manifest's `babel` key; the Vite config naming Babel)
+  makes the app's modules neither owned nor refuted, and `no-innerhtml`'s overwrite report
+  needs this compiler or the native one attested.
+- **Instrumentation** (B5, B6, B7): a hook withdraws `main`'s report only where it is
+  certainly installed (an import of an attribution engine's entry, a hook export called, an
+  `OBSERVE.diagnostics` subscription, a write through `DEV` or `sharedConfig`); a module the
+  page loads takes only the hooks the page's own program installs (a test module's install is
+  its runner's program's), any other module the whole walk's; a hook a module only may reach (an escape, a facade, a
+  namespace, a dead `import()`) leaves the premise unknown: `main`'s reports stay and no new one
+  is made. The page's fact is complete only with no note at all; its scripts are read by an
+  HTML tokenizer (comments and `<template>` contents inert, every JavaScript MIME type live, an
+  unknown type unfollowed). A configured Babel makes the program unknown.
+
 ## eslint-plugin-solid 0.20.1's invalid cases this rule leaves silent, and #8
 
 The plugin's invalid vector was `[1,1,0,0,1,1,1,1,0,0,0,0,1]`. Each zero was run in Solid

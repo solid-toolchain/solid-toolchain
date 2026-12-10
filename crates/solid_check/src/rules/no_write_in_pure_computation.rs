@@ -210,8 +210,9 @@ impl Check for NoWriteInPureComputation {
         // every premise below (an external source whose `track` never calls the compute
         // function, a first write included; a write hook; `runRefCallback`). The host refutes
         // the premise where one is reached (`RenderConfig::uninstrumented`; the ruling of
-        // 2026-12-10: nothing else is evidence of one).
-        if !cx.uninstrumented(InstrumentedPremise::Write) {
+        // 2026-12-10: nothing else is evidence of one). Review 10 of lane B, B5: only a hook
+        // certainly installed withdraws `main`'s report; one that may be reached is unknown.
+        if cx.installs_instrumentation(InstrumentedPremise::Write) {
             return;
         }
         // A light walk first: the call-graph facts are built only where a tuple's setter is
@@ -290,10 +291,11 @@ impl Check for NoWriteInPureComputation {
         }
         // Re-review of lane B: a hook the module's own code may install changes what every
         // premise here reads (an external source's `track` may never call a compute function,
-        // `runRefCallback` lifts the guard, a write hook runs before it).
-        if cx.reaches_instrumentation(InstrumentedPremise::Write) {
-            return;
-        }
+        // `runRefCallback` lifts the guard, a write hook runs before it). Review 10 of lane B,
+        // B5: where one may be reached but none is installed, the premise is unknown: `main`'s
+        // reports stay, and no new one is made (`strict` below).
+        let premise_unknown = !cx.uninstrumented(InstrumentedPremise::Write)
+            || cx.reaches_instrumentation(InstrumentedPremise::Write);
         let calls = cx.calls();
         if calls.opaque() {
             return;
@@ -610,6 +612,11 @@ impl Check for NoWriteInPureComputation {
             });
         }
         for (span, at, message, holder, strict) in reports {
+            // Review 10 of lane B, B5: under an unknown premise only `main`'s reports (a strict
+            // one is new where it has a holder; one proven past F1's list is new anywhere).
+            if premise_unknown && ((strict && holder.is_some()) || at.is_some()) {
+                continue;
+            }
             let span = Span::new(span.start, span.end);
             // Ruling RC's entry: `main`'s reports unless the host refutes every invocation of
             // the exported component (review 3 of lane B, B6), a new one only where it proves

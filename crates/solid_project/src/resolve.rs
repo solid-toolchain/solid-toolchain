@@ -214,6 +214,15 @@ pub trait Resolver: Sync {
         None
     }
 
+    /// Every HTML page under `directory` (normalized), as a development server may serve it:
+    /// `.html` and `.htm` files, ignored or not, `node_modules` and `.git` skipped (review 10 of
+    /// lane B, B4: the owned walk refutes only where the app's `index.html` is its one page).
+    /// `None` by default (a host with no disk of its own: not known).
+    fn html_pages(&self, directory: &str) -> Option<Vec<String>> {
+        let _ = directory;
+        None
+    }
+
     /// What the scripts of the `package.json` in `directory` (normalized) say of the runs of
     /// Vite ([`ViteRuns`]), for the build fact's app roots (`crate::builds`): Vite's root is the
     /// directory it runs in. [`ViteRuns::Unknown`] by default (a resolver that reads no script).

@@ -82,6 +82,13 @@ const CLIENT: Setup = Setup {
     ..JSX
 };
 
+/// [`CLIENT`] under the native compiler: the overwrite's report needs a compiler attested
+/// (review 10 of lane B, B8: a Babel transform may rewrite the attribute).
+const CLIENT_NATIVE: Setup = Setup {
+    client_only: true,
+    ..NATIVE
+};
+
 /// A `.tsx` file, the type layer saying TypeScript accepts the attribute.
 const TYPED: Setup = Setup {
     accepted: Some(Answer::Yes),
@@ -1744,16 +1751,16 @@ fn static_children_overwritten_in_a_client_only_build() {
         "<div prop1 prop2={2} innerHTML=\"<p>Hello</p><p>world!</p>\">{\"Child text content\"}</div>",
         "<div innerHTML={H}><span>a<b>b</b><br /></span><div><p>c<img /></p></div></div>",
     ] {
-        reported(&CLIENT, jsx, &["overwritten"]);
+        reported(&CLIENT_NATIVE, jsx, &["overwritten"]);
         // Not where a server may render or the client hydrate: the conflict's own grammar.
         silent(&JSX, jsx);
     }
-    // The conflict's grammar reports this one where a server may render; a client-only build
-    // has no server markup, so it is overwritten (review 3 of lane B, F1).
+    // The conflict's grammar reports this one where a server may render; in a client-only
+    // build `main`'s conflict report stays (review 10 of lane B, B9: the overwrite only adds).
     reported(
-        &CLIENT,
+        &CLIENT_NATIVE,
         "<p innerHTML=\"<b>x</b>\"><em>kid</em> text</p>",
-        &["overwritten"],
+        &["conflict"],
     );
     reported(
         &JSX,
@@ -1800,7 +1807,7 @@ fn static_children_overwritten_in_a_client_only_build() {
         // Text the parser decodes or rewrites.
         "<div innerHTML=\"<b>x</b>\">a &amp; b</div>",
     ] {
-        let found = kinds(&CLIENT, jsx);
+        let found = kinds(&CLIENT_NATIVE, jsx);
         assert!(!found.contains(&"overwritten"), "{jsx}: {found:?}");
     }
 }
@@ -1830,7 +1837,8 @@ fn a_leading_newline_in_the_children_of_pre_review_b4() {
             "{jsx}: {found:?}"
         );
     }
-    // Reported (where both builds' facts are known, the conflict's report comes first).
+    // Reported (where both builds' facts are known, the conflict's report comes first), under
+    // an attested compiler (review 10 of lane B, B8).
     for jsx in [
         "<pre innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></pre>",
         "<pre innerHTML={\"\\n<b>x</b>\"}><b>x</b></pre>",
@@ -1844,7 +1852,7 @@ fn a_leading_newline_in_the_children_of_pre_review_b4() {
         "<textarea innerHTML=\"x\">y</textarea>",
         "<listing innerHTML={\"\\n<b>x</b>\"}>{\"\\n\"}<b>x</b></listing>",
     ] {
-        let found = kinds(&CLIENT, jsx);
+        let found = kinds(&CLIENT_NATIVE, jsx);
         assert!(
             found.contains(&"overwritten") || found.contains(&"conflict"),
             "{jsx}: {found:?}"
@@ -1865,7 +1873,7 @@ fn textarea_rcdata_and_default_values_review3_f1() {
         "<textarea innerHTML=\"x\" defaultValue=\"y\" />",
         "<textarea innerHTML={\"\\nx\"}>{\"\\nx\"}</textarea>",
     ] {
-        for setup in [&JSX, &CLIENT] {
+        for setup in [&JSX, &CLIENT_NATIVE] {
             let found = kinds(setup, jsx);
             assert!(
                 found.contains(&"conflict") || found.contains(&"overwritten"),
@@ -1943,7 +1951,10 @@ fn compiler_dependent_texts_review4() {
     }
     // A single space between non-space characters: every compiler writes it as is.
     let plain = r#"<textarea innerHTML="x" defaultValue={"a b"} />"#;
-    assert_eq!(kinds(&CLIENT, plain), ["overwritten"]);
+    assert_eq!(kinds(&CLIENT_NATIVE, plain), ["overwritten"]);
+    // Review 10 of lane B, B8: no compiler attested (a Babel transform may drop the
+    // attribute): no overwrite proven.
+    assert_eq!(kinds(&CLIENT, plain), Vec::<&str>::new());
     // R4-F1: a quoted text holding a reference reads as ours under the native compiler (it
     // decodes `&amp;lt;` to `&lt;`, which the textarea's RCDATA reads as `<`).
     for (jsx, expected) in [

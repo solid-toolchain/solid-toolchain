@@ -308,11 +308,22 @@ struct Entries {
     /// Every client entry of the page runs after Solid's hydration script defined `_$HY`
     /// (review 6 of lane B, R6-F2: `solid_html::page::RunningScript::hydration`).
     hydrated: bool,
+    /// Every client entry is a deferred module script of the app's one page (no `async`
+    /// anywhere in it): its static imports all run before the page's `DOMContentLoaded` and
+    /// `load` events (review 10 of lane B, B2).
+    eager: bool,
     /// The app's directory, where its `package.json` publishes nothing (no `exports`, `main`,
     /// `module`, `browser` or `bin`): its modules have no consumer outside the project, so the
     /// owned walk may refute a component of theirs (review 9 of lane B). `None`: a package
-    /// others may import.
+    /// others may import. Review 10 of lane B, B4: also `None` where the page may load a module
+    /// the walk does not read whole (an inline or classic script, a script that is no file of
+    /// the project, another HTML page, an import map or a script of an unknown type).
     private: Option<String>,
+    /// Review 10 of lane B, B8: a Babel configuration may compile the app (a `babel.config.*`
+    /// or `.babelrc*` in its directory, an ancestor or a loaded module's directory, ignored or
+    /// not; a manifest's `babel` key; the Vite config naming Babel): its components are neither
+    /// owned nor refuted, `main`'s answer.
+    babel: bool,
 }
 
 /// The fact for the project: each app's entries ([`apps`]), then a walk per build.
@@ -340,10 +351,37 @@ pub(crate) fn compute<'f, R: Resolver>(
     // by a private app's page, under its directory, and by no published package's.
     let mut refutable: FxHashSet<FileId> = FxHashSet::default();
     let mut published: FxHashSet<FileId> = FxHashSet::default();
+    // Review 10 of lane B, B8: the modules a Babel configuration may compile.
+    let mut babel: FxHashSet<FileId> = FxHashSet::default();
+    // Review 10 of lane B, B2: the modules some page loads before its `load` event.
+    let mut eager: FxHashSet<FileId> = FxHashSet::default();
     for app in apps(graph, &facts, &mut builds) {
         let mut loaded = FxHashSet::default();
         walk.closure(&app.client, Build::Client, &mut loaded);
-        match &app.private {
+        // Review 10 of lane B, B2: what the page's module scripts load before its
+        // `DOMContentLoaded` (their static imports, no `import()`).
+        if app.eager {
+            walk.closure_of(&app.client, Build::Client, false, &mut eager);
+        }
+        // Review 10 of lane B, B4: a test runner's module the page loads is read for its
+        // references alone; and a Babel configuration beside a loaded module (B8).
+        let page_tests = loaded.iter().any(|file| {
+            graph
+                .path(*file)
+                .is_some_and(solid_semantic::host::test_module)
+        });
+        let babel_near = app.babel
+            || loaded.iter().any(|file| {
+                graph.path(*file).is_some_and(|path| {
+                    !path.split('/').any(|segment| segment == "node_modules")
+                        && babel_beside(graph, path)
+                })
+            });
+        if babel_near {
+            babel.extend(loaded.iter().copied());
+        }
+        let private = app.private.as_ref().filter(|_| !babel_near && !page_tests);
+        match private {
             Some(directory) => refutable.extend(loaded.iter().copied().filter(|file| {
                 graph.path(*file).is_some_and(|path| {
                     path.strip_prefix(directory.as_str())
@@ -369,7 +407,13 @@ pub(crate) fn compute<'f, R: Resolver>(
     }
     vite_env.retain(|file| !not_vite_env.contains(file));
     hydrated.retain(|file| !not_hydrated.contains(file));
-    refutable.retain(|file| !published.contains(file));
+    refutable.retain(|file| !published.contains(file) && !babel.contains(file));
+    let client_native: FxHashSet<FileId> = builds
+        .client
+        .iter()
+        .copied()
+        .filter(|file| !babel.contains(file))
+        .collect();
     let owned::Computed {
         owned,
         refuted,
@@ -377,10 +421,12 @@ pub(crate) fn compute<'f, R: Resolver>(
     } = owned::compute(
         graph,
         &facts,
-        &mut |file, path, text, vite_env, hydrated| {
+        &mut |file, path, text, vite_env, hydrated, eager| {
             let digest = (xxhash_rust::xxh3::xxh3_64(text.as_bytes())
                 ^ xxhash_rust::xxh3::xxh3_64(path.as_bytes()).rotate_left(1))
-            .wrapping_add(u64::from(vite_env) | (u64::from(hydrated) << 1));
+            .wrapping_add(
+                u64::from(vite_env) | (u64::from(hydrated) << 1) | (u64::from(eager) << 2),
+            );
             let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
             if let Some((known, answer)) = cache.1.get(&file)
                 && *known == digest
@@ -388,18 +434,25 @@ pub(crate) fn compute<'f, R: Resolver>(
                 return answer.clone();
             }
             let answer =
-                owned::read_module(path, text, vite_env, hydrated).map(std::sync::Arc::new);
+                owned::read_module(path, text, vite_env, hydrated, eager).map(std::sync::Arc::new);
             cache.1.insert(file, (digest, answer.clone()));
             answer
         },
         &mut |importer, specifier, target| walk.names(importer, specifier, target),
-        &builds.client,
+        &client_native,
         &vite_env,
         &hydrated,
+        &eager,
         &refutable,
     );
-    builds.owned = owned;
-    builds.refuted = refuted;
+    builds.owned = owned
+        .into_iter()
+        .filter(|(file, _)| !babel.contains(file))
+        .collect();
+    builds.refuted = refuted
+        .into_iter()
+        .filter(|(file, _)| !babel.contains(file))
+        .collect();
     // Review 5 of lane B, R5-F2: a `lazy` wrapper the owned walk proves rendered from a root
     // of the client build loads its module there (`lazy`'s `import()` runs as it renders).
     walk.closure(&lazy_loaded, Build::Client, &mut builds.client);
@@ -447,6 +500,17 @@ impl<'f, R: Resolver, F: Fn(FileId) -> FileFacts<'f>> Walk<'_, R, F> {
     /// Adds to `loaded` every module `entries` reach for `build` (the client build does not
     /// enter a `"use server"` module).
     fn closure(&mut self, entries: &[FileId], build: Build, loaded: &mut FxHashSet<FileId>) {
+        self.closure_of(entries, build, true, loaded);
+    }
+
+    /// [`Walk::closure`], through `import()` too when `dynamic`.
+    fn closure_of(
+        &mut self,
+        entries: &[FileId],
+        build: Build,
+        dynamic: bool,
+        loaded: &mut FxHashSet<FileId>,
+    ) {
         let mut stack: Vec<FileId> = entries.to_vec();
         let mut seen: FxHashSet<FileId> = FxHashSet::default();
         while let Some(file) = stack.pop() {
@@ -477,10 +541,8 @@ impl<'f, R: Resolver, F: Fn(FileId) -> FileFacts<'f>> Walk<'_, R, F> {
                     continue;
                 };
                 if !live
-                    || !matches!(
-                        record.kind,
-                        ImportKind::Import | ImportKind::ReExport | ImportKind::Dynamic
-                    )
+                    || !(matches!(record.kind, ImportKind::Import | ImportKind::ReExport)
+                        || (dynamic && record.kind == ImportKind::Dynamic))
                     || seen.contains(&next)
                 {
                     continue;
@@ -790,11 +852,17 @@ fn vite_app<'f, R: Resolver>(
         crate::resolve::normalize_into(&mut path, &[directory, source.trim_start_matches('/')]);
         path
     };
+    // Review 10 of lane B, B8: any Babel configuration of the app (its Vite config naming
+    // Babel, a manifest's `babel`, a config file here or above).
+    let babel = text.contains("babel")
+        || package.get("babel").is_some()
+        || babel_beside(graph, &format!("{directory}/package.json"));
     let mut entries = Entries {
         vite_env: compile::compile(config, &text).is_some_and(|compile| {
             compile.render.vite_env == solid_semantic::host::Known::Known(true)
         }),
-        private: (!published).then(|| directory.to_owned()),
+        private: (!published && !babel).then(|| directory.to_owned()),
+        babel,
         ..Entries::default()
     };
     if let Some(public) = proven.page {
@@ -809,9 +877,36 @@ fn vite_app<'f, R: Resolver>(
             .map(solid_html::page::running_module_scripts)
             .unwrap_or_default();
         entries.hydrated = !scripts.is_empty() && scripts.iter().all(|script| script.hydration);
+        // Review 10 of lane B, B4: the page is walked whole only where it is the app's one HTML
+        // page and every script it runs is a module script that is a file of the project
+        // (checked below), Solid's hydration script, or data.
+        let one_page = graph
+            .resolver()
+            .html_pages(directory)
+            .is_some_and(|pages| pages.len() == 1 && pages[0] == format!("{directory}/index.html"));
+        let page_whole = one_page
+            && html.as_deref().is_some_and(|html| {
+                solid_html::page::page_scripts(html)
+                    .iter()
+                    .all(|script| match script {
+                        solid_html::page::PageScript::Module {
+                            source: Some(_), ..
+                        }
+                        | solid_html::page::PageScript::Data => true,
+                        solid_html::page::PageScript::Classic { source: None, code } => {
+                            solid_html::page::hydration_script(code)
+                        }
+                        _ => false,
+                    })
+            });
+        if !page_whole {
+            entries.private = None;
+        }
+        entries.eager = page_whole && html.as_deref().is_some_and(|html| !html.contains("async"));
         for source in scripts.into_iter().map(|script| script.source) {
             // A URL path from the page's directory (Vite's root); no other origin.
             if source.contains("://") || source.starts_with("//") {
+                entries.private = None;
                 continue;
             }
             let source = source.split(['?', '#']).next().unwrap_or("");
@@ -821,11 +916,15 @@ fn vite_app<'f, R: Resolver>(
                 let shadow = in_app(&format!("{public}/{}", source.trim_start_matches('/')));
                 if graph.file(&shadow).is_some() || graph.resolver().exists_beyond_project(&shadow)
                 {
+                    entries.private = None;
                     continue;
                 }
             }
-            if let Some(file) = graph.file(&in_app(source)) {
-                entries.client.push(file);
+            match graph.file(&in_app(source)) {
+                Some(file) => entries.client.push(file),
+                // Review 10 of lane B, B4: a script the walk does not hold (a `.mjs`, a
+                // generated file) may render any component.
+                None => entries.private = None,
             }
         }
     }
@@ -840,6 +939,25 @@ fn vite_app<'f, R: Resolver>(
         }
     }
     (!entries.client.is_empty() || !entries.server.is_empty()).then_some(entries)
+}
+
+/// Whether a Babel configuration file sits in the directory of the file at `path` or above it
+/// (review 10 of lane B, B8: `compile::BABEL_DATA_CONFIGS`, on disk whether ignored or not).
+fn babel_beside<R: Resolver>(graph: &ModuleGraph<R>, path: &str) -> bool {
+    let mut directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+    loop {
+        solid_kernel::work::tick();
+        if compile::BABEL_DATA_CONFIGS.iter().any(|name| {
+            let candidate = format!("{directory}/{name}");
+            graph.file(&candidate).is_some() || graph.resolver().exists_beyond_project(&candidate)
+        }) {
+            return true;
+        }
+        match directory.rsplit_once('/') {
+            Some((parent, _)) => directory = parent,
+            None => return false,
+        }
+    }
 }
 
 /// What a Vite config proves ([`vite_config`]).

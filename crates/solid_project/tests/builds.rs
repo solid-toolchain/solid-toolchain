@@ -38,6 +38,21 @@ impl solid_project::Resolver for Disk {
         self.0.get(path).cloned()
     }
 
+    fn html_pages(&self, directory: &str) -> Option<Vec<String>> {
+        Some(
+            self.0
+                .keys()
+                .filter(|path| {
+                    path.strip_prefix(directory)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                        && (path.ends_with(".html") || path.ends_with(".htm"))
+                        && !path.contains("/node_modules/")
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// A minimal reading of the scripts (the real one is `solid_resolve`'s, tested there and
     /// through the command line): Vite runs here when some script's words hold `vite` and none
     /// moves it (`cd`, `--root`, `--config`).
@@ -2561,16 +2576,7 @@ fn the_root_s_vite_config_refuses_what_the_workspace_refuses() {
         ("pnp-cjs", &[(".pnp.cjs", "module.exports = {};\n")]),
         ("pnp-js", &[(".pnp.js", "module.exports = {};\n")]),
         ("pnp-above", &[("../.pnp.cjs", "module.exports = {};\n")]),
-    ] {
-        assert_eq!(root_compile(&project(name, extra)), None, "{name}");
-    }
-    // Twins: a Babel configuration in `node_modules` or ignored, code naming only Solid, a
-    // nested package building plainly, a link to a document.
-    for (name, extra) in [
-        (
-            "dependency-babel",
-            &[("node_modules/x/.babelrc", r#"{ "presets": ["solid"] }"#)][..],
-        ),
+        // Review 10 of lane B, B8: Babel loads a configuration whether git ignores it or not.
         (
             "ignored-babel",
             &[
@@ -2580,6 +2586,16 @@ fn the_root_s_vite_config_refuses_what_the_workspace_refuses() {
                     "module.exports = { presets: ['solid'] };\n",
                 ),
             ],
+        ),
+    ] {
+        assert_eq!(root_compile(&project(name, extra)), None, "{name}");
+    }
+    // Twins: a Babel configuration in `node_modules`, code naming only Solid, a
+    // nested package building plainly, a link to a document.
+    for (name, extra) in [
+        (
+            "dependency-babel",
+            &[("node_modules/x/.babelrc", r#"{ "presets": ["solid"] }"#)][..],
         ),
         (
             "solid-only",
@@ -2804,21 +2820,31 @@ fn owned(files: &[(&'static str, &'static str)]) -> Components {
 /// [`owned`], and the components the walk refutes (`Builds::owned`'s no, review 9 of lane B).
 fn owned_and_refuted(files: &[(&'static str, &'static str)]) -> (Components, Components) {
     // A Vite app whose page loads `src/main.jsx`: the client build's modules hold the roots.
+    answers_on_page(
+        r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+        files,
+        &[],
+    )
+}
+
+/// [`owned_and_refuted`] with the page `html` and more files on disk alone (`disk`: the walk
+/// does not hold them).
+fn answers_on_page(
+    html: &str,
+    files: &[(&'static str, &'static str)],
+    disk: &[(&str, &str)],
+) -> (Components, Components) {
     let mut all: Vec<(&str, &str)> = files.to_vec();
     all.push((
         "/app/vite.config.js",
         "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
     ));
-    let project = load(
-        &all,
-        &[
-            ("/app/package.json", SPA_PACKAGE),
-            (
-                "/app/index.html",
-                r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
-            ),
-        ],
-    );
+    let mut on_disk: Vec<(&str, &str)> = vec![
+        ("/app/package.json", SPA_PACKAGE),
+        ("/app/index.html", html),
+    ];
+    on_disk.extend(disk.iter().copied());
+    let project = load(&all, &on_disk);
     let builds = project.builds();
     let mut out = (Vec::new(), Vec::new());
     for (path, _) in files {
@@ -2869,10 +2895,6 @@ render(() => <App />, document.body);",
 import { Counter } from './Counter.jsx';
 export default function App() { return <main><Counter /></main>; }",
         "// @ts-nocheck
-import { Show, For } from 'solid-js';
-import { Counter } from './Counter.jsx';
-export default function App(props) { return <div><Show when={props.on}><Counter /></Show><For each={props.xs}>{() => <Counter />}</For>{props.on && <Counter />}</div>; }",
-        "// @ts-nocheck
 import * as C from './Counter.jsx';
 export default function App() { const view = <C.Counter />; return <section>{view}</section>; }",
         "// @ts-nocheck
@@ -2884,8 +2906,23 @@ import { lazy } from 'solid-js';
 const Lazy = lazy(() => import('./Counter.jsx'), { export: 'Counter' });
 export default function App() { return <main><Lazy /></main>; }",
     ] {
-        assert_eq!(owned(&[counter, ("/app/src/App.jsx", body), main]), both, "{body}");
+        assert_eq!(
+            owned(&[counter, ("/app/src/App.jsx", body), main]),
+            both,
+            "{body}"
+        );
     }
+    // Review 10 of lane B, B1: under unknown conditions, a list of unknown length, nothing
+    // proves the tag rendered (owned is only from a proven render).
+    let unknown = "// @ts-nocheck
+import { Show, For } from 'solid-js';
+import { Counter } from './Counter.jsx';
+export default function App(props) { return <div><Show when={props.on}><Counter /></Show><For each={props.xs}>{() => <Counter />}</For>{props.on && <Counter />}</div>; }";
+    assert_eq!(
+        owned(&[counter, ("/app/src/App.jsx", unknown), main]),
+        app_only,
+        "{unknown}"
+    );
     // Through a re-export.
     assert_eq!(
         owned(&[
@@ -3083,24 +3120,18 @@ import {{ Counter }} from './Counter.jsx';
         "function Counter".to_owned(),
     )];
     let none: Vec<(String, String)> = Vec::new();
-    // Reached: unknown conditions, rendered slots, the attributes a control flow renders.
+    // Reached: constant conditions, rendered slots, the attributes a control flow renders.
     for main in [
         "render(() => <Counter />, document.body);",
-        "render(() => <Show when={globalThis.on}><Counter /></Show>, document.body);",
         "render(() => <Show when={true}><Counter /></Show>, document.body);",
         "render(() => <Show when><Counter /></Show>, document.body);",
         "render(() => <Show when={false} fallback={<Counter />}><p /></Show>, document.body);",
         "render(() => <Show when={true} children={<Counter />} />, document.body);",
-        "render(() => <Errored fallback={<Counter />}><p>{globalThis.x}</p></Errored>, document.body);",
-        "render(() => <Errored fallback={(err, reset) => <Counter />}><Show when={true}><p /></Show></Errored>, document.body);",
-        "render(() => <Loading fallback={<Counter />}><p>{globalThis.x}</p></Loading>, document.body);",
         "render(() => <For each={[1]}>{() => <Counter />}</For>, document.body);",
         "render(() => <For each={[]} fallback={<Counter />}>{() => <p />}</For>, document.body);",
-        "render(() => <For each={globalThis.xs}>{() => <Counter />}</For>, document.body);",
         "render(() => <Repeat count={2}>{() => <Counter />}</Repeat>, document.body);",
         "render(() => <Switch><Match when={true}><Counter /></Match></Switch>, document.body);",
         "render(() => <Switch fallback={<Counter />}><Match when={false}><p /></Match></Switch>, document.body);",
-        "render(() => <div>{globalThis.on && <Counter />}</div>, document.body);",
         "render(() => <div>{true && <Counter />}</div>, document.body);",
         "render(() => <div>{false || <Counter />}</div>, document.body);",
         "render(() => <div>{null ?? <Counter />}</div>, document.body);",
@@ -3158,11 +3189,20 @@ import {{ Counter }} from './Counter.jsx';
     ] {
         assert_eq!(with_main(main), none, "{main}");
     }
-    assert_eq!(
-        with_main("render(() => <For each={[]}><Counter /></For>, document.body);"),
-        owned_counter,
-        "an empty list's non-function children (read as For starts)"
-    );
+    // Review 10 of lane B, B1: an unknown condition, a list of unknown length, a boundary's
+    // fallback (nothing proves the children throw or suspend), an empty list's non-function
+    // children: the slot may render, which proves no render (owned is only from a proven one).
+    for main in [
+        "render(() => <Show when={globalThis.on}><Counter /></Show>, document.body);",
+        "render(() => <Errored fallback={<Counter />}><p>{globalThis.x}</p></Errored>, document.body);",
+        "render(() => <Errored fallback={(err, reset) => <Counter />}><Show when={true}><p /></Show></Errored>, document.body);",
+        "render(() => <Loading fallback={<Counter />}><p>{globalThis.x}</p></Loading>, document.body);",
+        "render(() => <For each={globalThis.xs}>{() => <Counter />}</For>, document.body);",
+        "render(() => <div>{globalThis.on && <Counter />}</div>, document.body);",
+        "render(() => <For each={[]}><Counter /></For>, document.body);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
+    }
 }
 
 /// [`owned`] with the page `html` (its entry `src/main.jsx`).
@@ -3257,10 +3297,7 @@ const root = document.getElementById('root');
         "render(() => <C />, root);",
         "render(() => <Show when={-1}><C /></Show>, root);",
         "render(() => <Show when={Infinity}><C /></Show>, root);",
-        "render(() => <Switch><><Match when={false}>a</Match></><Match when={globalThis.x !== 1}><C /></Match></Switch>, root);",
         "render(() => <Switch><><Match when={true}><C /></Match></></Switch>, root);",
-        "render(() => <Errored fallback={<C />}><p>{globalThis.boom()}</p></Errored>, root);",
-        "render(() => <Errored fallback={<C />}><my-el /></Errored>, root);",
         "const flag = true; render(() => <Show when={flag}><C /></Show>, root);",
         "out: { render(() => <C />, root); break out; }",
         // A guard that throws only when it fails, and code before the root that is ordinary
@@ -3280,6 +3317,15 @@ const root = document.getElementById('root');
         let mut owned = with_main(main);
         owned.retain(|(path, _)| path == "/app/src/c.jsx");
         assert_eq!(owned, owned_c, "{main}");
+    }
+    // Review 10 of lane B, B1: an unknown `Match`, a boundary's fallback around children that
+    // may throw: they may render C, which proves no render (owned is only from a proven one).
+    for main in [
+        "render(() => <Switch><><Match when={false}>a</Match></><Match when={globalThis.x !== 1}><C /></Match></Switch>, root);",
+        "render(() => <Errored fallback={<C />}><p>{globalThis.boom()}</p></Errored>, root);",
+        "render(() => <Errored fallback={<C />}><my-el /></Errored>, root);",
+    ] {
+        assert_eq!(with_main(main), none, "{main}");
     }
     // A name a write may rebind, or one rendered in a root the build does not reach.
     for main in [
@@ -3376,11 +3422,9 @@ import {{ C }} from './c.jsx';
         "function boot() { render(() => <C />, document.body); }\nwindow.addEventListener('load', boot, { once: true });",
         "function boot() { render(() => <C />, document.body); }\nsetTimeout(boot);",
         "function boot() { render(() => <C />, document.body); }\nqueueMicrotask(boot);",
-        "requestAnimationFrame(() => render(() => <C />, document.body));",
         // A registration inside a function, called or in a cleanup: the callback runs later,
         // from the event loop (review 8: `main`'s report kept).
         "function boot() { setTimeout(() => render(() => <C />, document.body)); }\nboot();",
-        "createRoot(() => { onCleanup(() => setTimeout(() => render(() => <C />, document.body))); });",
         "async function start() { render(() => <C />, document.body); }\nvoid start();",
         "async function boot() { await 0; render(() => <C />, document.body); }\nboot().catch((e) => console.error(e));",
         "function mount() { render(() => <C />, document.body); }\nfunction boot() { mount(); }\nboot();",
@@ -3398,6 +3442,19 @@ async function boot() {
 boot().catch(e => {
   document.body.textContent = String(e);
 });",
+    ] {
+        assert_eq!(
+            only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
+            owned_c,
+            "{main}"
+        );
+    }
+    // Review 10 of lane B, B1 and B2: an animation frame (a hidden page never runs it), a
+    // cleanup of a root nothing disposes (it never runs), a call under an unknown condition
+    // (varro's `if (root) return bootstrap(root)`): nothing proves the render runs.
+    for main in [
+        "requestAnimationFrame(() => render(() => <C />, document.body));",
+        "createRoot(() => { onCleanup(() => setTimeout(() => render(() => <C />, document.body))); });",
         // varro `src/webview/index.tsx`: exported bootstrap functions called down from the
         // module body, the render in a `try`, a cleanup returned.
         "export function bootstrap(root) {
@@ -3425,7 +3482,7 @@ startWebview(document.getElementById('root'));",
     ] {
         assert_eq!(
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
-            owned_c,
+            none,
             "{main}"
         );
     }
@@ -3453,8 +3510,7 @@ startWebview(document.getElementById('root'));",
         );
     }
     // An importer that runs the exported boot function in a cleanup: no chain; one that runs
-    // it from a listener: a chain (a click may come from a `.click()` in a cleanup: review 8's
-    // B6, a false positive `main` shares, filed as an issue).
+    // it from a listener for an event fired once loaded: a chain.
     let with_other = |other: &'static str| {
         only_c(owned(&[
             c,
@@ -3484,13 +3540,15 @@ M.main();"
         ),
         none
     );
+    // Review 10 of lane B, B2: a listener for an event nothing proves when (a `.click()` in a
+    // cleanup dispatches one): it may run `main` anywhere, so no chain.
     assert_eq!(
         with_other(
             "// @ts-nocheck
 import { main } from './main.jsx';
 document.addEventListener('click', () => main());"
         ),
-        owned_c
+        none
     );
     assert_eq!(
         with_other(
@@ -3579,19 +3637,14 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         "(() => { setTimeout(boot); })();",
         // Registered in a cleanup, or past an `await` in a component's setup: run later, from
         // the event loop or a microtask.
-        "createRoot(() => { onCleanup(() => { Promise.resolve().then(boot); }); });",
         "function D() { (async () => { await 0; boot(); })(); return null; }\ncreateRoot(() => <D />);",
         "function D() { setTimeout(boot); return null; }\ncreateRoot(() => <D />);",
-        // Listeners, for any event and target (B6 as `main`: the review's fixture, a cleanup
-        // dispatching to one, a known false positive; its control, the dispatch at the top
-        // level, a true report).
+        // Review 10 of lane B, B2: listeners for an event their global target certainly fires
+        // after an eagerly loaded module ran.
         "window.addEventListener('load', boot);",
         "document.addEventListener('DOMContentLoaded', boot);",
         "window.addEventListener(`pageshow`, () => boot());",
         "addEventListener('load', boot);",
-        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => { onCleanup(() => window.dispatchEvent(new Event('remount'))); return d; });\ndispose();",
-        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => d);\ndispose();\nwindow.dispatchEvent(new Event('remount'));",
-        "document.body.addEventListener('click', boot);",
     ] {
         assert_eq!(
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
@@ -3629,6 +3682,14 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         "Promise.resolve().finally(boot);",
         "register(boot);",
         "export { boot };",
+        // Review 10 of lane B, B1 and B2: a cleanup of a root nothing disposes (it never runs),
+        // a listener for an event nothing proves fired (a custom one, a click), an animation
+        // frame (a hidden page never runs it).
+        "createRoot(() => { onCleanup(() => { Promise.resolve().then(boot); }); });",
+        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => { onCleanup(() => window.dispatchEvent(new Event('remount'))); return d; });\ndispose();",
+        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => d);\ndispose();\nwindow.dispatchEvent(new Event('remount'));",
+        "document.body.addEventListener('click', boot);",
+        "requestAnimationFrame(() => boot());",
     ] {
         assert_eq!(unknown(main), (none.clone(), none.clone()), "{main}");
     }
@@ -3637,7 +3698,6 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         // after an `await` statement, code before the first `await` where the call is.
         "setInterval(boot, 1000);",
         "queueMicrotask(boot);",
-        "requestAnimationFrame(() => boot());",
         "Promise.resolve(0).then(boot);",
         "Promise.resolve(undefined).then(boot);",
         "(async () => { const x = await 0; boot(); })();",
@@ -3714,9 +3774,11 @@ import {{ C }} from './c.jsx';
     ] {
         assert_eq!(answer(main), (none.clone(), c_only.clone()), "{main}");
     }
-    // Owned: a microtask after the cleanup, past an `await`.
+    // Review 10 of lane B, B1 and B3: a microtask after the cleanup, past an `await`, is not in
+    // the cleanup (no refutation), and the cleanup of a root nothing disposes never runs (no
+    // chain): unknown.
     let main = "createRoot(() => { onCleanup(() => { void (async () => { await 0; render(() => <C />, document.body); })(); }); });";
-    assert_eq!(answer(main), (c_only.clone(), none.clone()), "{main}");
+    assert_eq!(answer(main), (none.clone(), none.clone()), "{main}");
     // Unknown: each refuted shape's near miss.
     for main in [
         // A plain call in a function, a JSX child, a root, a handler.
@@ -3915,5 +3977,210 @@ fn inert_page_scripts_are_no_client_entries_r5_b6() {
             ],
         );
         assert_eq!(loaded(&project, "/app/src/main.jsx").0, loads, "{html}");
+    }
+}
+
+/// Review 10 of lane B, B1 to B4 and B8: the invariant per fact. Each "affirmative-looking but
+/// unproved" shape answers as `main` does (neither owned nor refuted: unknown), each control
+/// keeps its proof.
+#[test]
+fn owned_components_review10_invariants() {
+    let c = (
+        "/app/src/c.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); return <p>{v()}</p>; }",
+    );
+    let main_of = |main: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ Show, For, Switch, Match, createRoot, onCleanup }} from 'solid-js';
+import {{ C }} from './c.jsx';
+{main}"
+            )
+            .into_boxed_str(),
+        )
+    };
+    let c_only = vec![("/app/src/c.jsx".to_owned(), "function C".to_owned())];
+    let none: Vec<(String, String)> = Vec::new();
+    let keep = |mut list: Components| {
+        list.retain(|(path, _)| path == "/app/src/c.jsx");
+        list
+    };
+    let answer = |main: &'static str| {
+        let (owned, refuted) = owned_and_refuted(&[c, ("/app/src/main.jsx", main_of(main))]);
+        (keep(owned), keep(refuted))
+    };
+    // B1: a path to the root no positive evidence proves reached (an empty loop, an unentered
+    // `catch`, an unknown or relational test, a preceding `return`, a throwing argument or
+    // statement, an unknown slot, a `switch` case, a loop body, an optional call's argument, a
+    // conditional `break` out of the block).
+    for main in [
+        "for (const item of []) render(() => <C />, document.body);",
+        "try {} catch (error) { render(() => <C />, document.body); }",
+        "if (globalThis.x) render(() => <C />, document.body);",
+        "if (globalThis.x > 2) render(() => <C />, document.body);",
+        "function mount() { if (globalThis.x) return; render(() => <C />, document.body); }\nmount();",
+        "function getMount() { throw new Error('no mount'); }\ntry { render(() => <C />, getMount()); } catch {}",
+        "const getMount = () => { throw new Error('no mount'); };\ntry { getMount(); render(() => <C />, document.body); } catch {}",
+        "render(() => <Show when={globalThis.x > 2}><C /></Show>, document.body);",
+        "render(() => <For each={globalThis.xs}>{() => <C />}</For>, document.body);",
+        "render(() => <Switch><Match when={globalThis.x}><p /></Match><Match when={true}><C /></Match></Switch>, document.body);",
+        "render(() => <Switch fallback={<C />}><Match when={globalThis.x}><p /></Match></Switch>, document.body);",
+        "switch (globalThis.x) { case 1: render(() => <C />, document.body); }",
+        "while (globalThis.x) { render(() => <C />, document.body); break; }",
+        "globalThis.x?.(render(() => <C />, document.body));",
+        "out: { if (globalThis.x) break out; render(() => <C />, document.body); }",
+    ] {
+        assert_eq!(answer(main).0, none, "{main}");
+    }
+    // B2: a registration nothing proves runs its callback later (an object of the module's, an
+    // event its target never fires, a handle that flows anywhere, an animation frame, a
+    // listener a signal may remove, one registered past a top-level `await`).
+    for main in [
+        "const bus = { addEventListener() {} };\nbus.addEventListener('load', () => render(() => <C />, document.body));",
+        "window.addEventListener('never-fired', () => render(() => <C />, document.body));",
+        "document.addEventListener('load', () => render(() => <C />, document.body));",
+        "document.body.addEventListener('click', () => render(() => <C />, document.body));",
+        "const t = setTimeout(() => render(() => <C />, document.body));\nwindow['clearTimeout'](t);",
+        "globalThis.stop(setTimeout(() => render(() => <C />, document.body)));",
+        "export const handle = setTimeout(() => render(() => <C />, document.body));",
+        "requestAnimationFrame(() => render(() => <C />, document.body));",
+        "window.addEventListener('load', () => render(() => <C />, document.body), { signal: globalThis.s });",
+        "await 0;\nwindow.addEventListener('load', () => render(() => <C />, document.body));",
+    ] {
+        assert_eq!(answer(main).0, none, "{main}");
+    }
+    // Controls: each proven reached.
+    for main in [
+        "render(() => <C />, document.body);",
+        "if (true) render(() => <C />, document.body);",
+        "const root = document.getElementById('root');\nif (root) render(() => <C />, root);",
+        "const root = document.getElementById('root');\nif (!root) throw new Error('no root');\nrender(() => <C />, root);",
+        "render(() => <Show when={true}><C /></Show>, document.body);",
+        "render(() => <Switch><Match when={false}><p /></Match><Match when={true}><C /></Match></Switch>, document.body);",
+        "render(() => <Switch fallback={<C />}><Match when={false}><p /></Match></Switch>, document.body);",
+        "setTimeout(() => render(() => <C />, document.body));",
+        "queueMicrotask(() => render(() => <C />, document.body));",
+        "window.addEventListener('load', () => render(() => <C />, document.body));",
+        "document.addEventListener('DOMContentLoaded', () => render(() => <C />, document.body), { once: true });",
+        "function getMount() { return document.body; }\ntry { render(() => <C />, getMount()); } catch {}",
+        "try { globalThis.boot(); } catch {}\nrender(() => <C />, document.body);",
+    ] {
+        assert_eq!(answer(main).0, c_only, "{main}");
+    }
+    // B2: a `load` listener of a module the page loads by `import()` (perhaps after the event),
+    // or of an `async` module script.
+    let late = (
+        "/app/src/late.jsx",
+        "// @ts-nocheck
+import { render } from '@solidjs/web';
+import { C } from './c.jsx';
+window.addEventListener('load', () => render(() => <C />, document.body));",
+    );
+    let (owned, _) = owned_and_refuted(&[c, late, ("/app/src/main.jsx", "import('./late.jsx');")]);
+    assert_eq!(keep(owned), none, "a lazy module's listener");
+    let (owned, _) = owned_and_refuted(&[c, late, ("/app/src/main.jsx", "import './late.jsx';")]);
+    assert_eq!(keep(owned), c_only, "control: an eager module's listener");
+    let (owned, _) = answers_on_page(
+        r#"<!doctype html><html><body><script type="module" async src="/src/late.jsx"></script></body></html>"#,
+        &[c, late],
+        &[],
+    );
+    assert_eq!(keep(owned), none, "an async module script's listener");
+    // B3: no refutation past an `await` of a cleanup or a ref callback.
+    for main in [
+        "createRoot(() => { onCleanup(async () => { await 0; C({}); }); });",
+        "render(() => <div ref={async (el) => { await 0; C({}); }} />, document.body);",
+        "createRoot(() => { onCleanup(async () => { await 0; render(() => <C />, document.body); }); });",
+    ] {
+        assert_eq!(answer(main), (none.clone(), none.clone()), "{main}");
+    }
+    assert_eq!(
+        answer("createRoot(() => { onCleanup(() => C({})); });"),
+        (none.clone(), c_only.clone()),
+        "control: written in place in the cleanup"
+    );
+    // B4: a consumer the walk does not read whole: a script that is no file of the walk, an
+    // inline module, another HTML page, a test module (through a barrel too).
+    let plain = ("/app/src/main.jsx", main_of("C({});"));
+    let page = |scripts: &str| -> String {
+        format!(
+            r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script>{scripts}</body></html>"#
+        )
+    };
+    for (name, html, disk) in [
+        (
+            "a script no file of the walk",
+            page(r#"<script type="module" src="/src/extra.mjs"></script>"#),
+            vec![(
+                "/app/src/extra.mjs",
+                "import { C } from './c.jsx';\nC({});\n",
+            )],
+        ),
+        (
+            "an inline module",
+            page(r#"<script type="module">import('/src/c.jsx');</script>"#),
+            vec![],
+        ),
+        (
+            "a classic script",
+            page(r#"<script src="/legacy.js"></script>"#),
+            vec![],
+        ),
+        (
+            "an unknown script type",
+            page(r#"<script type="text/x-later" src="/src/c.jsx"></script>"#),
+            vec![],
+        ),
+        (
+            "another HTML page",
+            page(""),
+            vec![(
+                "/app/other.html",
+                r#"<script type="module" src="/src/other.jsx"></script>"#,
+            )],
+        ),
+    ] {
+        let (_, refuted) = answers_on_page(&html, &[c, plain], &disk);
+        assert_eq!(keep(refuted), none, "{name}");
+    }
+    let (_, refuted) = answers_on_page(&page(""), &[c, plain], &[]);
+    assert_eq!(
+        keep(refuted),
+        c_only,
+        "control: the page's one module script"
+    );
+    let (_, refuted) = owned_and_refuted(&[
+        c,
+        plain,
+        ("/app/src/barrel.js", "export { C } from './c.jsx';"),
+        (
+            "/app/src/c.test.jsx",
+            "// @ts-nocheck\nimport { render } from '@solidjs/web';\nimport { C } from './barrel.js';\nrender(() => <C />, document.body);",
+        ),
+    ]);
+    assert_eq!(keep(refuted), none, "a test module through a barrel");
+    // B8: a Babel configuration may compile the app: neither proof.
+    for (name, file) in [
+        ("babel.config.cjs", "/app/babel.config.cjs"),
+        (".babelrc", "/app/.babelrc"),
+        ("above", "/babel.config.json"),
+    ] {
+        for main in ["render(() => <C />, document.body);", "C({});"] {
+            let (owned, refuted) = answers_on_page(
+                r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+                &[c, ("/app/src/main.jsx", main_of(main))],
+                &[(file, "module.exports = { presets: ['solid'] };\n")],
+            );
+            assert_eq!(
+                (keep(owned), keep(refuted)),
+                (none.clone(), none.clone()),
+                "{name}: {main}"
+            );
+        }
     }
 }

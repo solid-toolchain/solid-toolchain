@@ -50,21 +50,25 @@
 //!
 //! - **Yes** ([`super::Builds::owned`]): owned as above, every step from the allow-list (a
 //!   render form, a root, a call reached at load, a registration that certainly runs later:
-//!   `Promise.resolve(<literal>).then(f)`'s first argument, `queueMicrotask(f)`, a timer the
-//!   module never clears (no `clear*`/`cancel*` named in it), a listener as `main`; an async
+//!   `Promise.resolve(<literal>).then(f)`'s first argument, `queueMicrotask(f)`, a global
+//!   timer whose handle goes nowhere (`setTimeout(f);`: nothing can clear it); an async
 //!   function called in place runs its code before its first `await` where its call is, and
-//!   after an `await` statement of its own body later, unowned). Only a yes adds a report
-//!   `main` lacks.
+//!   after an `await` statement of its own body later, unowned), each step reached from
+//!   positive evidence alone (review 10 of lane B, B1: [`Module::locate`], no unknown test,
+//!   loop body, `catch`, `try` block, earlier `return`, unproven control flow slot crossed).
+//!   Only a yes adds a report `main` lacks.
 //! - **No**: every reference of the component is from the refutation allow-list
 //!   ([`Module::refuting`]): written in place in an `onCleanup` callback or a native element's
 //!   `ref` callback (Solid's guard stands down: `disposalDepth`, `inRefCallback`), reached
 //!   from there only through roots, `runWithOwner` and functions called in place before their
 //!   first `await`; a plain call evaluated at the module's top level (no owner); or where
 //!   nothing evaluates it ([`Position::Never`]). Only a no withdraws a report `main` makes.
-//! - **Unknown** otherwise: a `.then` on any other receiver or its second argument, a timer the
-//!   module may clear, an event handler attribute (`onClick`), a function passed or stored, an
-//!   async function's code past a conditional `await`: `main`'s answer (the rule reports what
-//!   `main` reports, and nothing it does not).
+//! - **Unknown** otherwise: a `.then` on any other receiver or its second argument, a timer
+//!   whose handle is kept, a listener (review 10 of lane B, B2: its event may never fire), an
+//!   event handler attribute (`onClick`), a function passed or stored, an async function's code
+//!   past a conditional `await`, a cleanup's or ref callback's code past its first `await`
+//!   (review 10, B3: it resumes after the guard is back): `main`'s answer (the rule reports
+//!   what `main` reports, and nothing it does not).
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -123,7 +127,7 @@ pub(super) enum Position {
 pub(super) enum Run {
     /// A call by name (`boot()`, `void boot()`, `boot().catch(…)`) or a registration
     /// (`addEventListener(type, boot)`, `setTimeout(boot)`, `queueMicrotask(boot)`,
-    /// `requestAnimationFrame(boot)`) in the module's own top level, reached ([`Module::call_reached`]):
+    /// `requestAnimationFrame(boot)`) in the module's own top level, reached ([`Module::locate`]):
     /// it runs, from the module's evaluation or the event loop, never in a cleanup.
     Load,
     /// Never in a cleanup or a ref callback, and not proven to run (a tag at the top level, in
@@ -188,6 +192,10 @@ pub(super) struct Reading {
     /// Whether each of [`Reading::uses`] is from the refutation allow-list
     /// ([`Module::refuting`], or [`Position::Never`]), in the same order (review 9 of lane B).
     pub refutes: Vec<bool>,
+    /// Whether each of [`Reading::uses`] is reached where its position runs
+    /// ([`Module::locate`]), in the same order (review 10 of lane B, B1): only such a use
+    /// carries a chain.
+    pub reached: Vec<bool>,
     /// Specifiers whose module is reached some other way than by its names.
     pub opaque: Vec<String>,
     /// The module may load a module no specifier names.
@@ -224,23 +232,24 @@ struct Module<'s, 'a> {
     locals: FxHashMap<SymbolId, usize>,
     /// Each component's function node: its index.
     functions: FxHashMap<NodeId, usize>,
-    /// Each root's call (`render(…)`, `createRoot(…)`): whether the client build proves it runs
-    /// (review 6 of lane B, R6-B5: [`solid_semantic::executes::proven_in_client`], the
-    /// execution prefix the local component path asks too), and its node.
-    root_calls: FxHashMap<NodeId, (Root, bool)>,
+    /// Each root's call (`render(…)`, `createRoot(…)`), by its node; whether the client build
+    /// reaches it is [`Module::locate`]'s (review 10 of lane B, B1).
+    root_calls: FxHashMap<NodeId, Root>,
     /// Each root callback's call node.
     callback_calls: FxHashMap<NodeId, NodeId>,
-    /// Each statement list's first statement that always leaves it: where it ends
-    /// ([`Module::call_reached`]), found once so many calls stay linear.
+    /// Each statement list's first statement that may leave it: where it ends
+    /// ([`Module::earlier_complete`]), found once so many calls stay linear.
     first_abrupt: std::cell::RefCell<FxHashMap<NodeId, u32>>,
     /// Vite replaces `import.meta.env`'s flags in the module (`RenderConfig::vite_env`): `DEV`
     /// true, `PROD` and `SSR` false in the client's development build, the one whose guard
     /// a report stands on.
     vite_env: bool,
-    /// The module names a way to cancel a timer (`clearTimeout`, `clearInterval`,
-    /// `cancelAnimationFrame`, any `clear*`/`cancel*` read or called): no timer it registers
-    /// certainly runs (review 9 of lane B, 3).
-    cancels: bool,
+    /// Every page loading the module loads it before its `DOMContentLoaded` and `load` events
+    /// (review 10 of lane B, B2): an entry script's static import closure.
+    eager: bool,
+    /// Whether the module awaits at its top level (its later statements may run after those
+    /// events), found once.
+    top_level_await: std::cell::OnceCell<bool>,
     /// Each async function called in place: its own `await`s (review 9 of lane B, 1).
     awaits: std::cell::RefCell<FxHashMap<NodeId, Option<Awaits>>>,
 }
@@ -292,9 +301,28 @@ impl<'a> Module<'_, 'a> {
 
     /// Where the node `start` (a JSX element, a call) is evaluated.
     fn position(&self, start: NodeId) -> Position {
+        self.locate(start).0
+    }
+
+    /// Where the node `start` is evaluated ([`Module::position`]), and whether it is reached
+    /// whenever what that position names runs (review 10 of lane B, B1): the module's
+    /// evaluation for [`Position::Module`], the setup of the component or function for
+    /// [`Position::Node`], the root's call for [`Position::Root`] and [`Position::RootIn`].
+    /// Reached only from positive evidence, every step on an allow-list: each branch crossed
+    /// taken by a constant (`if (true)`, `true && …`), a loop body only where its test is a
+    /// constant `true` (never a `for…of`, a `for…in`, a loop's update or a `do…while`'s test),
+    /// no `catch` clause, no `try` block with a handler (its code may throw into it), no
+    /// `switch` case, no optional chain, no default value, no logical assignment, a control
+    /// flow's slot only where a constant proves it rendered ([`Module::flow_reached`]), and in
+    /// every statement list crossed no earlier statement that may leave it ([`may_leave`]: a
+    /// `return`, a `break` or `continue` past it, an unconditional `throw`, a loop that never
+    /// ends). Anything else is not reached: a yes stands on no such step.
+    fn locate(&self, start: NodeId) -> (Position, bool) {
         let mut previous = start;
+        let mut reached = true;
         for ancestor in self.nodes.ancestor_ids(start) {
             solid_kernel::work::tick();
+            let at = self.span(previous);
             match self.nodes.kind(ancestor) {
                 AstKind::JSXElement(element) => {
                     let native =
@@ -308,15 +336,18 @@ impl<'a> Module<'_, 'a> {
                         let slot = if from_attribute {
                             match self.slot_attribute(start, previous) {
                                 Some(name) => name,
-                                None => return Position::Unowned,
+                                None => return (Position::Unowned, false),
                             }
                         } else {
                             "children"
                         };
                         match self.flow_slot(ancestor, element, slot, from_attribute) {
-                            Slot::Renders => {}
-                            Slot::Never => return Position::Never,
-                            Slot::Unowned => return Position::Unowned,
+                            Slot::Renders => {
+                                reached &=
+                                    self.flow_reached(ancestor, element, slot, from_attribute);
+                            }
+                            Slot::Never => return (Position::Never, false),
+                            Slot::Unowned => return (Position::Unowned, false),
                         }
                     }
                 }
@@ -327,77 +358,134 @@ impl<'a> Module<'_, 'a> {
                     if matches!(self.nodes.kind(ancestor), AstKind::JSXOpeningElement(_))
                         && !matches!(self.nodes.kind(previous), AstKind::JSXAttribute(_))
                     {
-                        return Position::Unowned;
+                        return (Position::Unowned, false);
                     }
                 }
                 AstKind::JSXSpreadAttribute(_)
                 | AstKind::Class(_)
                 | AstKind::MethodDefinition(_)
                 | AstKind::PropertyDefinition(_)
-                | AstKind::StaticBlock(_) => return Position::Unowned,
+                | AstKind::StaticBlock(_) => return (Position::Unowned, false),
                 AstKind::IfStatement(statement) => {
                     let taken = self.truthy(&statement.test);
-                    if (taken == Some(false) && statement.consequent.span() == self.span(previous))
-                        || (taken == Some(true)
-                            && statement
-                                .alternate
-                                .as_ref()
-                                .is_some_and(|alternate| alternate.span() == self.span(previous)))
+                    if statement.consequent.span() == at {
+                        if taken == Some(false) {
+                            return (Position::Never, false);
+                        }
+                        reached &= taken == Some(true) || self.mount_guard(&statement.test, start);
+                    } else if statement
+                        .alternate
+                        .as_ref()
+                        .is_some_and(|alternate| alternate.span() == at)
                     {
-                        return Position::Never;
+                        if taken == Some(true) {
+                            return (Position::Never, false);
+                        }
+                        reached &= taken == Some(false);
                     }
                 }
                 AstKind::ConditionalExpression(conditional) => {
                     let taken = self.truthy(&conditional.test);
-                    if (taken == Some(false)
-                        && conditional.consequent.span() == self.span(previous))
-                        || (taken == Some(true)
-                            && conditional.alternate.span() == self.span(previous))
-                    {
-                        return Position::Never;
+                    if conditional.consequent.span() == at {
+                        if taken == Some(false) {
+                            return (Position::Never, false);
+                        }
+                        reached &= taken == Some(true);
+                    } else if conditional.alternate.span() == at {
+                        if taken == Some(true) {
+                            return (Position::Never, false);
+                        }
+                        reached &= taken == Some(false);
                     }
                 }
                 AstKind::LogicalExpression(logical) => {
-                    if logical.right.span() == self.span(previous) {
-                        let skipped = match logical.operator {
+                    if logical.right.span() == at {
+                        let (skipped, taken) = match logical.operator {
                             oxc_syntax::operator::LogicalOperator::And => {
-                                self.truthy(&logical.left) == Some(false)
+                                let left = self.truthy(&logical.left);
+                                (left == Some(false), left == Some(true))
                             }
                             oxc_syntax::operator::LogicalOperator::Or => {
-                                self.truthy(&logical.left) == Some(true)
+                                let left = self.truthy(&logical.left);
+                                (left == Some(true), left == Some(false))
                             }
                             oxc_syntax::operator::LogicalOperator::Coalesce => {
-                                self.nullish(&logical.left) == Some(false)
+                                let left = self.nullish(&logical.left);
+                                (left == Some(false), left == Some(true))
                             }
                         };
                         if skipped {
-                            return Position::Never;
+                            return (Position::Never, false);
                         }
+                        reached &= taken;
                     }
                 }
                 AstKind::WhileStatement(statement) => {
-                    if statement.body.span() == self.span(previous)
-                        && self.truthy(&statement.test) == Some(false)
-                    {
-                        return Position::Never;
+                    if statement.body.span() == at {
+                        let taken = self.truthy(&statement.test);
+                        if taken == Some(false) {
+                            return (Position::Never, false);
+                        }
+                        reached &= taken == Some(true);
                     }
                 }
                 AstKind::ForStatement(statement) => {
-                    if statement.body.span() == self.span(previous)
-                        && statement
-                            .test
-                            .as_ref()
-                            .is_some_and(|test| self.truthy(test) == Some(false))
+                    let taken = statement.test.as_ref().map(|test| self.truthy(test));
+                    if statement.body.span() == at {
+                        if taken == Some(Some(false)) {
+                            return (Position::Never, false);
+                        }
+                        reached &= matches!(taken, None | Some(Some(true)));
+                    } else if statement
+                        .update
+                        .as_ref()
+                        .is_some_and(|update| update.span() == at)
                     {
-                        return Position::Never;
+                        reached = false;
                     }
+                }
+                AstKind::DoWhileStatement(statement) => {
+                    if statement.test.span() == at {
+                        reached = false;
+                    }
+                }
+                AstKind::ForInStatement(statement) => {
+                    if statement.body.span() == at {
+                        reached = false;
+                    }
+                }
+                AstKind::ForOfStatement(statement) => {
+                    if statement.body.span() == at {
+                        reached = false;
+                    }
+                }
+                AstKind::SwitchCase(_)
+                | AstKind::CatchClause(_)
+                | AstKind::ChainExpression(_)
+                | AstKind::AssignmentPattern(_)
+                | AstKind::FormalParameter(_) => reached = false,
+                AstKind::AssignmentExpression(assignment) => {
+                    if assignment.operator.is_logical() && assignment.right.span() == at {
+                        reached = false;
+                    }
+                }
+                AstKind::Program(program) => {
+                    reached &= self.earlier_complete(ancestor, &program.body, at);
+                    return (Position::Module, reached);
+                }
+                AstKind::FunctionBody(body) => {
+                    reached &= self.earlier_complete(ancestor, &body.statements, at);
+                }
+                AstKind::BlockStatement(block) => {
+                    reached &= self.earlier_complete(ancestor, &block.body, at);
                 }
                 AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
                     if let Some(&index) = self.functions.get(&ancestor) {
-                        return Position::Node(index);
+                        return (Position::Node(index), reached);
                     }
                     if let Some(&call) = self.callback_calls.get(&ancestor) {
-                        return self.root_position(call);
+                        let (at, root_reached) = self.root_position(call);
+                        return (at, reached && root_reached);
                     }
                     // A function expression called in place (an IIFE: `(() => …)()`,
                     // `(function () { … })()`): it runs where its call is, the call reached
@@ -411,23 +499,27 @@ impl<'a> Module<'_, 'a> {
                             _ => (true, true),
                         };
                         if generator {
-                            return Position::Unowned;
+                            return (Position::Unowned, false);
                         }
                         // An async one runs its code before its first `await` at the call,
                         // synchronously (review 9 of lane B, 1: `boot()` before `await 0` in
                         // a cleanup runs in the cleanup); past an `await` statement of its
-                        // body, from a microtask, unowned; anything else may be either.
+                        // body, from a microtask, unowned (reached as an async function called
+                        // by name is: the ordinary program's awaited values settle); anything
+                        // else may be either.
                         let part = if asynchronous {
                             self.async_part(ancestor, start)
                         } else {
                             Part::Sync
                         };
-                        return match self.position(call) {
-                            Position::Never => Position::Never,
-                            _ if !self.call_reached(call, false) => Position::Unowned,
-                            _ if part == Part::Later => Position::Module,
-                            _ if part == Part::Unknown => Position::Unowned,
-                            at => at,
+                        let (at, call_reached) = self.locate(call);
+                        let call_reached = call_reached && self.arguments_ready(call);
+                        return match at {
+                            Position::Never => (Position::Never, false),
+                            _ if !call_reached => (Position::Unowned, false),
+                            _ if part == Part::Later => (Position::Module, reached),
+                            _ if part == Part::Unknown => (Position::Unowned, false),
+                            at => (at, reached),
                         };
                     }
                     // A listener, timer, microtask or animation frame, the registration
@@ -436,16 +528,20 @@ impl<'a> Module<'_, 'a> {
                     // B, FN-3; review 8, a timer registered in a boot function, `main`'s report
                     // kept). A listener dispatched to from a cleanup is review 8's B6, shared
                     // with `main`.
-                    // Review 9 of lane B, 2 and 3: only a registration that certainly runs
-                    // later ([`Module::registered`]) is the event loop's; one that may not run,
-                    // or may run at once, is unknown.
+                    // Review 9 of lane B, 2 and 3, review 10, B2: only a registration that
+                    // certainly runs later ([`Module::registered`]) is the event loop's; one
+                    // that may not run, or may run at once, is unknown.
                     if let Some((registration, certain)) = self.registered(ancestor) {
-                        return match self.position(registration) {
-                            Position::Never => Position::Never,
-                            _ if certain && self.call_reached(registration, false) => {
-                                Position::Module
+                        let (at, registration_reached) = self.locate(registration);
+                        return match at {
+                            Position::Never => (Position::Never, false),
+                            _ if certain
+                                && registration_reached
+                                && self.arguments_ready(registration) =>
+                            {
+                                (Position::Module, reached)
                             }
-                            _ => Position::Unowned,
+                            _ => (Position::Unowned, false),
                         };
                     }
                     // A function written as a JSX child, or as a control flow's `fallback` or
@@ -458,76 +554,294 @@ impl<'a> Module<'_, 'a> {
                         self.nodes.parent_kind(container),
                         AstKind::JSXElement(_) | AstKind::JSXFragment(_) | AstKind::JSXAttribute(_)
                     ) {
-                        return Position::Unowned;
+                        return (Position::Unowned, false);
                     }
                 }
-                AstKind::Program(_) => return Position::Module,
                 _ => {}
             }
             previous = ancestor;
         }
-        Position::Unowned
+        (Position::Unowned, false)
+    }
+
+    /// Whether no statement of the list `body` (the node `list`) before the one at `at` may
+    /// leave it ([`may_leave`]): found once per list (`first_abrupt`: where the first such one
+    /// ends), so many reads stay linear.
+    fn earlier_complete(&self, list: NodeId, body: &[Statement<'a>], at: oxc_span::Span) -> bool {
+        let end = *self
+            .first_abrupt
+            .borrow_mut()
+            .entry(list)
+            .or_insert_with(|| {
+                body.iter()
+                    .find(|statement| self.may_leave(statement))
+                    .map_or(u32::MAX, |statement| statement.span().end)
+            });
+        end > at.start
+    }
+
+    /// Whether `statement` may leave the statement list holding it, or never complete (review
+    /// 10 of lane B, B1): a `return`, a `break` or a `continue` whose target is outside it,
+    /// anywhere in it but in the functions and classes it holds; a `throw` that always runs
+    /// ([`abrupt`], with branches a constant decides); a loop whose test is a constant `true`
+    /// with no `break` of its own. A conditional `throw` (`if (!root) throw …`, the common
+    /// guard before a `render`) is not: the owner's ruling of 2026-12-10 takes the program as
+    /// ordinary, its guards holding. Nor is a `try` with a handler around the code: a call of
+    /// the module's function that always throws is ([`Module::calls_thrower`]).
+    fn may_leave(&self, statement: &Statement<'a>) -> bool {
+        struct Leaves<'m, 's, 'a> {
+            module: &'m Module<'s, 'a>,
+            labels: Vec<&'a str>,
+            loops: usize,
+            switches: usize,
+            found: bool,
+        }
+        impl<'a> oxc_ast_visit::Visit<'a> for Leaves<'_, '_, 'a> {
+            fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
+                self.found = true;
+            }
+            fn visit_break_statement(&mut self, statement: &oxc_ast::ast::BreakStatement<'a>) {
+                match &statement.label {
+                    Some(label) => self.found |= !self.labels.contains(&label.name.as_str()),
+                    None => self.found |= self.loops == 0 && self.switches == 0,
+                }
+            }
+            fn visit_continue_statement(
+                &mut self,
+                statement: &oxc_ast::ast::ContinueStatement<'a>,
+            ) {
+                match &statement.label {
+                    Some(label) => self.found |= !self.labels.contains(&label.name.as_str()),
+                    None => self.found |= self.loops == 0,
+                }
+            }
+            fn visit_labeled_statement(&mut self, statement: &oxc_ast::ast::LabeledStatement<'a>) {
+                self.labels.push(statement.label.name.as_str());
+                oxc_ast_visit::walk::walk_labeled_statement(self, statement);
+                self.labels.pop();
+            }
+            fn visit_switch_statement(&mut self, statement: &oxc_ast::ast::SwitchStatement<'a>) {
+                self.switches += 1;
+                oxc_ast_visit::walk::walk_switch_statement(self, statement);
+                self.switches -= 1;
+            }
+            fn visit_statement(&mut self, statement: &Statement<'a>) {
+                solid_kernel::work::tick();
+                let looped = matches!(
+                    statement,
+                    Statement::ForStatement(_)
+                        | Statement::ForInStatement(_)
+                        | Statement::ForOfStatement(_)
+                        | Statement::WhileStatement(_)
+                        | Statement::DoWhileStatement(_)
+                );
+                if self.module.endless(statement) {
+                    self.found = true;
+                }
+                if looped {
+                    self.loops += 1;
+                }
+                oxc_ast_visit::walk::walk_statement(self, statement);
+                if looped {
+                    self.loops -= 1;
+                }
+            }
+            fn visit_function(
+                &mut self,
+                _: &oxc_ast::ast::Function<'a>,
+                _: oxc_syntax::scope::ScopeFlags,
+            ) {
+            }
+            fn visit_arrow_function_expression(
+                &mut self,
+                _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+            ) {
+            }
+            fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+        }
+        if abrupt(statement, &|test| self.truthy(test)) || self.calls_thrower(Ok(statement)) {
+            return true;
+        }
+        let mut leaves = Leaves {
+            module: self,
+            labels: Vec::new(),
+            loops: 0,
+            switches: 0,
+            found: false,
+        };
+        oxc_ast_visit::Visit::visit_statement(&mut leaves, statement);
+        leaves.found
+    }
+
+    /// Whether `statement` is a loop that never ends normally: its test a constant `true` (or
+    /// none, in a `for`), with no `break` or `return` of its own (review 10 of lane B, B1).
+    fn endless(&self, statement: &Statement<'a>) -> bool {
+        let (test, body) = match statement {
+            Statement::WhileStatement(statement) => (Some(&statement.test), &statement.body),
+            Statement::DoWhileStatement(statement) => (Some(&statement.test), &statement.body),
+            Statement::ForStatement(statement) => (statement.test.as_ref(), &statement.body),
+            _ => return false,
+        };
+        if test.is_some_and(|test| self.truthy(test) != Some(true)) {
+            return false;
+        }
+        // Only a `break` or a `return` leaves it to what follows (a `throw` skips that too).
+        struct Exits(bool);
+        impl<'a> oxc_ast_visit::Visit<'a> for Exits {
+            fn visit_break_statement(&mut self, _: &oxc_ast::ast::BreakStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
+                self.0 = true;
+            }
+            fn visit_function(
+                &mut self,
+                _: &oxc_ast::ast::Function<'a>,
+                _: oxc_syntax::scope::ScopeFlags,
+            ) {
+            }
+            fn visit_arrow_function_expression(
+                &mut self,
+                _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+            ) {
+            }
+        }
+        let mut exits = Exits(false);
+        oxc_ast_visit::Visit::visit_statement(&mut exits, body);
+        !exits.0
+    }
+
+    /// Whether `test` is the mount element a root's call at `start` hands Solid (`if (root)
+    /// render(() => <App />, root)`): the same `const` binding, never written (review 10 of
+    /// lane B, B1). `render` with that element runs its code only where it exists, the premise
+    /// [`Root::Render`] already stands on (an ordinary page holds its mount element).
+    fn mount_guard(&self, test: &Expression<'_>, start: NodeId) -> bool {
+        let Expression::Identifier(test) = test.without_parentheses() else {
+            return false;
+        };
+        let Some(symbol) = self.reference_symbol(test) else {
+            return false;
+        };
+        if self.constant(symbol).is_none() {
+            return false;
+        }
+        let AstKind::CallExpression(call) = self.nodes.kind(start) else {
+            return false;
+        };
+        if self.root_calls.get(&start) != Some(&Root::Render) {
+            return false;
+        }
+        matches!(
+            call.arguments.get(1).and_then(Argument::as_expression).map(Expression::without_parentheses),
+            Some(Expression::Identifier(element)) if self.reference_symbol(element) == Some(symbol)
+        )
     }
 
     fn span(&self, node: NodeId) -> oxc_span::Span {
         self.nodes.kind(node).span()
     }
 
-    /// Whether the client build reaches the root call `call` and makes it (R6-B5): its callee
-    /// is proven to run (`callee_runs`), or no statement before it on its way up to the
-    /// enclosing function or the program always completes abruptly ([`abrupt`]: a `throw`, a
-    /// `break` or `continue` leaving it, unconditionally); and no argument named by a binding
-    /// is read in its temporal dead zone. A call or a guard that may throw before it is not
-    /// looked for: the owner's ruling of 2026-12-10 takes the program as ordinary, and an
-    /// ordinary app's module code before its render completes (the app would not start
-    /// otherwise).
-    fn call_reached(&self, call: NodeId, callee_runs: bool) -> bool {
+    /// Whether no argument of the call `call` named by a binding is read in its temporal dead
+    /// zone (a node that is no call: none).
+    fn arguments_ready(&self, call: NodeId) -> bool {
         let AstKind::CallExpression(expression) = self.nodes.kind(call) else {
             return false;
         };
         let start = expression.span.start;
-        let arguments = expression.arguments.iter().all(|argument| {
+        if expression.arguments.iter().any(|argument| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| self.calls_thrower(Err(argument)))
+        }) {
+            return false;
+        }
+        expression.arguments.iter().all(|argument| {
             argument
                 .as_expression()
                 .is_none_or(|argument| match argument.get_inner_expression() {
                     Expression::Identifier(identifier) => self.declared_before(identifier, start),
                     _ => true,
                 })
-        });
-        if !arguments {
-            return false;
+        })
+    }
+
+    /// Whether `node` (a statement or an expression) calls, where it is evaluated (not in the
+    /// functions it holds), a function of the module that always throws ([`Module::thrower`]):
+    /// the call never completes (review 10 of lane B, B1: `render(() => <App />, getMount())`
+    /// where `getMount` throws, in a `try` or not).
+    fn calls_thrower(&self, node: Result<&Statement<'a>, &Expression<'a>>) -> bool {
+        struct Calls<'m, 's, 'a> {
+            module: &'m Module<'s, 'a>,
+            found: bool,
         }
-        if callee_runs {
-            return true;
-        }
-        // Climb to the enclosing function or the program: each statement list runs its earlier
-        // statements first, and none may leave it. Each list's first statement that always
-        // leaves is found once (`first_abrupt`: where it ends), so many roots stay linear.
-        let mut first_abrupt = self.first_abrupt.borrow_mut();
-        let mut earlier_complete = |list: NodeId, body: &[Statement<'a>]| {
-            let end = *first_abrupt.entry(list).or_insert_with(|| {
-                body.iter()
-                    .find(|statement| abrupt(statement))
-                    .map_or(u32::MAX, |statement| statement.span().end)
-            });
-            end > start
-        };
-        for ancestor in self.nodes.ancestor_ids(call) {
-            match self.nodes.kind(ancestor) {
-                AstKind::Program(program) => return earlier_complete(ancestor, &program.body),
-                AstKind::FunctionBody(body) => {
-                    return earlier_complete(ancestor, &body.statements);
+        impl<'a> oxc_ast_visit::Visit<'a> for Calls<'_, '_, 'a> {
+            fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                solid_kernel::work::tick();
+                if let Expression::Identifier(callee) = call.callee.without_parentheses()
+                    && self.module.thrower(callee)
+                {
+                    self.found = true;
+                    return;
                 }
-                AstKind::BlockStatement(block) if !earlier_complete(ancestor, &block.body) => {
-                    return false;
-                }
-                AstKind::SwitchCase(case) if !earlier_complete(ancestor, &case.consequent) => {
-                    return false;
-                }
-                _ => {}
+                oxc_ast_visit::walk::walk_call_expression(self, call);
             }
+            fn visit_function(
+                &mut self,
+                _: &oxc_ast::ast::Function<'a>,
+                _: oxc_syntax::scope::ScopeFlags,
+            ) {
+            }
+            fn visit_arrow_function_expression(
+                &mut self,
+                _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+            ) {
+            }
+            fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
         }
-        true
+        let mut calls = Calls {
+            module: self,
+            found: false,
+        };
+        match node {
+            Ok(statement) => oxc_ast_visit::Visit::visit_statement(&mut calls, statement),
+            Err(expression) => oxc_ast_visit::Visit::visit_expression(&mut calls, expression),
+        }
+        calls.found
+    }
+
+    /// Whether `callee` names a function of the module (a declaration, or a `const` holding
+    /// a function) whose body always throws: a statement of it leaves the body ([`abrupt`])
+    /// with no `return` in it. An over-approximation (a `return` the branches hold is not
+    /// told apart from a `throw`), which only withholds a proof.
+    fn thrower(&self, callee: &oxc_ast::ast::IdentifierReference<'a>) -> bool {
+        let Some(symbol) = self.reference_symbol(callee) else {
+            return false;
+        };
+        let declaration = self.scoping.symbol_declaration(symbol);
+        let body = match self.nodes.kind(declaration) {
+            AstKind::Function(function) => function.body.as_deref(),
+            AstKind::VariableDeclarator(declarator) => {
+                match declarator
+                    .init
+                    .as_ref()
+                    .map(Expression::without_parentheses)
+                {
+                    Some(Expression::FunctionExpression(function)) => function.body.as_deref(),
+                    Some(Expression::ArrowFunctionExpression(arrow)) => match &arrow.body {
+                        oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) => Some(&**body),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(body) = body else {
+            return false;
+        };
+        body.statements
+            .iter()
+            .any(|statement| abrupt(statement, &|test| self.truthy(test)) && !returns(statement))
     }
 
     /// Whether the binding `identifier` reads is declared before `before`, or is a function
@@ -555,18 +869,19 @@ impl<'a> Module<'_, 'a> {
     /// (`solid_equiv`'s `exported_components`). A call the client build is not proven to reach
     /// (R6-B5: after a `throw`, a `break` out of its block, a call that may not complete) starts
     /// no chain: its code is owned if it runs at all, so it is no unowned reference either.
-    fn root_position(&self, call: NodeId) -> Position {
-        let Some(&(root, proven)) = self.root_calls.get(&call) else {
-            return Position::Unowned;
+    fn root_position(&self, call: NodeId) -> (Position, bool) {
+        let Some(&root) = self.root_calls.get(&call) else {
+            return (Position::Unowned, false);
         };
         if root == Root::Throws {
-            return Position::Never;
+            return (Position::Never, false);
         }
-        match self.position(call) {
-            at @ (Position::Unowned | Position::Never) => at,
-            _ if !proven => Position::Module,
-            Position::Module | Position::Root => Position::Root,
-            Position::Node(index) | Position::RootIn(index) => Position::RootIn(index),
+        let (at, reached) = self.locate(call);
+        let reached = reached && self.arguments_ready(call);
+        match at {
+            Position::Unowned | Position::Never => (at, false),
+            Position::Module | Position::Root => (Position::Root, reached),
+            Position::Node(index) | Position::RootIn(index) => (Position::RootIn(index), reached),
         }
     }
 
@@ -585,20 +900,22 @@ impl<'a> Module<'_, 'a> {
 
     /// The registration call whose listener is the node `function` (a function, or a reference
     /// to one), written in place as that argument, and whether it certainly runs it later,
-    /// from the event loop (review 9 of lane B, 2 and 3: anything else may not run, or may run
-    /// at once, and is unknown):
-    /// - a timer (`setTimeout(f)`, `setInterval(f)`, `requestAnimationFrame(f)`, also as a
-    ///   member of `window`, `globalThis` or `self`): certain only where the module names no
-    ///   way to cancel one ([`Module::cancels`]: `clearTimeout(t)` before it fires runs nothing);
-    ///   `queueMicrotask(f)`: certain;
+    /// from the event loop (review 9 of lane B, 2 and 3; review 10, B2: a yes only from the
+    /// allow-list, anything else may not run, or may run at once, and is unknown):
+    /// - a global timer (`setTimeout(f)`, `setInterval(f)`, also as a member of the global
+    ///   `window`, `globalThis` or `self`) whose handle goes nowhere: the call's value discarded
+    ///   (`setTimeout(f);`, `void setTimeout(f);`), so nothing can cancel it (a handle stored,
+    ///   passed or returned may be cleared by any module, under any name). Not
+    ///   `requestAnimationFrame` (a hidden page never paints);
+    /// - the global `queueMicrotask(f)`: certain;
     /// - `.then(f, g)` (a promise's reactions): `f` certain only on `Promise.resolve()` of
     ///   nothing or of a literal (fulfilled, no thenable to call it at once); `f` on any other
     ///   receiver (rejected, a thenable that calls it where `.then` is called), and `g`, may run;
-    /// - a listener (`addEventListener(type, f)`, `x.addEventListener(type, f)`): certain, as
-    ///   `main` reads it. One may run synchronously from a `dispatchEvent` or a `.click()` inside
-    ///   a cleanup, where Solid's guard stands down (review 8 of lane B, B6): a false positive
-    ///   `main` shares (it reports every exported component's setup), left to an issue so that
-    ///   no `main` report is lost.
+    /// - a listener (`addEventListener(type, f)`, `x.addEventListener(type, f)`): unknown. A
+    ///   property's name proves neither the API that runs nor that its event ever fires (a
+    ///   custom event never dispatched, a `load` that fired before a module loaded late); the
+    ///   rule then answers as `main`. One may also run synchronously from a `dispatchEvent`
+    ///   inside a cleanup (review 8 of lane B, B6, a false positive `main` shares).
     fn registered(&self, function: NodeId) -> Option<(NodeId, bool)> {
         let parent = self.nodes.parent_id(function);
         let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
@@ -615,15 +932,23 @@ impl<'a> Module<'_, 'a> {
                     if global(object) && names.contains(&object.name.as_str()))
         };
         let mut receiver = None;
+        // The events a listener's target certainly fires after an eagerly loaded module's
+        // top level ran: the window's `DOMContentLoaded`, `load` and `pageshow`, the
+        // document's `DOMContentLoaded`.
+        let mut fired: &[&str] = &[];
         let name = match call.callee.without_parentheses() {
-            Expression::Identifier(callee) if global(callee) => callee.name.as_str(),
-            // `x.addEventListener(…)` on any target, for any event (as `main`: review 8's B6,
-            // a listener a cleanup dispatches to synchronously, is a false positive `main`
-            // shares, filed as an issue; a narrower rule here lost `main`'s report where the
-            // dispatch runs at the module's top level).
+            Expression::Identifier(callee) if global(callee) => {
+                fired = &["DOMContentLoaded", "load", "pageshow"];
+                callee.name.as_str()
+            }
             Expression::StaticMemberExpression(member)
                 if member.property.name == "addEventListener" =>
             {
+                if global_object(&member.object, &["window", "globalThis", "self"]) {
+                    fired = &["DOMContentLoaded", "load", "pageshow"];
+                } else if global_object(&member.object, &["document"]) {
+                    fired = &["DOMContentLoaded"];
+                }
                 "addEventListener"
             }
             Expression::StaticMemberExpression(member) if member.property.name == "then" => {
@@ -638,9 +963,10 @@ impl<'a> Module<'_, 'a> {
             _ => return None,
         };
         let (index, certain) = match name {
-            "addEventListener" => (1, true),
+            "addEventListener" => (1, self.certainly_fired(call, fired)),
             "queueMicrotask" => (0, true),
-            "setTimeout" | "setInterval" | "requestAnimationFrame" => (0, !self.cancels),
+            "setTimeout" | "setInterval" => (0, self.discarded(parent)),
+            "requestAnimationFrame" => (0, false),
             "then" => {
                 let argument = call
                     .arguments
@@ -658,6 +984,103 @@ impl<'a> Module<'_, 'a> {
         };
         let argument = call.arguments.get(index)?.as_expression()?;
         (argument.without_parentheses().span() == self.span(function)).then_some((parent, certain))
+    }
+
+    /// Whether the listener registration `call` (its target's events `fired`) certainly runs
+    /// its listener later (review 10 of lane B, B2): an event its target fires after the
+    /// module's top level ran, named by a literal, the module eagerly loaded and awaiting
+    /// nothing at its top level, its options at most a literal `once` or `capture` (no
+    /// `signal` that may remove it), its handle not passed anywhere a removal could name.
+    fn certainly_fired(&self, call: &oxc_ast::ast::CallExpression<'a>, fired: &[&str]) -> bool {
+        let event = match call
+            .arguments
+            .first()
+            .and_then(|argument| argument.as_expression())
+        {
+            Some(Expression::StringLiteral(literal)) => literal.value.as_str(),
+            Some(Expression::TemplateLiteral(template)) if template.expressions.is_empty() => {
+                template
+                    .quasis
+                    .first()
+                    .and_then(|quasi| quasi.value.cooked.as_ref())
+                    .and_then(|cooked| cooked.as_str())
+            }
+            _ => None,
+        };
+        let Some(event) = event else {
+            return false;
+        };
+        if !fired.contains(&event) || !self.eager || self.awaits_at_top_level() {
+            return false;
+        }
+        // The listener a removal could name: an inline function alone.
+        if !matches!(
+            call.arguments
+                .get(1)
+                .and_then(|argument| argument.as_expression())
+                .map(Expression::without_parentheses),
+            Some(
+                Expression::ArrowFunctionExpression(_)
+                    | Expression::FunctionExpression(_)
+                    | Expression::Identifier(_)
+            )
+        ) {
+            return false;
+        }
+        match call.arguments.get(2) {
+            None => call.arguments.len() == 2,
+            Some(argument) => match argument.as_expression().map(Expression::without_parentheses) {
+                Some(Expression::BooleanLiteral(_)) => call.arguments.len() == 3,
+                Some(Expression::ObjectExpression(object)) => {
+                    call.arguments.len() == 3
+                        && object.properties.iter().all(|property| {
+                            matches!(property, oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)
+                                if matches!(&property.key, oxc_ast::ast::PropertyKey::StaticIdentifier(key)
+                                        if matches!(key.name.as_str(), "once" | "capture" | "passive"))
+                                    && matches!(property.value.without_parentheses(), Expression::BooleanLiteral(_)))
+                        })
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether the module awaits at its top level (an `await` or a `for await` outside every
+    /// function).
+    fn awaits_at_top_level(&self) -> bool {
+        *self.top_level_await.get_or_init(|| {
+            self.nodes.iter().any(|node| {
+                let awaits = match node.kind() {
+                    AstKind::AwaitExpression(_) => true,
+                    AstKind::ForOfStatement(statement) => statement.r#await,
+                    _ => false,
+                };
+                awaits
+                    && !self.nodes.ancestor_kinds(node.id()).any(|kind| {
+                        matches!(
+                            kind,
+                            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
+                        )
+                    })
+            })
+        })
+    }
+
+    /// Whether the value of the call `call` goes nowhere: the expression of a statement of its
+    /// own, through parentheses and `void` (review 10 of lane B, B2: a timer's handle no module
+    /// can clear).
+    fn discarded(&self, call: NodeId) -> bool {
+        let mut parent = self.nodes.parent_id(call);
+        loop {
+            match self.nodes.kind(parent) {
+                AstKind::ParenthesizedExpression(_) => {}
+                AstKind::UnaryExpression(unary)
+                    if unary.operator == oxc_syntax::operator::UnaryOperator::Void => {}
+                AstKind::ExpressionStatement(_) => return true,
+                _ => return false,
+            }
+            parent = self.nodes.parent_id(parent);
+        }
     }
 
     /// Whether `expression` is a promise certainly fulfilled with no thenable: the global
@@ -767,7 +1190,9 @@ impl<'a> Module<'_, 'a> {
     }
 
     /// How the reference at `node` of a module function runs it ([`Run`]), where it is no
-    /// render form: called by name, or registered.
+    /// render form: called by name, or registered. Proven to run ([`Run::Load`],
+    /// [`Run::Called`]) only where the call or the registration is reached ([`Module::locate`],
+    /// review 10 of lane B, B1 and B2).
     fn call_run(&self, node: NodeId) -> Run {
         let parent = self.nodes.parent_id(node);
         let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
@@ -784,24 +1209,34 @@ impl<'a> Module<'_, 'a> {
             parent
         } else {
             // Registered: run later from the event loop, unowned, wherever the registration
-            // runs (as in [`Self::position`]).
-            // Review 9 of lane B, 2 and 3: a timer the module may clear runs from the event
+            // runs (as in [`Self::locate`]): where it certainly runs, a run where the
+            // registration is reached.
+            // Review 9 of lane B, 2 and 3: a timer that may be cleared runs from the event
             // loop or not at all (never in a cleanup); a `.then` reaction that may not be
             // the event loop's may run where `.then` is called.
             return match self.registered(node) {
-                Some((registration, certain)) => match self.position(registration) {
-                    Position::Never => Run::Safe,
-                    _ if certain && self.call_reached(registration, false) => Run::Load,
-                    _ if certain || !self.then_call(registration) => Run::Safe,
-                    _ => Run::Unsafe,
-                },
+                Some((registration, certain)) => {
+                    let (at, reached) = self.locate(registration);
+                    let reached = reached && self.arguments_ready(registration);
+                    match at {
+                        Position::Never => Run::Safe,
+                        Position::Module | Position::Root if certain && reached => Run::Load,
+                        Position::Node(index) | Position::RootIn(index) if certain && reached => {
+                            Run::Called(index)
+                        }
+                        _ if certain || !self.then_call(registration) => Run::Safe,
+                        _ => Run::Unsafe,
+                    }
+                }
                 None => Run::Unsafe,
             };
         };
-        match self.position(call_node) {
-            Position::Module if self.call_reached(call_node, false) => Run::Load,
+        let (at, reached) = self.locate(call_node);
+        let reached = reached && self.arguments_ready(call_node);
+        match at {
+            Position::Module if reached => Run::Load,
             Position::Module | Position::Root | Position::Never => Run::Safe,
-            Position::Node(index) if self.call_reached(call_node, false) => Run::Called(index),
+            Position::Node(index) if reached => Run::Called(index),
             Position::Node(index) | Position::RootIn(index) => Run::Within(index),
             Position::Unowned => Run::Unsafe,
         }
@@ -846,25 +1281,33 @@ impl<'a> Module<'_, 'a> {
                 | AstKind::PropertyDefinition(_)
                 | AstKind::StaticBlock(_) => return false,
                 AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
+                    // Review 10 of lane B, B3: each function crossed runs `start` only in its
+                    // synchronous part (no generator, an async one before its first `await`);
+                    // past an `await` its code resumes from a microtask, after the cleanup or
+                    // the ref callback returned and the guard is back.
+                    let (generator, asynchronous) = match self.nodes.kind(ancestor) {
+                        AstKind::Function(function) => (function.generator, function.r#async),
+                        AstKind::ArrowFunctionExpression(arrow) => (false, arrow.r#async),
+                        _ => (true, true),
+                    };
+                    let synchronous = !generator
+                        && (!asynchronous || self.async_part(ancestor, start) == Part::Sync);
+                    if !synchronous {
+                        return false;
+                    }
                     if self.cleanup_callback(ancestor) || self.ref_callback(ancestor) {
                         return true;
                     }
-                    if self.callback_calls.contains_key(&ancestor) || self.owner_callback(ancestor)
+                    if self.callback_calls.contains_key(&ancestor)
+                        || self.owner_callback(ancestor)
+                        || self.invoked(ancestor).is_some()
                     {
-                        owner = true;
-                        continue;
-                    }
-                    if self.invoked(ancestor).is_some() {
-                        let (generator, asynchronous) = match self.nodes.kind(ancestor) {
-                            AstKind::Function(function) => (function.generator, function.r#async),
-                            AstKind::ArrowFunctionExpression(arrow) => (false, arrow.r#async),
-                            _ => (true, true),
-                        };
-                        if !generator
-                            && (!asynchronous || self.async_part(ancestor, start) == Part::Sync)
+                        if self.callback_calls.contains_key(&ancestor)
+                            || self.owner_callback(ancestor)
                         {
-                            continue;
+                            owner = true;
                         }
+                        continue;
                     }
                     return false;
                 }
@@ -1049,6 +1492,127 @@ impl<'a> Module<'_, 'a> {
             return Slot::Never;
         }
         constant(flow, slot).unwrap_or(Slot::Renders)
+    }
+
+    /// Whether the control flow `element` certainly renders its slot `slot` ([`Slot::Renders`]
+    /// is only "may"), from positive evidence alone (review 10 of lane B, B1): `Show`'s
+    /// `children` where a constant makes `when` truthy, its `fallback` where one makes it falsy;
+    /// `For`'s function `children` over a non-empty array literal, its `fallback` over an empty
+    /// one; `Repeat` by a constant `count` likewise; the `children` of `Errored`, `Loading`,
+    /// `Portal` and `Switch` (each renders them; `Switch`'s are its `Match`es, each of which
+    /// decides its own). Never a `Match`'s children (an earlier one may be taken), a `Switch`'s
+    /// or an `Errored`'s or `Loading`'s `fallback`.
+    fn flow_reached(
+        &self,
+        node: NodeId,
+        element: &oxc_ast::ast::JSXElement<'a>,
+        slot: &str,
+        from_attribute: bool,
+    ) -> bool {
+        let Some(flow) = self.flow(element) else {
+            return false;
+        };
+        let children = slot == "children";
+        match flow {
+            "Show" => self.when(element) == Some(children),
+            "For" => {
+                let Some(each) = Self::array_length(element, "each") else {
+                    return false;
+                };
+                if !children {
+                    return each == 0;
+                }
+                each > 0
+                    && if from_attribute {
+                        matches!(
+                            attribute_expression(
+                                Self::attribute(element, "children").ok().flatten()
+                            )
+                            .map(Expression::without_parentheses),
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                            )
+                        )
+                    } else {
+                        self.function_children(element)
+                    }
+            }
+            "Repeat" => self
+                .number(element, "count")
+                .is_some_and(|count| if children { count > 0.0 } else { count <= 0.0 }),
+            "Errored" | "Loading" | "Portal" => children,
+            // Every `Match` false: the fallback.
+            "Switch" => {
+                children
+                    || self
+                        .plain_matches(&element.children)
+                        .is_some_and(|matches| {
+                            matches.iter().all(|each| self.when(each) == Some(false))
+                        })
+            }
+            // Taken: its `when` truthy and every `Match` before it falsy, by constants.
+            "Match" => {
+                children
+                    && self.switch_of(node).is_some_and(|switch| {
+                        self.plain_matches(&switch.children).is_some_and(|matches| {
+                            let span = element.span;
+                            let Some(at) = matches.iter().position(|each| each.span == span) else {
+                                return false;
+                            };
+                            matches[..at]
+                                .iter()
+                                .all(|each| self.when(each) == Some(false))
+                                && self.when(element) == Some(true)
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// The `Match` elements of a `Switch`'s `children` when they are all its children resolve
+    /// to (review 10 of lane B, B1): each child blank text, a `Match` element, or a fragment or
+    /// container of JSX holding only such children; anything else (an expression that may
+    /// resolve to another `Match`) proves nothing.
+    fn plain_matches<'b>(
+        &self,
+        children: &'b [oxc_ast::ast::JSXChild<'a>],
+    ) -> Option<Vec<&'b oxc_ast::ast::JSXElement<'a>>> {
+        fn walk<'b, 'a>(
+            children: &'b [oxc_ast::ast::JSXChild<'a>],
+            found: &mut Vec<&'b oxc_ast::ast::JSXElement<'a>>,
+        ) -> bool {
+            children.iter().all(|child| match child {
+                oxc_ast::ast::JSXChild::Text(text) => text.value.trim().is_empty(),
+                oxc_ast::ast::JSXChild::Element(element) => {
+                    found.push(element);
+                    true
+                }
+                oxc_ast::ast::JSXChild::Fragment(fragment) => walk(&fragment.children, found),
+                oxc_ast::ast::JSXChild::ExpressionContainer(container) => {
+                    match container
+                        .expression
+                        .as_expression()
+                        .map(Expression::without_parentheses)
+                    {
+                        Some(Expression::JSXElement(element)) => {
+                            found.push(element);
+                            true
+                        }
+                        Some(Expression::JSXFragment(fragment)) => walk(&fragment.children, found),
+                        _ => false,
+                    }
+                }
+                oxc_ast::ast::JSXChild::Spread(_) => false,
+            })
+        }
+        let mut found = Vec::new();
+        (walk(children, &mut found)
+            && found
+                .iter()
+                .all(|element| self.flow(element) == Some("Match")))
+        .then_some(found)
     }
 
     /// Whether `element`'s `when` reads a module-level `let`, `const` or `class` binding before
@@ -1616,6 +2180,7 @@ pub(super) fn read_module(
     text: &str,
     vite_env: bool,
     hydrated: bool,
+    eager: bool,
 ) -> Option<Reading> {
     solid_kernel::work::add(text.len());
     let allocator = Allocator::default();
@@ -1964,22 +2529,6 @@ pub(super) fn read_module(
             _ => {}
         }
     }
-    // Review 9 of lane B, 3: a timer may be cancelled wherever the module names a way to
-    // (`clearTimeout(t)`, `window.clearInterval(t)`, `cancelAnimationFrame(r)`, a `clear*` or
-    // `cancel*` of its own): no timer of the module certainly runs.
-    let cancel = |name: &str| {
-        (name.starts_with("clear") || name.starts_with("cancel"))
-            && name.len() > 5
-            && name
-                .trim_start_matches("clear")
-                .trim_start_matches("cancel")
-                .starts_with(|c: char| c.is_ascii_uppercase())
-    };
-    let cancels = nodes.iter().any(|node| match node.kind() {
-        AstKind::IdentifierReference(identifier) => cancel(&identifier.name),
-        AstKind::IdentifierName(name) => cancel(&name.name),
-        _ => false,
-    });
     let mut module = Module {
         scoping,
         nodes,
@@ -1990,25 +2539,13 @@ pub(super) fn read_module(
         callback_calls: FxHashMap::default(),
         first_abrupt: std::cell::RefCell::default(),
         vite_env,
-        cancels,
+        eager,
+        top_level_await: std::cell::OnceCell::new(),
         awaits: std::cell::RefCell::default(),
     };
-    // Whether the client build reaches each root's call (R6-B5): the semantic layer's chains
-    // prove its callee runs (the local component path's execution prefix), or no statement
-    // before it leaves by itself ([`abrupt`]); either way no argument is read in its dead zone.
-    let callee_runs = solid_semantic::executes::proven_in_client(
-        program,
-        scoping,
-        &roots
-            .iter()
-            .map(|(call, _, _)| match module.nodes.kind(*call) {
-                AstKind::CallExpression(call) => call.callee.span(),
-                _ => oxc_span::Span::default(),
-            })
-            .collect::<Vec<_>>(),
-    );
-    for ((call, root, callback), callee_runs) in roots.into_iter().zip(callee_runs) {
-        let proven = module.call_reached(call, callee_runs);
+    // Each root's call: whether the client build reaches it is [`Module::locate`]'s (review
+    // 10 of lane B, B1: positive evidence alone, as the root's position is read).
+    for (call, root, callback) in roots {
         // `render`'s and `hydrate`'s element: missing or a constant falsy one throws before
         // the code runs.
         let AstKind::CallExpression(expression) = module.nodes.kind(call) else {
@@ -2021,7 +2558,7 @@ pub(super) fn read_module(
                     .is_some_and(|element| module.truthy(element) == Some(false))
             });
         let root = if throws { Root::Throws } else { root };
-        module.root_calls.insert(call, (root, proven));
+        module.root_calls.insert(call, root);
         if let Some(callback) = callback {
             module.callback_calls.insert(callback, call);
         }
@@ -2041,6 +2578,7 @@ pub(super) fn read_module(
                 ));
                 reading.runs.push(Run::Within(index));
                 reading.refutes.push(false);
+                reading.reached.push(true);
             }
             None => reading.opaque_all = true,
         }
@@ -2132,15 +2670,25 @@ fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: 
             AstKind::JSXClosingElement(_) => continue,
             _ => {}
         }
-        let (position, run, refutes) = match module.root_argument(node) {
+        let (position, reached, run, refutes) = match module.root_argument(node) {
             Some(call) => {
-                let position = module.root_position(call);
-                (position, run_of(position), module.refuting(call, false))
+                let (position, reached) = module.root_position(call);
+                (
+                    position,
+                    reached,
+                    run_of(position),
+                    module.refuting(call, false),
+                )
             }
             None => match module.render_form(node) {
                 Some(form) => {
-                    let position = module.position(form);
-                    (position, run_of(position), module.refuting(form, false))
+                    let (position, reached) = module.locate(form);
+                    (
+                        position,
+                        reached,
+                        run_of(position),
+                        module.refuting(form, false),
+                    )
                 }
                 // A plain call runs a component with its caller's owner, maybe none: unowned
                 // as a component; how it runs the function is [`Run`]'s.
@@ -2152,13 +2700,14 @@ fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: 
                     let refutes = callee
                         && (module.position(parent) == Position::Never
                             || module.refuting(parent, true));
-                    (Position::Unowned, module.call_run(node), refutes)
+                    (Position::Unowned, false, module.call_run(node), refutes)
                 }
             },
         };
         reading.uses.push((target.clone(), position));
         reading.runs.push(run);
         reading.refutes.push(refutes || position == Position::Never);
+        reading.reached.push(reached);
     }
 }
 
@@ -2193,17 +2742,19 @@ fn namespace_uses(
                     AstKind::JSXClosingElement(_) => {}
                     AstKind::JSXOpeningElement(_) => {
                         let element = module.nodes.parent_id(module.nodes.parent_id(parent));
-                        let position = module.position(element);
+                        let (position, reached) = module.locate(element);
                         reading.uses.push((target, position));
                         reading.runs.push(run_of(position));
                         reading
                             .refutes
                             .push(position == Position::Never || module.refuting(element, false));
+                        reading.reached.push(reached);
                     }
                     _ => {
                         reading.uses.push((target, Position::Unowned));
                         reading.runs.push(Run::Unsafe);
                         reading.refutes.push(false);
+                        reading.reached.push(false);
                     }
                 }
             }
@@ -2217,6 +2768,7 @@ fn namespace_uses(
                 ));
                 reading.runs.push(Run::Unsafe);
                 reading.refutes.push(false);
+                reading.reached.push(false);
             }
             AstKind::ExportSpecifier(_) => reading.opaque.push(specifier.to_owned()),
             _ => reading.opaque.push(specifier.to_owned()),
@@ -2227,7 +2779,7 @@ fn namespace_uses(
 /// What [`read_module`] read of a module (by file, path, text and whether Vite's
 /// `import.meta.env` flags are attested for it), kept across computations.
 pub(super) type ReadingOf<'r> =
-    dyn FnMut(FileId, &str, &str, bool, bool) -> Option<std::sync::Arc<Reading>> + 'r;
+    dyn FnMut(FileId, &str, &str, bool, bool, bool) -> Option<std::sync::Arc<Reading>> + 'r;
 
 /// The project's owned components (see the module documentation): by module and the function
 /// node's span; and the modules a `lazy` wrapper among them loads as it renders (review 5 of
@@ -2241,12 +2793,20 @@ pub(super) fn compute<'f, R: Resolver>(
     client: &FxHashSet<FileId>,
     vite_env: &FxHashSet<FileId>,
     hydrated: &FxHashSet<FileId>,
+    eager: &FxHashSet<FileId>,
     refutable: &FxHashSet<FileId>,
 ) -> Computed {
     let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
     // The project files a test runner's module imports (review 9 of lane B): a test's program
     // may render their components owned, so none of them is refuted.
     let mut tested: FxHashSet<FileId> = FxHashSet::default();
+    // Review 10 of lane B, B4: a test runner's module, read for its references alone (through
+    // a barrel's re-exports too): none of the components it names is refuted.
+    let mut test_readings: Vec<(FileId, std::sync::Arc<Reading>)> = Vec::new();
+    // Review 10 of lane B, B4: some module the walk cannot read whole may name a component (a
+    // test module that does not parse, an import of a relative path that resolves to no file
+    // of the project, a `.mjs` the walk did not hold): nothing is refuted.
+    let mut refute_blocked = false;
     // Each module's specifiers: the project file each names, `None` for a package's.
     let mut edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>> = FxHashMap::default();
     for file in graph.files() {
@@ -2257,13 +2817,13 @@ pub(super) fn compute<'f, R: Resolver>(
         if path.split('/').any(|segment| segment == "node_modules") {
             continue;
         }
-        if solid_semantic::host::test_module(path) {
+        let test = solid_semantic::host::test_module(path);
+        if test {
             for (_, target) in graph.imports(file) {
                 if let GraphTarget::File(next) = target {
                     tested.insert(next);
                 }
             }
-            continue;
         }
         let Some(reading) = read(graph, facts, path).and_then(|text| {
             reading_of(
@@ -2272,11 +2832,20 @@ pub(super) fn compute<'f, R: Resolver>(
                 &text,
                 vite_env.contains(&file),
                 hydrated.contains(&file),
+                eager.contains(&file),
             )
         }) else {
+            if test {
+                refute_blocked = true;
+                continue;
+            }
             return Default::default();
         };
         if reading.opaque_all {
+            if test {
+                refute_blocked = true;
+                continue;
+            }
             return Default::default();
         }
         let mut named: FxHashMap<String, Option<FileId>> = FxHashMap::default();
@@ -2300,10 +2869,15 @@ pub(super) fn compute<'f, R: Resolver>(
             let next = match target {
                 GraphTarget::External => None,
                 GraphTarget::Unresolved => {
-                    if deferred.contains(record.specifier.as_str())
-                        || relative_specifier(&record.specifier)
-                        || asset(&record.specifier)
-                    {
+                    if deferred.contains(record.specifier.as_str()) || asset(&record.specifier) {
+                        None
+                    } else if relative_specifier(&record.specifier) {
+                        // Review 10 of lane B, B4: a module the walk does not hold (a `.mjs`,
+                        // a file gitignored or generated) may name any component.
+                        refute_blocked = true;
+                        None
+                    } else if test {
+                        refute_blocked = true;
                         None
                     } else {
                         return Default::default();
@@ -2320,20 +2894,33 @@ pub(super) fn compute<'f, R: Resolver>(
                         None
                     } else if names(path, &record.specifier, next) {
                         Some(next)
+                    } else if test {
+                        refute_blocked = true;
+                        None
                     } else {
                         return Default::default();
                     }
                 }
             };
             match named.get(&record.specifier) {
-                Some(found) if *found != next => return Default::default(),
+                Some(found) if *found != next => {
+                    if test {
+                        refute_blocked = true;
+                        continue;
+                    }
+                    return Default::default();
+                }
                 _ => {
                     named.insert(record.specifier.clone(), next);
                 }
             }
         }
         edges.insert(file, named);
-        readings.insert(file, reading);
+        if test {
+            test_readings.push((file, reading));
+        } else {
+            readings.insert(file, reading);
+        }
     }
     // The module a specifier of `file` names.
     let target_file = |file: FileId, specifier: &str| -> Result<Option<FileId>, ()> {
@@ -2436,8 +3023,12 @@ pub(super) fn compute<'f, R: Resolver>(
     // allow-list ([`Module::refuting`]).
     let mut refutes: FxHashMap<(FileId, usize), bool> = FxHashMap::default();
     for (&file, reading) in &readings {
-        for (((target, position), run), &refuting) in
-            reading.uses.iter().zip(&reading.runs).zip(&reading.refutes)
+        for ((((target, position), run), &refuting), &reached) in reading
+            .uses
+            .iter()
+            .zip(&reading.runs)
+            .zip(&reading.refutes)
+            .zip(&reading.reached)
         {
             solid_kernel::work::tick();
             let component = match target {
@@ -2482,6 +3073,9 @@ pub(super) fn compute<'f, R: Resolver>(
                 Position::Unowned => {
                     unowned.insert(component);
                 }
+                // Review 10 of lane B, B1: a tag not proven reached where its position runs is
+                // a render form (no unowned use) that carries no chain.
+                Position::Node(_) | Position::RootIn(_) | Position::Root if !reached => {}
                 Position::Node(index) => renders.entry((file, *index)).or_default().push(component),
                 Position::RootIn(index) => {
                     renders.entry((file, *index)).or_default().push(component);
@@ -2496,6 +3090,46 @@ pub(super) fn compute<'f, R: Resolver>(
             }
         }
     }
+    // Review 10 of lane B, B4: every component a test module names, through re-exports too, is
+    // no refutation's (a page may load a test's module, and a test's program renders it as it
+    // likes); one it names unknown blocks every refutation of that module.
+    let mut test_named: FxHashSet<(FileId, usize)> = FxHashSet::default();
+    for (file, reading) in &test_readings {
+        for (target, _) in &reading.uses {
+            solid_kernel::work::tick();
+            match target {
+                Target::Local(index) => {
+                    test_named.insert((*file, *index));
+                }
+                Target::Import { specifier, name } => match target_file(*file, specifier) {
+                    Ok(Some(next)) => match resolve(next, name) {
+                        Ok(Some(component)) => {
+                            test_named.insert(component);
+                        }
+                        Ok(None) => {}
+                        Err(()) => {
+                            if let Some(reading) = readings.get(&next) {
+                                unread.extend((0..reading.nodes.len()).map(|index| (next, index)));
+                            }
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(()) => refute_blocked = true,
+                },
+            }
+        }
+        for specifier in &reading.opaque {
+            match target_file(*file, specifier) {
+                Ok(Some(next)) => {
+                    if let Some(reading) = readings.get(&next) {
+                        unread.extend((0..reading.nodes.len()).map(|index| (next, index)));
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => refute_blocked = true,
+            }
+        }
+    }
     // A function that may run in a cleanup or a ref callback makes every one it runs so.
     let mut stack: Vec<(FileId, usize)> = unsafe_runs.iter().copied().collect();
     while let Some(function) = stack.pop() {
@@ -2507,31 +3141,41 @@ pub(super) fn compute<'f, R: Resolver>(
         }
     }
     // A function a reached call of the module body runs, and those it calls in turn.
-    let mut runs: FxHashSet<(FileId, usize)> = FxHashSet::default();
-    let mut stack = loaded_runs;
-    while let Some(function) = stack.pop() {
-        solid_kernel::work::tick();
-        if runs.insert(function) {
-            stack.extend(called.get(&function).into_iter().flatten().copied());
-        }
-    }
-    roots.extend(
-        nested_roots
-            .into_iter()
-            .filter(|(function, _)| runs.contains(function) && !unsafe_runs.contains(function))
-            .map(|(_, component)| component),
-    );
-    // Reached from a root, each step owned.
+    // Review 10 of lane B, B1: a component proven rendered (owned) runs its setup too, so
+    // what it calls runs: to a fixpoint (each round only adds).
     let mut owned: FxHashSet<(FileId, usize)> = FxHashSet::default();
-    let mut stack: Vec<(FileId, usize)> = roots;
-    while let Some(component) = stack.pop() {
-        solid_kernel::work::tick();
-        if unowned.contains(&component) || !owned.insert(component) {
-            continue;
+    loop {
+        let mut runs: FxHashSet<(FileId, usize)> = FxHashSet::default();
+        let mut stack: Vec<(FileId, usize)> = loaded_runs.clone();
+        stack.extend(owned.iter().copied());
+        while let Some(function) = stack.pop() {
+            solid_kernel::work::tick();
+            if runs.insert(function) {
+                stack.extend(called.get(&function).into_iter().flatten().copied());
+            }
         }
-        if let Some(next) = renders.get(&component) {
-            stack.extend(next.iter().copied());
+        let mut stack: Vec<(FileId, usize)> = roots.clone();
+        stack.extend(
+            nested_roots
+                .iter()
+                .filter(|(function, _)| runs.contains(function) && !unsafe_runs.contains(function))
+                .map(|(_, component)| *component),
+        );
+        // Reached from a root, each step owned.
+        let mut next: FxHashSet<(FileId, usize)> = FxHashSet::default();
+        while let Some(component) = stack.pop() {
+            solid_kernel::work::tick();
+            if unowned.contains(&component) || !next.insert(component) {
+                continue;
+            }
+            if let Some(rendered) = renders.get(&component) {
+                stack.extend(rendered.iter().copied());
+            }
         }
+        if next.len() == owned.len() {
+            break;
+        }
+        owned = next;
     }
     let loaded: Vec<FileId> = owned
         .iter()
@@ -2550,9 +3194,11 @@ pub(super) fn compute<'f, R: Resolver>(
     let refuted = refutes
         .into_iter()
         .filter(|&(component, all)| {
-            all && !unread.contains(&component)
+            all && !refute_blocked
+                && !unread.contains(&component)
                 && !owned.contains(&component)
                 && !tested.contains(&component.0)
+                && !test_named.contains(&component)
                 && refutable.contains(&component.0)
         })
         .filter_map(|(component, _)| span_of(component))
@@ -2593,14 +3239,45 @@ fn asset(specifier: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
+/// Whether `statement` holds a `return` (not in the functions and classes it holds).
+fn returns(statement: &Statement<'_>) -> bool {
+    struct Returns(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for Returns {
+        fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
+            self.0 = true;
+        }
+        fn visit_function(
+            &mut self,
+            _: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+        }
+        fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+    }
+    let mut found = Returns(false);
+    oxc_ast_visit::Visit::visit_statement(&mut found, statement);
+    found.0
+}
+
 /// Whether `statement` always leaves the statement list holding it (R6-B5): a `throw`, a
 /// `return`, a `break` or `continue` whose target is outside it, a block holding one, an `if`
-/// whose both branches do, a labeled statement whose body leaves past its label, a `try`
-/// whose block does with no `catch` that completes (or whose `finally` does). A conditional
-/// abrupt completion (`if (!root) throw …`, the common guard before a `render`) and a loop or
-/// `switch` do not: the program is ordinary, its guards hold.
-fn abrupt(statement: &Statement<'_>) -> bool {
-    fn leaves<'a>(statement: &Statement<'a>, labels: &mut Vec<&'a str>) -> bool {
+/// whose both branches do (or whose branch a constant takes does: `truthy`, review 10 of lane
+/// B, B1), a labeled statement whose body leaves past its label, a `try` whose block does with
+/// no `catch` that completes (or whose `finally` does). A conditional abrupt completion (`if
+/// (!root) throw …`, the common guard before a `render`) and a loop or `switch` do not: the
+/// program is ordinary, its guards hold ([`Module::may_leave`] adds the conditional `return`,
+/// `break` and `continue`).
+fn abrupt(statement: &Statement<'_>, truthy: &dyn Fn(&Expression<'_>) -> Option<bool>) -> bool {
+    fn leaves<'a>(
+        statement: &Statement<'a>,
+        labels: &mut Vec<&'a str>,
+        truthy: &dyn Fn(&Expression<'_>) -> Option<bool>,
+    ) -> bool {
         match statement {
             Statement::ThrowStatement(_) | Statement::ReturnStatement(_) => true,
             Statement::BreakStatement(statement) => statement
@@ -2611,19 +3288,27 @@ fn abrupt(statement: &Statement<'_>) -> bool {
                 .label
                 .as_ref()
                 .is_none_or(|label| !labels.contains(&label.name.as_str())),
-            Statement::BlockStatement(block) => {
-                block.body.iter().any(|statement| leaves(statement, labels))
-            }
-            Statement::IfStatement(branch) => {
-                branch
+            Statement::BlockStatement(block) => block
+                .body
+                .iter()
+                .any(|statement| leaves(statement, labels, truthy)),
+            Statement::IfStatement(branch) => match truthy(&branch.test) {
+                Some(true) => leaves(&branch.consequent, labels, truthy),
+                Some(false) => branch
                     .alternate
                     .as_ref()
-                    .is_some_and(|alternate| leaves(alternate, labels))
-                    && leaves(&branch.consequent, labels)
-            }
+                    .is_some_and(|alternate| leaves(alternate, labels, truthy)),
+                None => {
+                    branch
+                        .alternate
+                        .as_ref()
+                        .is_some_and(|alternate| leaves(alternate, labels, truthy))
+                        && leaves(&branch.consequent, labels, truthy)
+                }
+            },
             Statement::LabeledStatement(labeled) => {
                 labels.push(labeled.label.name.as_str());
-                let leaves = leaves(&labeled.body, labels);
+                let leaves = leaves(&labeled.body, labels, truthy);
                 labels.pop();
                 leaves
             }
@@ -2632,22 +3317,22 @@ fn abrupt(statement: &Statement<'_>) -> bool {
                     finalizer
                         .body
                         .iter()
-                        .any(|statement| leaves(statement, labels))
+                        .any(|statement| leaves(statement, labels, truthy))
                 }) || (attempt
                     .block
                     .body
                     .iter()
-                    .any(|statement| leaves(statement, labels))
+                    .any(|statement| leaves(statement, labels, truthy))
                     && attempt.handler.as_ref().is_none_or(|handler| {
                         handler
                             .body
                             .body
                             .iter()
-                            .any(|statement| leaves(statement, labels))
+                            .any(|statement| leaves(statement, labels, truthy))
                     }))
             }
             _ => false,
         }
     }
-    leaves(statement, &mut Vec::new())
+    leaves(statement, &mut Vec::new(), truthy)
 }

@@ -5015,11 +5015,14 @@ fn render_timing_fixtures_review9() {
             entry("const dispose = createRoot((dispose) => {\n  onCleanup(() => {\n    void (async () => {\n      boot();\n      await 0;\n    })();\n  });\n  return dispose;\n});\ndispose();"),
             vec![],
         ),
+        // Review 10 of lane B, B1 and B3: past the `await` the render is not in the cleanup (no
+        // refutation), and nothing proves the cleanup runs (a disposal is no proven reach):
+        // `main`'s answer.
         (
             "1 control: the IIFE awaits before it renders",
             R9_ASYNC,
             entry("const dispose = createRoot((dispose) => {\n  onCleanup(() => {\n    void (async () => {\n      await 0;\n      boot();\n    })();\n  });\n  return dispose;\n});\ndispose();"),
-            vec![R9_ASYNC_WRITE],
+            vec![],
         ),
         // 2: a rejected promise's fulfilment reaction never runs, its rejection reaction does.
         (
@@ -5289,4 +5292,1284 @@ fn vitest_setup_files_refute_only_the_tests_review9() {
         ];
         assert_eq!(review9("review9-setup", &files), expected, "{what}");
     }
+}
+
+const R10_SHARED_0: &str = r#"module.exports = {};
+"#;
+const R10_SHARED_1: &str = r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => <Panel />, document.getElementById('app'));
+"#;
+const R10_SHARED_2: &str = r#"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>
+"#;
+const R10_SHARED_3: &str = r#"{"scripts": {"dev": "vite", "build": "vite build"}, "type": "module", "dependencies": {"solid-js": "2.0.4", "@solidjs/web": "2.0.4"}, "devDependencies": {"vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1"}}"#;
+const R10_SHARED_4: &str = r#"import { createMemo, createSignal } from 'solid-js';
+const [value, setValue] = createSignal(0);
+export function Panel() {
+  createMemo(async () => {
+    setValue(1);
+    console.log('Panel wrote');
+    await 0;
+    return 1;
+  });
+  return <p>{value()}</p>;
+}
+"#;
+const R10_SHARED_5: &str = r#"{"render":{"generate":"dom","serverRender":false,"hydratable":false}}
+"#;
+const R10_SHARED_6: &str = r#"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()] };
+"#;
+const R10_SHARED_7: &str = r#"import { createSignal } from 'solid-js';
+const [value, setValue] = createSignal(0);
+export function Panel() {
+  setValue(1);
+  console.log('Panel wrote');
+  return <p>{value()}</p>;
+}
+"#;
+const R10_SHARED_8: &str = r#"import './install.js';
+import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+createMemo(() => {
+  setCount(1);
+  return count();
+});
+"#;
+const R10_SHARED_9: &str = r#"import { createMemo, createSignal } from 'solid-js';
+const [count, setCount] = createSignal(0);
+createMemo(() => {
+  setCount(1);
+  return count();
+});
+"#;
+const R10_SHARED_10: &str = r#"import { OBSERVE } from 'solid-js';
+OBSERVE.diagnostics.subscribe(() => {
+  throw new Error('listener interrupted the writes');
+});
+"#;
+const R10_SHARED_11: &str = r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+Panel();
+"#;
+const R10_SHARED_12: &str = r#"// @ts-nocheck
+import './ready.js';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#;
+const R10_SHARED_13: &str = r#"await window.installReady;
+"#;
+
+/// Review 10 of lane B: every fixture of the review and its control, run as the review ran them
+/// (`main`: `7a2402433`; head equal to it but where noted). Each row is `main`'s output, but
+/// `cleanup-before-await` (`main`'s false positive, removed: the render runs before the `await`,
+/// in the cleanup), `ordinary-owner` and `lazy-unused-name` (the controls: a proven owned render),
+/// and the `page-*` rows (the first store write, which runs before the hook can throw).
+#[allow(clippy::type_complexity)]
+const REVIEW10_FIXTURES: &[(&str, &[(&str, &str)], &[&str])] = &[
+    (
+        "babel-config",
+        &[
+            (r#"babel.config.cjs"#, R10_SHARED_0),
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "babel-transform",
+        &[
+            (
+                r#"babel.config.cjs"#,
+                r#"module.exports = { plugins: ["./erase.cjs"] };
+"#,
+            ),
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (
+                r#"erase.cjs"#,
+                r#"module.exports = ({ types }) => ({ visitor: { CallExpression(path) {
+  if (path.node.callee.name === 'setValue') {
+    path.replaceWith(types.unaryExpression('void', types.numericLiteral(0)));
+  }
+} } });
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid({ compiler: "babel", babel: { plugins: ["./erase.cjs"] } })] };
+"#,
+            ),
+        ],
+        &[],
+    ),
+    (
+        "catch",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+try {} catch (error) { render(() => <Panel />, document.getElementById('app')); }
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "cleanup-after-await",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+import { createRoot, onCleanup } from 'solid-js';
+const dispose = createRoot(dispose => {
+  onCleanup(async () => {
+    await 0;
+    render(() => <Panel />, document.getElementById('app'));
+  });
+  return dispose;
+});
+dispose();
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "cleanup-before-await",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+import { createRoot, onCleanup } from 'solid-js';
+const dispose = createRoot(dispose => {
+  onCleanup(async () => {
+    render(() => <Panel />, document.getElementById('app'));
+    await 0;
+  });
+  return dispose;
+});
+dispose();
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "dead-hook",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_8),
+            (r#"index.html"#, R10_SHARED_2),
+            (
+                r#"install.js"#,
+                r#"if (false) import('solid-js');
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "different-test-realm",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_9),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"test/hidden.test.js"#, R10_SHARED_10),
+            (r#"vite.config.js"#, R10_SHARED_6),
+            (
+                r#"vitest.config.js"#,
+                r#"export default { test: { include: ['test/*.test.js'] } };
+"#,
+            ),
+        ],
+        &["entry.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "early-return",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function mount() { if (true) return; render(() => <Panel />, document.getElementById('app')); }
+mount();
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "empty-loop",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+for (const item of []) { render(() => <Panel />, document.getElementById('app')); }
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "fake-event",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+const bus = { addEventListener(_name, callback) {} };
+bus.addEventListener('ready', boot);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "flow-unproved",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+import { Show } from 'solid-js';
+render(() => <Show when={1 > 2}><Panel /></Show>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "hidden-importer",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_11),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script><script type="module" src="/other.mjs"></script></body></html>
+"#,
+            ),
+            (
+                r#"other.mjs"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+import { createComponent } from 'solid-js';
+render(() => createComponent(Panel, {}), document.getElementById('app'));
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "if-binary",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+if (1 > 2) { render(() => <Panel />, document.getElementById('app')); }
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "ignored-babel-config",
+        &[
+            (
+                r#".babelrc"#,
+                r#"{}
+"#,
+            ),
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "inline-importer",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_11),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script><script type="module">
+import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => renderPanel(), document.getElementById('app'));
+function renderPanel() { return Panel(); }
+</script></body></html>
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "inline-reads-closure",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_12),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script>window.installReady = import('/install.js');</script><script type="module" src="/entry.jsx"></script></body></html>
+"#,
+            ),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"ready.js"#, R10_SHARED_13),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "innerhtml-babel",
+        &[
+            (r#"babel.config.cjs"#, R10_SHARED_0),
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML="<b>markup</b>"><i>children</i></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:19 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-babel-new",
+        &[
+            (r#"babel.config.cjs"#, R10_SHARED_0),
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <pre innerHTML={"\n<b>x</b>"}>{"\n"}<b>x</b></pre>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-babel-transform",
+        &[
+            (
+                r#"babel.config.cjs"#,
+                r#"module.exports = { plugins: ["./erase.cjs"] };
+"#,
+            ),
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <pre innerHTML={"\n<b>x</b>"}>{"\n"}<b>x</b></pre>, document.getElementById('app'));
+"#,
+            ),
+            (
+                r#"erase.cjs"#,
+                r#"module.exports = () => ({ visitor: { Program(path) {
+  path.traverse({ JSXAttribute(attribute) {
+    if (attribute.node.name.name === 'innerHTML') attribute.remove();
+  } });
+} } });
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid({ compiler: "babel", babel: { plugins: ["./erase.cjs"] } })] };
+"#,
+            ),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-children-attribute",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML="<b>x</b>" children="plain" />, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:19 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-children-attribute-without",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div children="plain" />, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-csr",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML="<b>markup</b>"><i>children</i></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:19 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-dynamic-constant",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML={Date.now() < 0 ? "<b>x</b>" : null}><b>kid</b></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:19 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-dynamic-constant-without",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div><b>kid</b></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-meaningless-dynamic-child",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML="<b>x</b>">kid{null}</div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:19 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-meaningless-dynamic-child-without",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div>kid{null}</div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-prefixed",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div prop:innerHTML="<b>x</b>"><p>kid</p></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-redundant-wrapper",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <div innerHTML="<span>x</span>"><span>x</span></div>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "innerhtml-ref-elsewhere",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <><i ref={node => { node.id = "marker"; }} /><div innerHTML="<b>x</b>"><b>kid</b></div></>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:2:64 solid/no-innerhtml"],
+    ),
+    (
+        "innerhtml-ref-elsewhere-without",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+render(() => <><i ref={node => { node.id = "marker"; }} /><div><b>kid</b></div></>, document.getElementById('app'));
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "lazy-unused-name",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => <Panel />, document.getElementById('app'));
+const x = 1;
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:5:5 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "listener-shared-base",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+window.addEventListener('application:ready', boot);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "loaded-typeof-namespace",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_8),
+            (r#"index.html"#, R10_SHARED_2),
+            (
+                r#"install.js"#,
+                r#"import * as Solid from 'solid-js';
+console.log(typeof Solid);
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "never-event",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+window.addEventListener('application:ready', boot);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "opaque-computed",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => <Panel />, document.getElementById('app'));
+export function load(path) { return import(path); }
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "opaque-export",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => <Panel />, document.getElementById('app'));
+export function load(path) { return import(path); }
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "opaque-parse-async",
+        &[
+            (
+                r#"broken.js"#,
+                r#"const =
+"#,
+            ),
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["broken.js:1:1 solid/parse"],
+    ),
+    (
+        "opaque-parse-sync",
+        &[
+            (
+                r#"broken.js"#,
+                r#"const =
+"#,
+            ),
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[
+            "broken.js:1:1 solid/parse",
+            "panel.jsx:4:3 solid/no-write-in-pure-computation",
+        ],
+    ),
+    (
+        "ordinary-hook-escape",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_8),
+            (r#"index.html"#, R10_SHARED_2),
+            (
+                r#"install.js"#,
+                r#"import { OBSERVE } from 'solid-js';
+export const hooksAvailable = { OBSERVE };
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "ordinary-owner",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_1),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:5:5 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "page-alias-solid",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import './facade.js';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (
+                r#"facade.js"#,
+                r#"import { OBSERVE } from 'runtime-observe';
+OBSERVE.diagnostics.subscribe(() => {
+  throw new Error('listener interrupted the writes');
+});
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"unrelated.js"#, R10_SHARED_10),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()], resolve: { alias: { 'runtime-observe': 'solid-js' } } };
+"#,
+            ),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-config-coercion",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import './facade.js';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (
+                r#"facade.js"#,
+                r#"import { OBSERVE } from 'runtime-observe';
+OBSERVE.diagnostics.subscribe(() => {
+  throw new Error('listener interrupted the writes');
+});
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"unrelated.js"#, R10_SHARED_10),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+import { defineConfig } from 'vite';
+export default defineConfig(() => ({
+  plugins: [solid()],
+  resolve: { alias: '1' == true ? { 'runtime-observe': 'solid-js' } : {} }
+}));
+"#,
+            ),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-inert-comment",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_9),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><!--<script type="module">import { enableExternalSource } from "solid-js"; console.log("hook script ran"); enableExternalSource({ factory: () => ({ track: () => 7, dispose(){} }) });</script>--><script type="module" src="/entry.jsx"></script></body></html>
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "page-inert-template",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_9),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><template><script type="module">import { enableExternalSource } from "solid-js"; console.log("hook script ran"); enableExternalSource({ factory: () => ({ track: () => 7, dispose(){} }) });</script></template><script type="module" src="/entry.jsx"></script></body></html>
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "page-proxy",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_12),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script>window.installReady = import('/hook/install.js');</script><script type="module" src="/entry.jsx"></script></body></html>
+"#,
+            ),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"ready.js"#, R10_SHARED_13),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+export default {
+  plugins: [solid()],
+  server: { proxy: { '/hook': {
+    target: 'http://127.0.0.1:65534',
+    bypass() { return '/install.js'; },
+  } } },
+};
+"#,
+            ),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-query",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import './install.js?side-effect';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-query-control",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import './install.js';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-tsconfig",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import 'runtime-observe';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (
+                r#"tsconfig.json"#,
+                r#"{"compilerOptions": {"paths": {"runtime-observe": ["./install.js"], "solid-js/something": ["./install.js"]}, "allowJs": true, "baseUrl": "."}}"#,
+            ),
+            (r#"unrelated.js"#, R10_SHARED_10),
+            (
+                r#"vite.config.js"#,
+                r#"import solid from '@solidjs/vite-plugin';
+export default { plugins: [solid()], resolve: { tsconfigPaths: true } };
+"#,
+            ),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-type-comments",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_8),
+            (r#"index.html"#, R10_SHARED_2),
+            (
+                r#"install.js"#,
+                r#"if (false) import('solid-js');
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "page-unknown-type",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_12),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script type="application/ecmascript">window.installReady = import('/install.js');</script><script type="module" src="/entry.jsx"></script></body></html>
+"#,
+            ),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"ready.js"#, R10_SHARED_13),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "page-unresolved-absolute",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"// @ts-nocheck
+import '/@fs//private/tmp/lane-b-review10.E0wLld/cases/page-unresolved-absolute/install.js';
+import { createStore } from 'solid-js';
+const [store] = createStore({ first: 0, second: 0 });
+store.first = 1;
+store.second = 2;
+console.log('writes finished');
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"install.js"#, R10_SHARED_10),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:1 solid/no-store-mutation-outside-setter"],
+    ),
+    (
+        "reexport-test",
+        &[
+            (
+                r#"client.test.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './menu.js';
+render(() => <Panel />, document.getElementById('app'));
+"#,
+            ),
+            (r#"entry.jsx"#, R10_SHARED_11),
+            (
+                r#"index.html"#,
+                r#"<!doctype html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script><script type="module" src="/client.test.jsx"></script></body></html>
+"#,
+            ),
+            (
+                r#"menu.js"#,
+                r#"export { Panel } from './panel.jsx';
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "ref-after-await",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+render(() => <div ref={async () => {
+  await 0;
+  render(() => <Panel />, document.getElementById('next'));
+}} />, document.getElementById('app'));
+const next = document.createElement('main');
+next.id = 'next';
+document.body.append(next);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_7),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["panel.jsx:4:3 solid/no-write-in-pure-computation"],
+    ),
+    (
+        "root-arg-throws",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function getMount() { throw new Error('mount unavailable'); }
+try { render(() => <Panel />, getMount()); } catch {}
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "then-optional-missing",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+Promise.resolve(1)?.then(boot);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "timer-computed-cancel",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+const timer = setTimeout(boot);
+window['clearTimeout'](timer);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "timer-imported-cancel",
+        &[
+            (
+                r#"entry.jsx"#,
+                r#"import { render } from '@solidjs/web';
+import { Panel } from './panel.jsx';
+function boot() { render(() => <Panel />, document.getElementById('app')); }
+import { stop } from './stop.js';
+const timer = setTimeout(boot);
+stop(timer);
+"#,
+            ),
+            (r#"index.html"#, R10_SHARED_2),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"panel.jsx"#, R10_SHARED_4),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (
+                r#"stop.js"#,
+                r#"export function stop(timer) { clearTimeout(timer); }
+"#,
+            ),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &[],
+    ),
+    (
+        "unused-named-hook",
+        &[
+            (r#"entry.jsx"#, R10_SHARED_8),
+            (r#"index.html"#, R10_SHARED_2),
+            (
+                r#"install.js"#,
+                r#"import { enableExternalSource } from 'solid-js';
+void enableExternalSource;
+"#,
+            ),
+            (r#"package.json"#, R10_SHARED_3),
+            (r#"solid-check.json"#, R10_SHARED_5),
+            (r#"vite.config.js"#, R10_SHARED_6),
+        ],
+        &["entry.jsx:5:3 solid/no-write-in-pure-computation"],
+    ),
+];
+
+/// Runs one [`REVIEW10_FIXTURES`] project (its own manifest, config and page), with the Vite
+/// plugin's manifest as installed: its diagnostics as `path:line:col rule`.
+fn review10(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let mut all: Vec<(&str, &str)> = vec![
+        GIT,
+        (".gitignore", "node_modules/\n"),
+        (
+            "node_modules/@solidjs/vite-plugin/package.json",
+            r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+        ),
+    ];
+    all.extend_from_slice(files);
+    let dir = layout(name, &all);
+    let (_, out, err) = run(&dir, &["--no-cache", "--no-types"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    out.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let at = words.next()?;
+            let rule = words.next_back()?;
+            (rule.starts_with("solid/") && at.contains(':')).then(|| format!("{at} {rule}"))
+        })
+        .chain(
+            err.lines()
+                .filter(|line| line.contains("panicked"))
+                .map(str::to_owned),
+        )
+        .collect()
+}
+
+/// Review 10 of lane B, B1 to B9: each fixture answers as pinned ([`REVIEW10_FIXTURES`]).
+#[test]
+fn review10_fixtures_and_controls() {
+    let mut wrong = Vec::new();
+    for (name, files, expected) in REVIEW10_FIXTURES {
+        let got = review10(&format!("r10-{name}"), files);
+        if got != *expected {
+            wrong.push(format!("{name}: {got:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

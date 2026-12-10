@@ -494,11 +494,10 @@ fn conflict(
     tag: &str,
     found: &Found<'_, '_>,
 ) -> bool {
-    // A build with no server render has no server markup to disagree with: the children the
-    // write replaces are [`overwritten`]'s (review 3 of lane B, F1).
-    if cx.render_config().server_render == Known::Known(false) {
-        return false;
-    }
+    // Review 10 of lane B, B9: `main`'s conflict is kept in every build (a client-only one
+    // included, where [`overwritten`] may only add a report); only the `<textarea>` reading
+    // added in lane B (review 3, F1) stays out of a build with no server render.
+    let client_only = cx.render_config().server_render == Known::Known(false);
     let Some(render) = cx.render() else {
         return false;
     };
@@ -593,7 +592,7 @@ fn conflict(
     // A `<textarea>` (review 3 of lane B, F1): the server's markup is its RCDATA, which the
     // document's parser reads after the start tag (dropping one leading newline), and the
     // browser's `innerHTML` parses its value as the element's RCDATA: the texts decide.
-    let textarea = tag.eq_ignore_ascii_case("textarea");
+    let textarea = tag.eq_ignore_ascii_case("textarea") && !client_only;
     let server_text = if textarea {
         let compiled_as_ours = cx.compiled_as_ours();
         let Some(text) = server_writers
@@ -658,10 +657,14 @@ fn overwritten(
 ) {
     // A client-only build: the DOM's output, which never hydrates and has no server render
     // (whose markup a hydrating client adopts instead of its template).
+    // Review 10 of lane B, B8: the compiler attested (this one, or the native `@solidjs/compiler`
+    // at the release read: no Babel configuration, `RenderConfig::native_compiler`); a Babel
+    // plugin may write the element otherwise.
     let config = cx.render_config();
     if config.generate != Known::Known(OutputMode::Dom)
         || config.hydratable != Known::Known(false)
         || config.server_render != Known::Known(false)
+        || !cx.compiled_as_ours()
     {
         return;
     }

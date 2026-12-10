@@ -1602,6 +1602,31 @@ impl Resolver for NodeResolver {
         }
     }
 
+    /// Every `.html`/`.htm` file under `directory` on disk, ignored or not (`node_modules` and
+    /// `.git` skipped); `None` where the walk meets an error.
+    fn html_pages(&self, directory: &str) -> Option<Vec<String>> {
+        let mut pages = Vec::new();
+        for entry in ignore::WalkBuilder::new(directory)
+            .standard_filters(false)
+            .filter_entry(|entry| {
+                entry.file_name() != "node_modules" && entry.file_name() != ".git"
+            })
+            .build()
+        {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if entry.file_type().is_some_and(|kind| kind.is_file())
+                && path.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+                })
+            {
+                pages.push(solid_project::normalize_path(&path.to_string_lossy()));
+            }
+        }
+        pages.sort();
+        Some(pages)
+    }
+
     /// Read from disk, up to 1 MiB (a config or an HTML page; anything larger is not read).
     fn read_beyond_project(&self, path: &str) -> Option<String> {
         const LIMIT: u64 = 1 << 20;

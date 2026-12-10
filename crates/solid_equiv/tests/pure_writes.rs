@@ -1852,8 +1852,15 @@ fn owned_slots() {
                 ran.hits, ran.errors
             ));
         }
+        // Review 10 of lane B, B1: an unknown condition, or an empty list's element children,
+        // renders here but proves no render to the host (owned only from positive evidence).
+        let proven = *runs
+            && !matches!(
+                *id,
+                "unknown when holds" | "unknown and holds" | "For empty, element children"
+            );
         let host = owned_local_by_host(&format!("slots-{id}"), source);
-        if host != *runs {
+        if host != proven {
             failures.push(format!(
                 "{id}: the host's owned answer {host}, declared {runs}"
             ));

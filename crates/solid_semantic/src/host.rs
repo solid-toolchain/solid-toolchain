@@ -106,6 +106,14 @@ pub struct Uninstrumented {
     pub warn: Known<bool>,
     /// [`crate::instrumentation::Premise::Read`]: a read of a signal or a store runs no code.
     pub read: Known<bool>,
+    /// Review 10 of lane B, B5: the premises a module of the program certainly breaks by a hook
+    /// it installs (a positive installation shape: `enableExternalSource(…)`,
+    /// `OBSERVE.diagnostics.subscribe(…)`, `solid_semantic::instrumentation::installed`), within
+    /// the refuted ones. A `Known(false)` premise outside it is one a module may break (a hook
+    /// escaping as a value, a facade, a load of Solid's module, a Babel configuration): it keeps
+    /// every proof that stands on the premise from adding a report, and withdraws none; only an
+    /// installed one withdraws a report `main` makes.
+    pub installed: crate::instrumentation::Premises,
 }
 
 impl Uninstrumented {
@@ -114,18 +122,30 @@ impl Uninstrumented {
         write: Known::Unknown,
         warn: Known::Unknown,
         read: Known::Unknown,
+        installed: crate::instrumentation::Premises::NONE,
     };
-    /// Every premise refuted (a host read a module that reaches every hook).
+    /// Every premise refuted (a host read a module that installs every hook).
     pub const REFUTED: Uninstrumented = Uninstrumented {
         write: Known::Known(false),
         warn: Known::Known(false),
         read: Known::Known(false),
+        installed: crate::instrumentation::Premises::ALL,
+    };
+    /// Every premise one a module may break, none installed (review 10 of lane B, B5 and B8: a
+    /// hook escaping as a value, a Babel configuration): no proof stands on a premise, and no
+    /// report is withdrawn for one (`main`'s answer).
+    pub const MAYBE: Uninstrumented = Uninstrumented {
+        write: Known::Known(false),
+        warn: Known::Known(false),
+        read: Known::Known(false),
+        installed: crate::instrumentation::Premises::NONE,
     };
     /// Every premise proven (a twin's host: the module and Solid alone).
     pub const PROVEN: Uninstrumented = Uninstrumented {
         write: Known::Known(true),
         warn: Known::Known(true),
         read: Known::Known(true),
+        installed: crate::instrumentation::Premises::NONE,
     };
 
     /// The proof of `premise`.
@@ -143,12 +163,36 @@ impl Uninstrumented {
         *self.get(premise) != Known::Known(false)
     }
 
+    /// Whether a module of the program certainly installs a hook breaking `premise`
+    /// ([`Uninstrumented::installed`], review 10 of lane B, B5): only this withdraws a report.
+    pub fn installs(&self, premise: crate::instrumentation::Premise) -> bool {
+        *self.get(premise) == Known::Known(false) && self.installed.breaks(premise)
+    }
+
     /// `self`'s known premises, then `under`'s.
     pub fn or(self, under: Uninstrumented) -> Uninstrumented {
+        use crate::instrumentation::{Premise, Premises};
+        // Each premise's installation from whichever side's answer is kept.
+        let mut installed = Premises::NONE;
+        for (premise, bit) in [
+            (Premise::Write, Premises::WRITE),
+            (Premise::Warn, Premises::WARN),
+            (Premise::Read, Premises::READ),
+        ] {
+            let from = if self.get(premise).known().is_some() {
+                &self
+            } else {
+                &under
+            };
+            if from.installed.breaks(premise) {
+                installed = installed.with(bit);
+            }
+        }
         Uninstrumented {
             write: self.write.or(under.write),
             warn: self.warn.or(under.warn),
             read: self.read.or(under.read),
+            installed,
         }
     }
 
@@ -159,6 +203,7 @@ impl Uninstrumented {
             write: same(self.write, &other.write),
             warn: same(self.warn, &other.warn),
             read: same(self.read, &other.read),
+            installed: self.installed.and(other.installed),
         }
     }
 }

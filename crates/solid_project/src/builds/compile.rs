@@ -1118,7 +1118,7 @@ impl RepositoryFiles {
                     WalkState::Continue
                 })
             });
-        if refused.into_inner() {
+        if refused.into_inner() || babel_ignored(repository) {
             return None;
         }
         let mut files = files
@@ -1425,8 +1425,10 @@ const SOLID_COMPILERS: [&str; 18] = [
 /// The names of Babel's configuration files (as data or code: either may name Solid's preset
 /// by its short name, `"solid"`): any of them may compile JSX with Solid's preset (a manifest's
 /// `babel` key likewise, [`workspace_compiles`]).
-const BABEL_DATA_CONFIGS: [&str; 13] = [
+pub(crate) const BABEL_DATA_CONFIGS: [&str; 15] = [
     ".babelrc",
+    ".babelrc.mts",
+    "babel.config.mts",
     ".babelrc.json",
     "babel.config.json",
     ".babelrc.json5",
@@ -1440,6 +1442,25 @@ const BABEL_DATA_CONFIGS: [&str; 13] = [
     "babel.config.cts",
     "babel.config.ts",
 ];
+
+/// Whether a Babel configuration file sits anywhere in `repository` the ignore files hide
+/// (review 10 of lane B, B8: Babel reads an ignored `.babelrc` all the same), `node_modules` and
+/// `.git` skipped.
+fn babel_ignored(repository: &Path) -> bool {
+    ignore::WalkBuilder::new(repository)
+        .standard_filters(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build()
+        .flatten()
+        .any(|entry| {
+            solid_kernel::work::tick();
+            entry.file_type().is_some_and(|kind| kind.is_file())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| BABEL_DATA_CONFIGS.contains(&name))
+        })
+}
 
 /// Whether `text` names a compiler of Solid's JSX other than Vite's plugin ([`SOLID_COMPILERS`]):
 /// a quoted token that is one of them or a subpath of one (`'unplugin-solid/rolldown'`).
