@@ -67,11 +67,6 @@ impl Check for NoUnusedSignal {
         "a signal never written (use a plain value) or never read (dead state)"
     }
 
-    /// Review 3 F1: Solid's signals and their reads, whoever compiles the JSX.
-    fn premise_outside_jsx(&self) -> bool {
-        true
-    }
-
     fn needs(&self) -> Needs {
         Needs::JSX | Needs::COVERAGE
     }

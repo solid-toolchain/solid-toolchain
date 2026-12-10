@@ -93,7 +93,11 @@
       },
       "module": "legacy/src/row.jsx",
       "withRoot": [],
-      "withoutRoot": []
+      "withoutRoot": [],
+      "withRootCompiled": [
+        "3:28"
+      ],
+      "note": "A compile that runs Solid's JSX transform (`transform`, a dev project) outranks the manifest's React dependency (review 6 B7): the module is Solid's there."
     },
     {
       "name": "a module of a package naming both React and Solid",

@@ -41,8 +41,11 @@
 //!   member is TypeScript's error in a file it checks; reported in a file it does not check,
 //!   and elsewhere only where the type layer says it reports none there.
 //!
-//! A call `Theme.Provider(…)` (or through a holder) calls `undefined` as well: a `TypeError`
-//! wherever it runs.
+//! A call `Theme.Provider(…)` (or through a holder) calls `undefined` as well. Neither is
+//! reported in code no build runs (`if (false) …`, a local function nothing calls:
+//! `CheckCx::dead`; an exported component is not), and the message says
+//! what Solid 2 lacks (no `Provider` to call or render), not when a throw comes (an argument
+//! may throw first: review 6 B10).
 //!
 //! No fix: the `value` prop moves to the context's own tag, but its children and closing tag
 //! too; the message says what to write.
@@ -281,17 +284,29 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
                 continue;
             }
         }
+        // Code no build runs (`if (false) …`, a function nothing calls: review 6 B10).
+        if [
+            solid_semantic::host::Build::Client,
+            solid_semantic::host::Build::Server,
+        ]
+        .into_iter()
+        .all(|build| cx.dead(span, build))
+        {
+            continue;
+        }
+        // What Solid 2 lacks, not when a throw comes (an argument may throw first: review 6
+        // B10).
         let message = if call {
             format!(
                 "`{name}.Provider` is `undefined` in Solid 2: a context is its own provider \
-                 (`createContext` returns it), so this call throws a `TypeError`; render \
-                 `<{name} value={{…}}>` instead."
+                 (`createContext` returns it), so there is no `Provider` function to call; \
+                 render `<{name} value={{…}}>` instead."
             )
         } else {
             format!(
                 "`{name}.Provider` is `undefined` in Solid 2: a context is its own provider \
-                 (`createContext` returns it), so creating this element throws; write \
-                 `<{name} value={{…}}>`."
+                 (`createContext` returns it), so there is no `Provider` component to \
+                 render; write `<{name} value={{…}}>`."
             )
         };
         let diagnostic = cx.diagnostic(span, message, Vec::new());

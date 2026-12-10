@@ -160,11 +160,6 @@ impl Check for Imports {
         "A name imported from `solid-js` or `@solidjs/web` that the module does not export and eslint-plugin-solid places in the other, in JavaScript that TypeScript does not check"
     }
 
-    /// Review 3 F1: imports of `solid-js` and `@solidjs/web` names: a link fact.
-    fn premise_outside_jsx(&self) -> bool {
-        true
-    }
-
     fn needs(&self) -> Needs {
         // The project host settles the questions from its resolver's runtime link fact; none
         // reaches the type layer.

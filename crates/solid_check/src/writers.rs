@@ -96,7 +96,14 @@ fn nullish(expression: &Expression<'_>) -> bool {
 }
 
 /// The last writer of a sink: the last the model names, and whether a writer it cannot name
-/// (another spread, a computed key) comes after it.
+/// (another spread, a computed key, code outside the element) comes after it.
+///
+/// Two questions, for two kinds of report (review 6's base floor):
+///
+/// - [`Last::kept`], a **proof** that the writer at a place is what the element keeps: what a
+///   report base (main) does not make needs.
+/// - [`Last::replaced`], a **proof** that it is not: the only reason to withhold a report base
+///   makes. Unknown (a spread, a `ref`, code outside) is never one.
 #[derive(Clone, Copy, Debug)]
 pub struct Last<'e, 'a> {
     pub known: Option<(At, Written<'e, 'a>)>,
@@ -104,15 +111,18 @@ pub struct Last<'e, 'a> {
 }
 
 impl Last<'_, '_> {
-    /// Whether the writer at `at` is what the element keeps, its value not nullish.
+    /// Whether the writer at `at` is proven what the element keeps, its value not nullish.
     pub fn kept(&self, at: At) -> bool {
-        !self.unknown_after && self.kept_unless_unknown(at)
+        !self.unknown_after
+            && matches!(self.known, Some((last, written)) if last == at && !written.nullish())
     }
 
-    /// Whether the writer at `at` is the last the model names, its value not nullish (a writer
-    /// it cannot name may still follow).
-    pub fn kept_unless_unknown(&self, at: At) -> bool {
-        matches!(self.known, Some((last, written)) if last == at && !written.nullish())
+    /// Whether the writer at `at` is proven not what the element keeps: a writer the model
+    /// names follows it (a later attribute or key of the name, the compile dropping a repeated
+    /// one), or it is that writer and its value is nullish (no listener bound, no attribute
+    /// kept). Whatever the model cannot name is not a proof.
+    pub fn replaced(&self, at: At) -> bool {
+        matches!(self.known, Some((last, written)) if last != at || written.nullish())
     }
 }
 
@@ -354,28 +364,6 @@ fn plain_attribute_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
-/// Whether every `ref` on an element is one `answered` holds runs no code that writes it (an
-/// element with none: `true`), for [`Writers::of`].
-pub fn refs_answered(
-    items: &[JSXAttributeItem<'_>],
-    answered: impl Fn(&Expression<'_>) -> bool,
-) -> bool {
-    items.iter().all(|item| match item {
-        JSXAttributeItem::Attribute(attribute)
-            if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref") =>
-        {
-            match &attribute.value {
-                Some(JSXAttributeValue::ExpressionContainer(container)) => container
-                    .expression
-                    .as_expression()
-                    .is_some_and(&answered),
-                _ => false,
-            }
-        }
-        _ => true,
-    })
-}
-
 /// Every sink's last writer on one native element, found in one pass ([`Writers::of`]).
 pub struct Writers<'e, 'a> {
     /// Per attribute name (ASCII-lowercased where the element may be HTML), the last writer.
@@ -385,6 +373,8 @@ pub struct Writers<'e, 'a> {
     /// The last writer the model cannot name (it may write any sink).
     unknown: Option<Key>,
     fold: bool,
+    /// What code outside the element may write after it is rendered (a `ref`, a query, ...).
+    outside: &'e crate::Outside,
 }
 
 /// A writer's order: dynamic after the template's statics, then its place.
@@ -396,17 +386,16 @@ impl<'e, 'a> Writers<'e, 'a> {
     /// whose exact name a later attribute repeats is dropped by the compile, unevaluated (the
     /// equivalence twin `solid_equiv::writes`, "a read only in a repeated title").
     ///
-    /// `refs_write_nothing`: every `ref` on the element is answered by
-    /// `CheckCx::ref_writes_nothing`, and no code outside the element may reach it
-    /// (`CheckCx::writers_outside`, review 4 B1); otherwise a writer the model cannot name runs
-    /// after every attribute (it may write any sink: `ref={el => el.title = "c"}`, review 3
-    /// B3; a parent's `ref` through `firstElementChild`, a query in `onSettled`).
+    /// `outside`: what code outside the element may write after Solid does
+    /// (`CheckCx::outside_writers`: the element's own `ref`, a parent's through
+    /// `firstElementChild`, a query in `onSettled`, a page's script): a sink it may write has
+    /// a writer the model cannot name after every attribute.
     pub fn of(
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
         scoping: &Scoping,
         consts: &ConstObjects,
-        refs_write_nothing: bool,
+        outside: &'e crate::Outside,
     ) -> Writers<'e, 'a> {
         let spread = items
             .iter()
@@ -416,6 +405,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             listeners: FxHashMap::default(),
             unknown: None,
             fold: may_fold(tag),
+            outside,
         };
         let mut halted = false;
         // The compile keeps the last attribute of each exact name.
@@ -489,7 +479,7 @@ impl<'e, 'a> Writers<'e, 'a> {
                 }
             }
         }
-        if halted || !refs_write_nothing {
+        if halted {
             writers.unknown = Some((true, At::new(items.len(), u32::MAX)));
         }
         writers
@@ -531,10 +521,15 @@ impl<'e, 'a> Writers<'e, 'a> {
             Sink::Attribute(name) => self.attributes.get(&self.folded(name)),
             Sink::Listener(event) => self.listeners.get(event),
         };
+        let outside = match sink {
+            Sink::Attribute(name) => self.outside.writes(name),
+            Sink::Listener(event) => self.outside.writes(&format!("on{event}")),
+        };
         Last {
-            unknown_after: self
-                .unknown
-                .is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
+            unknown_after: outside
+                || self
+                    .unknown
+                    .is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
             known: best.map(|((_, at), written)| (*at, *written)),
         }
     }

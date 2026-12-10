@@ -38,8 +38,9 @@
 //!   value re-export (`export { GET } from "@solidjs/web"`) is the same link, used or not (a
 //!   re-export is never elided). Not gated on the directive: the import fails wherever it is
 //!   written. A call through a namespace import (`web.createServerReference()`, not optional)
-//!   is the same missing export read from the namespace: `undefined`, and the call throws a
-//!   `TypeError` (review lane-a F6), where the call is not dead in both builds.
+//!   is the same missing export read from the namespace: `undefined`, no function to call
+//!   (review lane-a F6), where the call is not dead in both builds. The message says what Solid
+//!   2 lacks, not when a throw comes (an argument may throw first: review 6 B10).
 //!
 //!   The link fact needs the workspace's boundary (a repository, `.git`): with none, which
 //!   installed copies a build may load (a bundler's `root` or `dedupe` reaches any of the
@@ -159,7 +160,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
             kind: solid_semantic::imports::ImportKind::Value,
         };
         let message = format!(
-            "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this member of the namespace is `undefined` and the call throws a `TypeError`. Import it from \"@solidjs/web/server-functions\"."
+            "`{name}` is not exported by \"@solidjs/web\": it is a server-function helper of \"@solidjs/web/server-functions\", so this member of the namespace is `undefined`, no function to call. Import it from \"@solidjs/web/server-functions\"."
         );
         let diagnostic = cx.diagnostic(token, message, Vec::new());
         cx.imported_token_in_server_code(token, &import);
@@ -189,7 +190,7 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
 /// Every call `web.name(...)` (not optional, nor `web?.name`) of a [`SERVER_FUNCTIONS`]
 /// helper through a namespace import of `@solidjs/web` (`import * as web`), in code that runs in
 /// some build (`CheckCx::dead`): the namespace has no such member, so the callee is
-/// `undefined` and the call throws (review lane-a F6; esbuild and Vite replace the member with
+/// `undefined`, no function to call (review lane-a F6; esbuild and Vite replace the member with
 /// `void 0`). The member's name and its span.
 fn namespace_calls(cx: &CheckCx<'_, '_>) -> Vec<(solid_kernel::Span, String)> {
     use oxc_ast::ast::{CallExpression, Expression, NewExpression, TaggedTemplateExpression};
@@ -329,11 +330,6 @@ impl Check for ValidUseServer {
 
     fn description(&self) -> &'static str {
         "A server directive the server-function pass ignores (placed after another statement, or in a nested block) or rejects (on a method), a module-level directive file exporting a value that is never a function, or a server-function helper imported from `@solidjs/web`"
-    }
-
-    /// Review 3 F1: the host's server-function pass and a link fact of `@solidjs/web`, not the JSX.
-    fn premise_outside_jsx(&self) -> bool {
-        true
     }
 
     fn needs(&self) -> Needs {

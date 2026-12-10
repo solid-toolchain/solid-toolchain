@@ -125,7 +125,7 @@ impl<'c> Render<'c> {
 
     /// [`Render::built_where_placed`] where no ancestor's `ref` writes the tree
     /// (`RenderFacts::placed_unless_refs`): a caller proves each such `ref` writes nothing
-    /// (`CheckCx::refs_around_write_nothing`).
+    /// (where no code may replace a subtree: `CheckCx::outside_writers`).
     pub fn placed_unless_refs(
         self,
         node: oxc_syntax::node::NodeId,

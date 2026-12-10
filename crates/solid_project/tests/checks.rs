@@ -34,8 +34,18 @@ impl solid_project::Resolver for NoChecking {
     }
 }
 
+/// The default checks, with the program scan of a root holding nothing but the project's
+/// modules: what code outside an element may write is theirs (`solid_check::Outside`; with no
+/// program read, anything).
+fn bare_checks() -> Checks {
+    Checks {
+        program: Some(solid_semantic::program::ProgramScan::bare("/")),
+        ..Checks::default()
+    }
+}
+
 fn checked(files: &[(&str, &str)]) -> Project<NoChecking> {
-    let mut project = Project::with_checks(NoChecking, Checks::default());
+    let mut project = Project::with_checks(NoChecking, bare_checks());
     project.update_many(files.iter().copied());
     project
 }
@@ -56,7 +66,7 @@ fn serving() -> Checks {
             server_directive: solid_semantic::host::Known::Known(Some("use server".to_owned())),
             ..Checks::default().render
         },
-        ..Checks::default()
+        ..bare_checks()
     }
 }
 
@@ -216,14 +226,16 @@ export const View = (props) => {
   );
 };
 function Shadow(count) { return <b data-title={count} />; }
+function Comp() { return null; }
 ";
     let p = checked(&[("/src/view.tsx", source)]);
     // `data-d={plain}`: a `const` bound to an arrow, written as the value (lane A's function
     // report, review-a item 5): on Solid 2.0.4 the official compiler renders
     // `<div data-d="() => 1">`, the function's source text, never called (runtime twin
     // `data-fn.jsx`); TypeScript checks no `data-*` attribute's type, so it is reported.
-    // `ref={count}` sits on an element of its own: a `ref` no fact proves writes nothing (a
-    // signal's getter is none yet) is a writer of every attribute after them (review 3 B3).
+    // `ref={count}` sits on an element of its own: a signal's getter ignores the element.
+    // (`Comp` is declared: an unbound tag is a global nothing declares, which may be an
+    // element and write any of it, review 6.)
     assert_eq!(
         local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
         ["count", "doubled", "count", "plain"]

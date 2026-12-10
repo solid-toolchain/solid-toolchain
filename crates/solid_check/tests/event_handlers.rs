@@ -626,6 +626,9 @@ fn names_that_are_no_event() {
 fn no_fix_with_a_spread_that_may_carry_the_handler() {
     for source in [
         "const go = () => {};\nconst a = <div {...props} onclick={go} />;",
+        // Base floor (review 6 B2): a later spread the rule cannot read is no proven writer,
+        // so base's report stands.
+        "const a = <div onclick={() => {}} {...props} />;",
         "const a = <div {...rest} onDoubleClick={() => {}} />;",
         r#"const a = <div {...rest} onDoubleClick="go()" />;"#,
         r#"const a = <div {...rest} onClick="go()" />;"#,
@@ -636,12 +639,6 @@ fn no_fix_with_a_spread_that_may_carry_the_handler() {
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
-    // A function on an attribute with a spread after it that may write the name: the spread's
-    // value is the one kept (review-a B3), so nothing is reported.
-    assert_none(
-        RULE,
-        &unchecked("const a = <div onclick={() => {}} {...props} />;"),
-    );
     // A later spread may supply the handler: the constant is then never bound.
     let source = unchecked(r#"const a = <div onClick="track()" {...props} />;"#);
     let message = &check(RULE, &source)[0].message;

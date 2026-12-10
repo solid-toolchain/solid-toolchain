@@ -143,6 +143,10 @@ struct State {
     /// ([`DevProject::inject_fix`]), offered only when `Project::fixes_of` would offer them.
     injected: FxHashMap<String, Vec<Suggestion>>,
     stats: Stats,
+    /// The project's root and the facts the store's checks were built from
+    /// (`crate::project_facts::of`): read again where a file event dropped them
+    /// ([`State::refresh_root`]).
+    root: Option<(String, Arc<crate::project_facts::RootFacts>)>,
 }
 
 #[derive(Default)]
@@ -156,6 +160,33 @@ struct Stats {
 }
 
 impl State {
+    /// Where the root's facts were dropped since the store's checks were built from them
+    /// (`projectFileChanged`, `invalidateProjectFacts`): read again, the checks replaced with
+    /// them (every file's results computed again, `Project::set_checks`) and every file
+    /// dirty. A retransform of the same text then reads the new facts (review 6 B11: the
+    /// cross-module store's "current" text kept the old answer).
+    fn refresh_root(&mut self) {
+        let Some((root, held)) = &self.root else {
+            return;
+        };
+        let now = crate::project_facts::of(root);
+        if Arc::ptr_eq(&now, held) {
+            return;
+        }
+        if let Some(mut checks) = self.project.checks().cloned() {
+            now.apply(&mut checks.render);
+            if now.spell_checker != solid_compile::host::Known::Known(false) {
+                checks.render.spell_checker = solid_compile::host::Known::Unknown;
+            }
+            checks.jsx_packages = now.jsx_packages.clone();
+            checks.program = Some((*now.program).clone());
+            self.project.set_checks(Some(checks));
+            let files: Vec<FileId> = self.project.graph().files().collect();
+            self.dirty.extend(files);
+        }
+        self.root = Some((root.clone(), now));
+    }
+
     fn record(&mut self, update: &Update) {
         self.dirty.extend(update.change.roots.iter().copied());
         self.dirty.extend(update.dirty.files.iter().copied());
@@ -274,7 +305,10 @@ impl DevProject {
         let answers = Arc::new(Mutex::new(Answers::default()));
         // The compile runs the single-file rules; the store, the cross-module ones.
         let defaults = Checks::default();
-        let root_facts = project_root.as_deref().map(crate::project_facts::of);
+        let root = project_root
+            .as_deref()
+            .map(|root| (root.to_owned(), crate::project_facts::of(root)));
+        let root_facts = root.as_ref().map(|(_, facts)| facts.clone());
         let mut set = solid_compile::host::RenderConfig {
             server_directive: server_directive
                 .map_or(solid_compile::host::Known::Unknown, |directive| {
@@ -318,6 +352,7 @@ impl DevProject {
                 codes,
                 injected: FxHashMap::default(),
                 stats: Stats::default(),
+                root,
             })),
         })
     }
@@ -451,6 +486,7 @@ impl DevProject {
     #[napi]
     pub fn drain(&self) -> String {
         let mut state = lock(&self.state);
+        state.refresh_root();
         let started = std::time::Instant::now();
         let demanded = state.project.take_demand();
         for update in &demanded.updates {
@@ -690,7 +726,8 @@ impl napi::Task for DevTransformTask {
         // The record is made under the store's options as they are now; the compile runs
         // without the lock.
         let mut observer = {
-            let state = lock(&self.state);
+            let mut state = lock(&self.state);
+            state.refresh_root();
             let normalized = solid_project::normalize_path(&path);
             let current = state
                 .project
@@ -749,6 +786,7 @@ impl napi::Task for DevUpdateTask {
 
     fn compute(&mut self) -> Result<bool> {
         let mut state = lock(&self.state);
+        state.refresh_root();
         let path = solid_project::normalize_path(&self.path);
         if let Some(file) = state.project.graph().file(&path)
             && state.project.text(file) == Some(self.text.as_str())

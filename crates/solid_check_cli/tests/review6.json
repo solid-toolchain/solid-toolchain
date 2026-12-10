@@ -1,0 +1,1036 @@
+{
+ "accessor-control": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "accessor-disjoint-query": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\ndocument.querySelector(\"#banner\").title = \"Status\";\nrender(() => <div id=\"label\" title={title}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-disjoint-query\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "accessor-ref": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title} ref={el => el.focus()}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-ref\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "accessor-text-gate": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title =\n{title}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-text-gate\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "accessor-text-gate-tab": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title=\t{title}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-text-gate-tab\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "accessor-unknown-spread": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nconst p = (() => ({ class: \"ready\" }))();\nrender(() => <div id=\"label\" title={title} {...p}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"accessor-unknown-spread\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "autocorrect-control": {
+  "base": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <p autocorrect={false}>Text</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"autocorrect-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "autocorrect-disjoint-query": {
+  "base": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\ndocument.querySelector(\"#banner\").title = \"Status\";\nrender(() => <p autocorrect={false}>Text</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"autocorrect-disjoint-query\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "autocorrect-editable-disjoint": {
+  "base": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\ndocument.querySelector(\"#banner\").title = \"Status\";\nrender(() => <p id=\"label\" contenteditable=\"true\" autocorrect={false}>Text</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"autocorrect-editable-disjoint\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "autocorrect-foreign-ref": {
+  "base": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <><Decorator /><p autocorrect={false}>Text</p></>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "export const Decorator = () => <span ref={el => unknown(el)} />;\nfunction unknown({ id }) { return id; }\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"autocorrect-foreign-ref\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "empty-or-unrecognized-style": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div style={{[\"dis\" + \"play\"]: \"none\"}}><button id=\"label\" aria-pressed={true}>Save</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"empty-or-unrecognized-style\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-control": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onclick={() => console.log(\"clicked\")}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-literal-spread": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onclick={() => console.log(\"clicked\")} {...{ [\"data-note\" + \"\"]: \"hi\" }}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-literal-spread\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-non-event": {
+  "base": [],
+  "expected": [
+   "App.jsx:5 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst label = () => \"fallback\";\nlabel.toString = () => \"ready\";\nrender(() => <div id=\"label\" only={label}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-non-event\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-non-event-inline": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" only={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-non-event-inline\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-ref": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onclick={() => console.log(\"clicked\")} ref={el => el.focus()}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-ref\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "event-unrelated-query": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\ndocument.querySelector(\"#banner\").title = \"Status\";\nrender(() => <button id=\"label\" onclick={() => console.log(\"clicked\")}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"event-unrelated-query\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "fieldset-bare": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <fieldset disabled><input id=\"label\" spellcheck={false} /></fieldset>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"fieldset-bare\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "fieldset-first-legend": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <fieldset disabled><legend><input id=\"label\" spellcheck={false} /></legend></fieldset>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"fieldset-first-legend\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-aria-control": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-aria-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-aria-elements": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { document.getElementById(\"banner\").ariaLabelledByElements[0].title = \"Save\"; });\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\" aria-labelledby=\"label\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-aria-elements\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-aria-elements-control": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { document.getElementById(\"label\").title = \"Save\"; });\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-aria-elements-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-disables-fieldset": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { document.getElementById(\"wrapper\").disabled = true; });\nrender(() => <fieldset id=\"wrapper\"><input id=\"label\" spellcheck={false} /></fieldset>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-disables-fieldset\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-hides-ancestor": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { document.getElementById(\"wrapper\").style.display = \"none\"; });\nrender(() => <div id=\"wrapper\"><button id=\"label\" aria-pressed={true}>Save</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-hides-ancestor\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-hides-page": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\" style=\"display: none\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-hides-page\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "id-hides-page-script": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script>window.addEventListener(\"load\", () => { document.getElementById(\"root\").style.display = \"none\"; });</script><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"id-hides-page-script\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ignored-import": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".gitignore": "helper.js\n",
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport \"./helper.js\";\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "helper.js": "queueMicrotask(() => { document.getElementById(\"label\").title = \"Save\"; });\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ignored-import\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "mount-query-exemption": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst fix = () => <span ref={el => queueMicrotask(() => { const form = el[\"form\"]; form.title = \"Save\"; })} />;\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"mount-query-exemption\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-input-hidden": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <table><input type=\"hidden\" /></table>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-input-hidden\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-input-spread": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <table><input {...{ type: \"hidden\" }} /></table>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-input-spread\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-input-text": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <table><input type=\"text\" /></table>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-input-text\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-input-unrelated": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <section><p><div>text</div><input type={window.name} /></p></section>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-input-unrelated\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-ordinary": {
+  "base": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "expected": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <p><div>text</div></p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-ordinary\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-unrelated-font": {
+  "base": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "expected": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nconst getColor = () => \"red\";\nrender(() => <p><div><font color={getColor()}>Text</font></div></p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-unrelated-font\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "nesting-unrelated-font-control": {
+  "base": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "expected": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <p><div><font color=\"red\">Text</font></div></p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"nesting-unrelated-font-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ordinary-global-computed": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { window[\"doc\" + \"ument\"].getElementById(\"label\").title = \"Save\"; });\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ordinary-global-computed\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ordinary-global-computed-all": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nqueueMicrotask(() => { window[\"doc\" + \"ument\"][\"getElement\" + \"ById\"](\"label\").title = \"Save\"; });\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ordinary-global-computed-all\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "oversized-writer-runtime": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport \"./writer.js\";\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"oversized-writer-runtime\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "writer.js": "queueMicrotask(() => { window[\"doc\" + \"ument\"][\"getElement\" + \"ById\"](\"label\").ariaPressed = \"true\"; });\n"
+  },
+  "pad": {
+   "writer.js": 2097262
+  }
+ },
+ "page-event-attribute": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><body onload='document.getElementById(\"label\").title = \"Save\"'><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"page-event-attribute\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "provider-args-throw": {
+  "base": [],
+  "expected": [
+   "App.js:5 removed-api"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst Theme = createContext();\nfunction stop() { throw new Error(\"argument\"); }\ntry { Theme.Provider(stop()); } catch (error) { if (error.message !== \"argument\") throw error; }\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>\n",
+   "package.json": "{\"name\": \"provider-args-throw\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "provider-control": {
+  "base": [],
+  "expected": [
+   "App.js:4 removed-api"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst Theme = createContext();\nTheme.Provider({value: 1, children:\"Save\"});\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>\n",
+   "package.json": "{\"name\": \"provider-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "provider-dead": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport { createContext } from \"solid-js\";\nconst Theme = createContext();\nif (false) Theme.Provider({value: 1, children:\"Save\"});\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>\n",
+   "package.json": "{\"name\": \"provider-dead\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "react-package-autocorrect": {
+  "base": [
+   "src/App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "src/App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./src/App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"react-package-autocorrect\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\", \"@solidjs/vite-plugin\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "src/App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <p contenteditable=\"true\" autocorrect={false}>Text</p>, document.getElementById(\"root\"));\n",
+   "src/package.json": "{\"dependencies\":{\"react\":\"19.0.0\"}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\";\nexport default {plugins:[solid()]};\n"
+  },
+  "pad": {}
+ },
+ "react-package-event": {
+  "base": [
+   "src/App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "src/App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./src/App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"react-package-event\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\", \"@solidjs/vite-plugin\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "src/App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onclick={() => console.log(\"clicked\")}>Save</button>, document.getElementById(\"root\"));\n",
+   "src/package.json": "{\"dependencies\":{\"react\":\"19.0.0\"}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\";\nexport default {plugins:[solid()]};\n"
+  },
+  "pad": {}
+ },
+ "react-package-style": {
+  "base": [
+   "src/App.jsx:4 style-prop"
+  ],
+  "expected": [
+   "src/App.jsx:4 style-prop"
+  ],
+  "files": {
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./src/App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"react-package-style\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\", \"@solidjs/vite-plugin\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false, \"generate\": \"dom\"}, \"rules\": {\"solid/style-prop\": \"warn\"}}\n",
+   "src/App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" style={{ backgroundColor: \"red\" }}>Save</div>, document.getElementById(\"root\"));\n",
+   "src/package.json": "{\"dependencies\":{\"react\":\"19.0.0\"}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\";\nexport default {plugins:[solid()]};\n"
+  },
+  "pad": {}
+ },
+ "readonly-id-query": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 event-handlers",
+   "App.jsx:6 no-accessor-as-prop",
+   "App.jsx:6 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 event-handlers",
+   "App.jsx:6 no-accessor-as-prop",
+   "App.jsx:6 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nqueueMicrotask(() => { console.log(document.getElementById(\"label\").title); });\nrender(() => <p id=\"label\" title={title} autocorrect={false} onclick={() => console.log(\"clicked\")}>Text</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"readonly-id-query\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-args-callee": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nfunction labels(el) { decorate(arguments[0]); }\nexport const Decorator = () => <span ref={el => { labels(el); }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-args-callee\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-args-opaque": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nfunction labels() { decorate(arguments[0]); }\nexport const Decorator = () => <span ref={labels} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-args-opaque\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-arguments": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "function labelNext() { queueMicrotask(() => { arguments[0][[\"next\", \"ElementSibling\"].join(\"\")].title = \"Save\"; }); }\nexport const Decorator = () => <span ref={labelNext} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-arguments\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-arguments-destructuring": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "function labelNext() { const [el] = arguments; queueMicrotask(() => { el[[\"next\", \"ElementSibling\"].join(\"\")].title = \"Save\"; }); }\nexport const Decorator = () => <span ref={labelNext} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-arguments-destructuring\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-compound-target": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nconst holder = { current: null };\nexport const Decorator = () => <span ref={el => { holder.current = el; decorate(holder.current ||= el); }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-compound-target\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-compound-target-binding": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nconst holder = { current: null };\nconst missing = null;\nexport const Decorator = () => <span ref={el => { holder.current = el; decorate(holder.current ||= missing); }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-compound-target-binding\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-computed-member": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "const relation = [\"next\", \"ElementSibling\"].join(\"\");\nexport const Decorator = () => <span ref={el => queueMicrotask(() => { el[relation].title = \"Save\"; })} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-computed-member\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-control": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "export const Decorator = () => <span ref={el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; })} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-form-member": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><form id=\"label\" title={() => \"Save\"}>Save</form><Decorator /></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "export const Decorator = () => <button form=\"label\" ref={el => queueMicrotask(() => { el.form.title = \"Save\"; })} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-form-member\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-import-equals": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.tsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.tsx": "// @ts-nocheck\nimport { decorate } from \"review-dom-helper\";\nconst holder = { current: null };\nimport Alias = holder;\nexport const Decorator = () => <span ref={el => { holder.current = el; decorate(Alias.current); }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-import-equals\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-instanceof": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nconst Label = { [Symbol.hasInstance](el) { decorate(el); return true; } };\nexport const Decorator = () => <span ref={el => { el instanceof Label; }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-instanceof\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-member-alias": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "const holder = { set current(el) { queueMicrotask(() => { el[[\"next\", \"ElementSibling\"].join(\"\")].title = \"Save\"; }); } };\nexport const Decorator = () => <span ref={el => { holder.current = el; }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-member-alias\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-no-return-callee": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><form id=\"label\" title={() => \"Save\"}>Save</form><Decorator /></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "function syncLabel(el) { queueMicrotask(() => { el.form.title = \"Save\"; }); }\nexport const Decorator = () => <button ref={el => { syncLabel(el); }} form=\"label\" />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-no-return-callee\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-opaque-control": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nexport const Decorator = () => <span ref={el => decorate(el)} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-opaque-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-setter-opaque": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nconst holder = { set current(el) { decorate(el); } };\nexport const Decorator = () => <span ref={el => { holder.current = el; }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-setter-opaque\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-signal-opaque": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nimport { createSignal } from \"solid-js\";\nconst [node, setNode] = createSignal();\nexport const Decorator = () => <span ref={el => { setNode(el); setNode(current => { decorate(current); return current; }); }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-signal-opaque\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-signal-setter-ref": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { createSignal } from \"solid-js\";\nconst [node, setNode] = createSignal();\nexport const Decorator = () => <span ref={el => { setNode(el); queueMicrotask(() => { setNode(el => { el.form.title = \"Save\"; return el; }); }); }} form=\"label\" />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-signal-setter-ref\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-signal-updater": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><form id=\"label\" title={() => \"Save\"}>Save</form><Decorator /></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { createSignal } from \"solid-js\";\nconst [node, setNode] = createSignal();\nexport const Decorator = () => <button ref={el => { setNode(el); queueMicrotask(() => { setNode(el => { el.form.title = \"Save\"; return el; }); }); }} form=\"label\" />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-signal-updater\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-spread": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "const decorate = el => queueMicrotask(() => { el[[\"next\", \"ElementSibling\"].join(\"\")].title = \"Save\"; });\nexport const Decorator = () => <span {...{ ref: decorate }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"ref-spread\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "ref-spread-opaque": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.jsx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.jsx": "import { decorate } from \"review-dom-helper\";\nexport const Decorator = () => <span {...{ ref: decorate }} />;\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "node_modules/review-dom-helper/index.js": "export const decorate = el => queueMicrotask(() => { el.nextElementSibling.title = \"Save\"; });\n",
+   "node_modules/review-dom-helper/package.json": "{\"name\":\"review-dom-helper\",\"type\":\"module\",\"exports\":\"./index.js\"}\n",
+   "package.json": "{\"name\": \"ref-spread-opaque\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "scan-unparsed-tsrx": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { Decorator } from \"./Decorator.tsrx\";\nrender(() => <main><Decorator /><div id=\"label\" title={() => \"Save\"}>Save</div></main>, document.getElementById(\"root\"));\n",
+   "Decorator.tsrx": "export function Decorator() @{\n  queueMicrotask(() => { window[\"doc\" + \"ument\"][\"getElement\" + \"ById\"](\"label\").title = \"Save\"; });\n  <span />\n}\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"scan-unparsed-tsrx\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "style-default-option": {
+  "base": [
+   "App.jsx:4 style-prop"
+  ],
+  "expected": [
+   "App.jsx:4 style-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" style=\"color:red\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"style-default-option\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false, \"generate\": \"dom\"}, \"rules\": {\"solid/style-prop\": \"warn\"}}\n"
+  },
+  "pad": {}
+ },
+ "style-explicit-option": {
+  "base": [
+   "App.jsx:4 style-prop"
+  ],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" style=\"color:red\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"style-explicit-option\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false, \"generate\": \"dom\"}, \"rules\": {\"solid/style-prop\": [\"warn\", {\"allowString\": true}]}}\n"
+  },
+  "pad": {}
+ },
+ "style-invalid-option": {
+  "base": [
+   "App.jsx:4 style-prop"
+  ],
+  "expected": [
+   "App.jsx:4 style-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" style=\"color:red\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"style-invalid-option\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false, \"generate\": \"dom\"}, \"rules\": {\"solid/style-prop\": [\"warn\", {\"allowString\": \"true\"}]}}\n"
+  },
+  "pad": {}
+ },
+ "style-uppercase": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div style=\"DISPLAY: none\"><button id=\"label\" aria-pressed={true}>Save</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"style-uppercase\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "three-disjoint-reports": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 event-handlers",
+   "App.jsx:6 no-accessor-as-prop",
+   "App.jsx:6 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:6 event-handlers",
+   "App.jsx:6 no-accessor-as-prop",
+   "App.jsx:6 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\nconst [title] = createSignal(\"Save\");\ndocument.querySelector(\"#banner\").title = \"Status\";\nrender(() => <p id=\"label\" title={title} contenteditable=\"true\" autocorrect={false} onclick={() => console.log(\"clicked\")}>Save</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"three-disjoint-reports\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "unread-unrelated-source": {
+  "base": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <p contenteditable=\"true\" autocorrect={false}>Text</p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"unread-unrelated-source\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "size.js": "",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {
+   "size.js": 2097157
+  }
+ },
+ "unsupported-script-type": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport { render } from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"text/javascript; charset=utf-8\">window.addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });</script><script type=\"module\" src=\"./App.jsx\"></script>\n",
+   "package.json": "{\"name\": \"unsupported-script-type\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "valid-args-throw": {
+  "base": [],
+  "expected": [
+   "App.js:4 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\";\nfunction stop() { throw new Error(\"argument\"); }\ntry { web.GET(stop()); } catch (error) { if (error.message !== \"argument\") throw error; }\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>\n",
+   "package.json": "{\"name\": \"valid-args-throw\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ },
+ "valid-call-control": {
+  "base": [],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\";\nweb.GET();\n",
+   "index.html": "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>\n",
+   "package.json": "{\"name\": \"valid-call-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "pad": {}
+ }
+}

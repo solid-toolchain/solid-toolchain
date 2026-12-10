@@ -25,6 +25,12 @@ pub(crate) type Cells = OnceCell<solid_semantic::calls::Host>;
 /// A module with JSX and neither stays another runtime's: React compiles it as a React
 /// component, one that may well use `solid-js` as a state library (where `aria-expanded={false}`
 /// prints `"false"`), so no Solid premise of its JSX holds.
+///
+/// **Base floor** (review 6 B7): a manifest is no proof of the compiler. This fact only ever
+/// withholds a report base (main) does not make, and the pragma attestation
+/// (`RenderConfig::pragma_ignored`) base did not have; it never drops a rule or base's
+/// report. A host that compiles the module itself with Solid's transform (`Host::compiles`:
+/// the native compile) outranks a manifest: never elsewhere there.
 pub fn jsx_elsewhere(module: &solid_syntax::Module<'_>, host: bool) -> bool {
     use oxc_ast::ast::Statement;
     use oxc_ast_visit::Visit;
@@ -90,14 +96,14 @@ impl crate::Shared {
     }
 
     /// [`jsx_elsewhere`] of `module` under `options`, computed once per run.
-    pub(crate) fn jsx_elsewhere(
+    pub fn jsx_elsewhere(
         &self,
         module: &solid_syntax::Module<'_>,
         options: &solid_semantic::AnalysisOptions<'_>,
     ) -> bool {
-        *self
-            .jsx_elsewhere
-            .get_or_init(|| jsx_elsewhere(module, options.host.jsx_elsewhere))
+        *self.jsx_elsewhere.get_or_init(|| {
+            jsx_elsewhere(module, options.host.jsx_elsewhere && !options.host.compiles)
+        })
     }
 
     /// The module's `const` objects a spread may read keys from
@@ -116,7 +122,7 @@ impl crate::Shared {
         self.jsx_elsewhere
             .get()
             .copied()
-            .unwrap_or(options.host.jsx_elsewhere)
+            .unwrap_or(options.host.jsx_elsewhere && !options.host.compiles)
     }
 
     /// The rules that read, on these slots, a fact resting on Solid's identity
@@ -145,8 +151,7 @@ impl<'c> CheckCx<'c, '_> {
     /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
     /// whose premise is a field reports only when the field is known.
     /// Whether another JSX runtime compiles the module ([`jsx_elsewhere`]): a check whose
-    /// premise is partly the module's JSX ([`crate::Check::premise_outside_jsx`]) skips that
-    /// part.
+    /// premise is partly the module's JSX withholds a report base (main) never made there.
     pub fn jsx_elsewhere(&self) -> bool {
         self.shared.jsx_elsewhere(self.module, self.options)
     }
@@ -178,9 +183,11 @@ impl<'c> CheckCx<'c, '_> {
                 self.render_config().aliases.known().map(Vec::as_slice),
             )
             .resolved(self.options.host.redirects())
-            .jsx_elsewhere(self.shared.jsx_elsewhere(self.module, self.options))
+            // A React package's module: no pragma attested ignored (its `@jsx…` pragma stays
+            // base's reason, review 6 B7).
             .pragma_ignored(
-                self.render_config().pragma_ignored == solid_semantic::host::Known::Known(true),
+                self.render_config().pragma_ignored == solid_semantic::host::Known::Known(true)
+                    && !self.shared.jsx_elsewhere(self.module, self.options),
             )
         })
     }

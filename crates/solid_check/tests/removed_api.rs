@@ -1183,13 +1183,13 @@ fn a_context_s_provider() {
         ),
         // In a component, beside the Solid 2 form and `useContext`.
         (
-            "import { createContext, useContext } from \"solid-js\";\nconst Theme = createContext();\nfunction A() { return <Theme value=\"a\"><Theme.Provider value=\"b\" /></Theme>; }\nfunction B() { return useContext(Theme); }",
+            "import { createContext, useContext } from \"solid-js\";\nconst Theme = createContext();\nexport function A() { return <Theme value=\"a\"><Theme.Provider value=\"b\" /></Theme>; }\nfunction B() { return useContext(Theme); }",
             vec!["Theme.Provider"],
         ),
         // Review-a (twin `context-twin.jsx`: both throw): a `const` alias names the same
         // object, which has no `Provider` either.
         (
-            "import { createContext as make } from \"solid-js\";\nconst Theme = make(\"fallback\");\nconst Alias = Theme;\nconst Indirect = () => <Alias.Provider value=\"app\" />;",
+            "import { createContext as make } from \"solid-js\";\nconst Theme = make(\"fallback\");\nconst Alias = Theme;\nexport const Indirect = () => <Alias.Provider value=\"app\" />;",
             vec!["Alias.Provider"],
         ),
         (
@@ -1214,6 +1214,44 @@ fn a_context_s_provider() {
             && message.contains("<T value={…}>"),
         "{message}"
     );
+}
+
+/// Review 6 B10: the message says what Solid 2 lacks (no `Provider` to call), not when a
+/// throw comes: an argument may throw first (`Theme.Provider(stop())` throws `stop`'s error).
+/// Code no build runs (`if (false) …`) is not reported.
+#[test]
+fn a_provider_call_says_what_is_missing_and_dead_code_is_silent() {
+    let run = |source: &str| {
+        Run {
+            unused: true,
+            ..Run::default()
+        }
+        .go(source, solid_2_0_4)
+        .diagnostics
+    };
+    let argument = run(
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nfunction stop() { throw new Error(\"argument\"); }\ntry { Theme.Provider(stop()); } catch (error) { if (error.message !== \"argument\") throw error; }",
+    );
+    assert_eq!(argument.len(), 1);
+    assert!(
+        argument[0]
+            .message
+            .contains("no `Provider` function to call")
+            && !argument[0].message.contains("TypeError"),
+        "{}",
+        argument[0].message
+    );
+    // The direct call (the control).
+    assert_eq!(
+        run("import { createContext } from \"solid-js\";\nconst Theme = createContext();\nTheme.Provider({ value: 1 });").len(),
+        1
+    );
+    for source in [
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nif (false) Theme.Provider({ value: 1 });",
+        "import { createContext } from \"solid-js\";\nconst Theme = createContext();\nif (false) { let el = <Theme.Provider value={1} />; }",
+    ] {
+        assert!(run(source).is_empty(), "{source}");
+    }
 }
 
 #[test]

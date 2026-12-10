@@ -89,11 +89,6 @@ impl Check for NoUnassignedVars {
         "A `let`/`var` read but never assigned (always `undefined`); `ref={el}` counts as an assignment, as the compiler writes the element there"
     }
 
-    /// Review 3 F1: plain bindings; a `ref` counted as an assignment only keeps it silent.
-    fn premise_outside_jsx(&self) -> bool {
-        true
-    }
-
     fn needs(&self) -> Needs {
         Needs::JSX | Needs::COVERAGE | Needs::TYPES
     }

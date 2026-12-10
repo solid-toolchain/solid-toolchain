@@ -622,15 +622,6 @@ impl Host {
         pragma_ignored: false,
     };
 
-    /// This host, its JSX another runtime's where `elsewhere` (the project host's
-    /// [`crate::host::Host::jsx_elsewhere`]): not Solid's transform ([`Host::solid_jsx`]).
-    pub fn jsx_elsewhere(mut self, elsewhere: bool) -> Host {
-        if elsewhere {
-            self.solid_jsx = false;
-        }
-        self
-    }
-
     /// This host, its pragmas ignored where `ignored` ([`Host::pragma_ignored`]).
     pub fn pragma_ignored(mut self, ignored: bool) -> Host {
         self.pragma_ignored = ignored;

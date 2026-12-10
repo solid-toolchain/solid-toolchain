@@ -183,7 +183,9 @@ describe('projectRoot', () => {
         await requested(server);
       },
     );
-    expect(warnings).toHaveLength(1);
+    // The plugin's compile runs Solid's JSX transform, which outranks a nested manifest's
+    // React dependency (review 6 B7): reported before the edit and after it.
+    expect(warnings).toHaveLength(2);
   });
 
   it('leaves the modules alone when an edit moves no fact', async () => {
@@ -208,5 +210,58 @@ describe('projectRoot', () => {
       },
     );
     expect(warnings).toHaveLength(1);
+  });
+});
+
+// Review 6 B11: with a cross-module rule alone (no single-file lint), the transform still hands
+// the compile the root (`projectRoot`): the store checks the compile's session, whose program
+// facts say a page script writes `title`. A function written as `title` is reported only where
+// no code outside may write it.
+describe('projectRoot with cross-module rules alone', () => {
+  const ACCESSOR = 'solid/no-accessor-as-prop';
+  const TITLE_APP = `// @ts-nocheck
+import { render } from '@solidjs/web';
+render(() => <div id="label" title={() => 'Save'}>Save</div>, document.getElementById('root'));
+`;
+  const page = (script: string) =>
+    `<!doctype html><body><div id="root"></div>${script}</body>\n`;
+  const WRITER =
+    '<script>queueMicrotask(() => { document.getElementById("label").title = "Save"; });</script>';
+
+  async function reported(html: string) {
+    project = createProject('solid-project-facts-', {
+      'package.json': '{ "name": "app" }\n',
+      'index.html': html,
+      'src/App.jsx': TITLE_APP,
+    });
+    const server = await createServer({
+      configFile: false,
+      customLogger: createLogger('silent'),
+      root: project.root,
+      cacheDir: path.join(project.root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [solidPlugin({ checks: { [ACCESSOR]: 'warn' } })],
+    });
+    try {
+      await server.environments.client.transformRequest('/src/App.jsx');
+      const api = (server.config.plugins.find((plugin) => plugin.name === 'solid') as any).api
+        .project;
+      await api.settled();
+      return api
+        .diagnostics(path.join(project.root, 'src/App.jsx'))
+        .map((diagnostic: { code: string }) => diagnostic.code);
+    } finally {
+      await server.close();
+    }
+  }
+
+  it('honors a page that writes the attribute', async () => {
+    expect(await reported(page(WRITER))).toEqual([]);
+  });
+
+  it('reports where nothing else writes it', async () => {
+    expect(await reported(page(''))).toEqual([ACCESSOR]);
   });
 });

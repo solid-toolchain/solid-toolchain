@@ -3857,6 +3857,9 @@ export default manifest;`;
                 ...checkJsOption(compiler, id, lintConfigRoots),
               }
             : {}),
+          // A cross-module rule alone reads them too (the store checks the compile's session,
+          // its program facts from this root; review 6 B11).
+          ...(!lint && crossModuleRules ? { projectRoot } : {}),
         });
         const result = await nativeTransform(
           this,
@@ -3978,6 +3981,7 @@ export default manifest;`;
                     ...checkJsOption(compiler, id, lintConfigRoots),
                   }
                 : {}),
+              ...(!lint && crossModuleRules ? { projectRoot } : {}),
             }),
           ),
           code,

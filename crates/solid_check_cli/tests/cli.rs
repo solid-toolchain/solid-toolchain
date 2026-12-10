@@ -3019,13 +3019,16 @@ fn a_react_package_keeps_the_rules_outside_its_jsx() {
         })
         .collect();
     found.sort();
-    // The import of the removed name and the dead signal; neither the `classList` form, the
-    // destructured props nor the ARIA boolean (React's JSX).
+    // Base floor (review 6): a manifest naming React silences none of base's reports (the
+    // `classList` form, the destructured props); only the ARIA boolean, a report base never
+    // made, is withheld where another runtime may compile the JSX.
     assert_eq!(
         found,
         [
             "src/App.jsx:1:10 solid/removed-api",
             "src/App.jsx:3:8 solid/no-unused-signal",
+            "src/App.jsx:5:21 solid/no-destructure",
+            "src/App.jsx:5:40 solid/removed-api",
         ],
         "{out}"
     );
@@ -4267,7 +4270,8 @@ fn review_4_ancestors_decide_spellcheck_and_aria() {
 /// development build whoever compiles the module's JSX (Chrome with a React factory:
 /// `rt4/react-memo.mjs`), so `solid/no-write-in-pure-computation` runs in a React package's
 /// module, attested by a bare Vite config or `@vitejs/plugin-react`'s (which leaves the page
-/// and the entries as written); a React component's body is no Solid owner (`v2-react`).
+/// and the entries as written). A React manifest beside Solid's plugin (`v2-react`) keeps
+/// base's report (review 6 B7).
 #[test]
 fn a_write_in_a_memo_is_reported_in_a_react_package() {
     const MODULE: &str = "// @ts-nocheck\nimport { createSignal, createMemo } from \"solid-js\";\nconst [a, setA] = createSignal(0);\nconst m = createMemo(() => { setA(1); return a(); });\nexport const App = () => <p>{m()}</p>;\n";
@@ -4283,7 +4287,9 @@ fn a_write_in_a_memo_is_reported_in_a_react_package() {
         ("v1-reactnoplug", REACT, BARE, MODULE, 1),
         ("v1-reactplug", REACT, REACT_PLUGIN, MODULE, 1),
         ("v2-solid", SOLID, SOLID_PLUGIN, IN_COMPONENT, 1),
-        ("v2-react", REACT, SOLID_PLUGIN, IN_COMPONENT, 0),
+        // Base floor (review 6 B7): Solid's plugin compiles the JSX; a manifest naming React
+        // silences no report base makes.
+        ("v2-react", REACT, SOLID_PLUGIN, IN_COMPONENT, 1),
     ] {
         let dir = layout(
             &format!("r4-{name}"),
@@ -4400,7 +4406,9 @@ fn review_4_writers_refs_nesting_and_holders() {
             "w1-local",
             "{\"render\":{\"hydratable\":false}}",
             "// @ts-nocheck\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nexport const A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nexport const B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nexport const F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nexport const App = () => <main><A /><B /><F /></main>;\n",
-            &["4 no-accessor-as-prop", "5 event-handlers"][..],
+            // Review 6's directive: an object's `ref` key (a spread hands it to Solid) is a
+            // `ref` the program scan does not follow: anything may be written (base: silent).
+            &[][..],
         ),
         (
             "w1-C",
@@ -4417,9 +4425,11 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "w1-E",
             "{\"render\":{\"hydratable\":false}}",
-            // The query reaches `#a5` alone (review 5 FN1): the `<p>` carries no id.
+            // Review 6's directive: a query may reach any element (the literal id is no
+            // bound: ARIA element reflection, an ancestor's style), so nothing new is reported
+            // (base: silent).
             "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const G = () => <p title={h} />;\n",
-            &["5 no-accessor-as-prop"][..],
+            &[][..],
         ),
         (
             "w1-control",
@@ -5110,9 +5120,17 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     destructured.sort_unstable();
+    // Base floor (review 6): base reports the destructured props wherever they are; a
+    // manifest naming React withholds only the reports base never made.
     assert_eq!(
         destructured,
-        ["app/src/a.jsx", "mixed/src/a.jsx", "site/src/pragma.jsx"],
+        [
+            "app/src/a.jsx",
+            "mixed/src/a.jsx",
+            "site/src/a.jsx",
+            "site/src/pragma.jsx",
+            "site/src/state.jsx"
+        ],
         "{stdout}"
     );
     let mut paths: Vec<&str> = reported["files"]
@@ -5238,8 +5256,8 @@ fn root_facts_match_the_compilers_project_root() {
 /// reported unless code outside the element may write it after Solid does. B1: another
 /// module's `ref` handing its element to a prop's function, which walks to the sibling
 /// (destructured `nextElementSibling`). B2: the children handed to a component under another
-/// prop. B3: the checked module's own import landing outside the root on project code. FN1: a
-/// write through `getElementById` of another id reaches that element alone.
+/// prop. B3: the checked module's own import landing outside the root on project code. A
+/// query of any id may reach any element (review 6).
 #[test]
 fn outside_writers_of_a_function_title() {
     const RULE: &str = "solid/no-accessor-as-prop";
@@ -5258,9 +5276,10 @@ fn outside_writers_of_a_function_title() {
             "// @ts-nocheck\nimport {{ render }} from '@solidjs/web';\n{before}\nrender(() => {jsx}, document.getElementById('root'));\n"
         )
     };
-    // FN1.
+    // FN1 is withdrawn (review 6 B5 and its directive): a query may reach any element (ARIA
+    // element reflection, an ancestor's style), whatever id it spells. Base is silent.
     let banner = app("document.getElementById('banner').title = 'Status';", TITLE);
-    assert!(case("r5-fn1", "", &[("src/App.jsx", &banner)]));
+    assert!(!case("r5-fn1", "", &[("src/App.jsx", &banner)]));
     let same = app("document.getElementById('label').title = 'Save';", TITLE);
     assert!(!case("r5-fn1-same", "", &[("src/App.jsx", &same)]));
     let walked = app(
@@ -5309,11 +5328,13 @@ fn outside_writers_of_a_function_title() {
             &labeler("<Labeler target={props.children} />")
         )]
     ));
-    assert!(case(
-        "r5-b2-control",
-        "",
-        &[("src/App.jsx", &labeler("<Card>{props.children}</Card>"))]
-    ));
+    // The control holds no `Labeler`: a write of `title` anywhere in the program, or a read
+    // of an event's `target`, withholds every new `title` report (review 6's directive).
+    let card = app(
+        "const Card = (props) => <section>{props.children}</section>;\nconst Layout = (props) => <Card>{props.children}</Card>;",
+        &format!("<Layout>{TITLE}</Layout>"),
+    );
+    assert!(case("r5-b2-control", "", &[("src/App.jsx", &card)]));
     // B3: the root is `app/`; the import lands beside it, on project code.
     let outside = app("import { label } from '../../shared.js';\nlabel();", TITLE);
     let shared = "export function label() { queueMicrotask(() => { document.getElementById('label').title = 'Save'; }); }\n";
@@ -5336,4 +5357,140 @@ fn outside_writers_of_a_function_title() {
             ("shared.js", shared)
         ]
     ));
+}
+
+/// A minimal installed `@solidjs/web` 2.0.4 (the review 6 probes'): its entry exports what the
+/// probes import, and no server-function helper (`valid-use-server`'s namespace rows).
+const SOLID_WEB_MANIFEST: (&str, &str) = (
+    "node_modules/@solidjs/web/package.json",
+    r#"{ "name": "@solidjs/web", "version": "2.0.4", "type": "module", "exports": { ".": "./dist/web.js" } }"#,
+);
+const SOLID_WEB_MODULE: (&str, &str) = (
+    "node_modules/@solidjs/web/dist/web.js",
+    "export function render() {}\nexport function hydrate() {}\nexport const isServer = false;\nexport function Portal() {}\nexport function Dynamic() {}\n",
+);
+
+/// Review 6's probes (`tests/review6.json`, from the reviewer's generator, each a project
+/// with the page `#banner`/`#root`, hydration off): the seven rules' rows on this branch. The
+/// blockers' lost reports (B1, B2, B3, B7, B8) are base's rows exactly (checked against the
+/// base binary at 7a2402433: the base floor); the new reports' false positives (B4, B5, B6,
+/// B11's page writer) are gone; B9's `only={label}` is reported (ordinary JavaScript: no
+/// `toString` replaced); B10's rows say what Solid 2 lacks and `provider-dead` is silent.
+/// A `pad` entry grows a file to that many bytes with a comment (an oversized file, unread).
+#[test]
+fn review_6_probes() {
+    // B1 (a disjoint write, a read, an unread file, a foreign `ref`), B2 (a literal spread, a
+    // `ref`, an unknown spread), B3 (JSX whitespace), B7 (a nested React manifest), B8 (an
+    // unknown SSR font attribute).
+    const BASE_FLOOR: [&str; 17] = [
+        "accessor-disjoint-query",
+        "autocorrect-editable-disjoint",
+        "event-unrelated-query",
+        "readonly-id-query",
+        "unread-unrelated-source",
+        "autocorrect-foreign-ref",
+        "three-disjoint-reports",
+        "event-literal-spread",
+        "event-ref",
+        "accessor-ref",
+        "accessor-unknown-spread",
+        "accessor-text-gate",
+        "accessor-text-gate-tab",
+        "react-package-autocorrect",
+        "react-package-event",
+        "react-package-style",
+        "nesting-unrelated-font",
+    ];
+    let probes: serde_json::Value = serde_json::from_str(include_str!("review6.json")).unwrap();
+    let rules = [
+        "style-prop",
+        "no-boolean-enumerated-attribute",
+        "event-handlers",
+        "no-accessor-as-prop",
+        "removed-api",
+        "valid-use-server",
+        "validate-jsx-nesting",
+    ];
+    let mut wrong = Vec::new();
+    for (name, probe) in probes.as_object().unwrap() {
+        let mut files: Vec<(String, String)> = probe["files"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, text)| (path.clone(), text.as_str().unwrap().to_owned()))
+            .collect();
+        for (path, size) in probe["pad"].as_object().unwrap() {
+            let size = size.as_u64().unwrap() as usize;
+            let file = files.iter_mut().find(|(file, _)| file == path).unwrap();
+            let body = size - file.1.len() - 4;
+            file.1 = format!("{}/*{}*/", file.1, " ".repeat(body));
+            assert_eq!(file.1.len(), size);
+        }
+        let mut all: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        all.extend([
+            GIT,
+            SOLID_2_MANIFEST,
+            SOLID_2_MODULE,
+            SOLID_WEB_MANIFEST,
+            SOLID_WEB_MODULE,
+        ]);
+        let dir = layout(&format!("r6-{name}"), &all);
+        let mut args = vec!["--no-cache", "--format", "json"];
+        let flags: Vec<String> = rules
+            .iter()
+            .map(|rule| format!("solid/{rule}=warn"))
+            .collect();
+        for flag in &flags {
+            args.extend(["--rule", flag.as_str()]);
+        }
+        let (_, out, err) = run(&dir, &args);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{name}: {out}\n{err}"));
+        let mut rows: Vec<String> = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|file| {
+                file["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|diagnostic| {
+                        format!(
+                            "{}:{} {}",
+                            file["path"].as_str().unwrap(),
+                            diagnostic["line"],
+                            diagnostic["rule"]
+                                .as_str()
+                                .unwrap()
+                                .trim_start_matches("solid/")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        rows.sort();
+        let expected: Vec<String> = probe["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_str().unwrap().to_owned())
+            .collect();
+        if rows != expected {
+            wrong.push(format!("{name}: {rows:?} != {expected:?}"));
+        }
+        // The base floor: the lost-report probes give base's rows (recorded from the base
+        // binary), every one of them.
+        if BASE_FLOOR.contains(&name.as_str()) && serde_json::json!(rows) != probe["base"] {
+            wrong.push(format!(
+                "{name} (base floor): {rows:?} != {}",
+                probe["base"]
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -120,13 +120,11 @@ pub mod flags {
     pub const CATCHES: u8 = 16;
     /// A read of a global the builds may not hold alike ([`super::SHARED_GLOBALS`]).
     pub const GLOBAL: u8 = 32;
-    /// The module may reach an element it did not render, or replace a subtree: a member
-    /// that walks or queries the DOM or writes a subtree ([`super::DOM_REACH`]), or `document`
-    /// read but for a member that reaches no element ([`super::DOCUMENT_ALONE`]), or a JSX
-    /// `ref` handing its element to an import or a global; in a module that does not parse,
-    /// any of those names or `ref` in its text. Its code
-    /// (a `ref`, an effect, `onSettled`) may then write any element's attribute after Solid
-    /// does (review 4 B1).
+    /// The module's code may write an attribute of any element, under a name no token spells
+    /// or reaching an element it was not handed (the walk's list, [`super::DOM_MEMBERS`] and
+    /// the rest of `ModuleWalk`'s documentation); a module the scan does not read, too. Code
+    /// that writes an attribute by a name it spells adds that name to
+    /// [`super::ModuleScan::names`] instead.
     pub const DOM: u8 = 64;
     /// A relative import lands outside the scan on project code (not a package's): the
     /// host's fact for [`DOM`], kept apart from the module's own text so a host checking the
@@ -152,12 +150,12 @@ pub struct ProgramScan {
     /// The ids the pages' elements carry, sorted (a mount point named by id is a page's
     /// element, whose ancestors are the page's).
     pub page_ids: Vec<Box<str>>,
-    /// The ids each module's code reaches an element by and writes it through, and nothing
-    /// else ([`ModuleScan::ids`]: `document.getElementById("banner").title = …`), by module
-    /// path, sorted; a module with none is not listed (review 5 FN1).
-    pub module_ids: Vec<(Box<str>, Vec<Box<str>>)>,
+    /// The names each module's code writes as a member or an attribute
+    /// ([`ModuleScan::names`], [`normal_name`]d), by module path, sorted; a module with none
+    /// is not listed.
+    pub module_names: Vec<(Box<str>, Vec<Box<str>>)>,
     /// The same of the pages' inline scripts.
-    pub page_reached: Vec<Box<str>>,
+    pub page_names: Vec<Box<str>>,
 }
 
 impl ProgramScan {
@@ -214,26 +212,24 @@ impl ProgramScan {
         landing
     }
 
-    /// Whether code the checked module (`path`, its own ids `own`) does not hold reaches an
-    /// element by the id `id` ([`ProgramScan::module_ids`], [`ProgramScan::page_reached`]),
-    /// or the module itself does.
-    pub fn reaches_id(&self, path: Option<&str>, own: &[Box<str>], id: &str) -> bool {
-        own.iter().any(|known| &**known == id)
-            || self.page_reached.iter().any(|known| &**known == id)
-            || self
-                .module_ids
-                .iter()
-                .filter(|(module, _)| Some(&**module) != path)
-                .any(|(_, ids)| ids.iter().any(|known| &**known == id))
-    }
-
-    /// Whether any code but the checked module's reaches an element by an id.
-    pub fn reaches_ids(&self, path: Option<&str>) -> bool {
-        !self.page_reached.is_empty()
-            || self
-                .module_ids
-                .iter()
-                .any(|(module, _)| Some(&**module) != path)
+    /// The names the program writes but the checked module (`path`), whose own the host
+    /// reads from its text: the pages' scripts' and every other module's, sorted, without
+    /// repeats.
+    pub fn names_without(&self, path: Option<&str>) -> Vec<Box<str>> {
+        let mut names: Vec<Box<str>> = self
+            .page_names
+            .iter()
+            .chain(
+                self.module_names
+                    .iter()
+                    .filter(|(module, _)| Some(&**module) != path)
+                    .flat_map(|(_, names)| names.iter()),
+            )
+            .cloned()
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// Whether some page's element carries the id `id`.
@@ -288,11 +284,10 @@ pub struct ModuleScan {
     pub specifiers: Vec<String>,
     /// Whether it parsed.
     pub parsed: bool,
-    /// The ids its code reaches an element by and writes that element only, sorted
-    /// ([`ProgramScan::module_ids`]): `document.getElementById("x")` whose result is the
-    /// object of a member that reaches no other element (`.title = …`, `.setAttribute(…)`).
-    /// Any other use of such a query is [`flags::DOM`] (review 5 FN1).
-    pub ids: Vec<String>,
+    /// The names its code writes as a member or an attribute ([`normal_name`]d, sorted,
+    /// without repeats; `ModuleWalk`): code that writes no other name and is not
+    /// [`flags::DOM`] writes no other attribute.
+    pub names: Vec<String>,
 }
 
 /// A source module's [`flags`] and the modules it loads, from its text (the tokens) and its
@@ -335,23 +330,13 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
     }
     let allocator = oxc_allocator::Allocator::default();
     let Ok(module) = solid_syntax::parse_source(&allocator, text, source_type) else {
-        // Unread: anything may hold.
+        // Unread (a module another dialect writes, `.tsrx`, too): anything may hold.
         let (specifiers, _) = specifiers(text);
-        // What reaches the DOM, by its tokens (a module another dialect writes: `.tsrx`).
-        let dom = if DOM_REACH
-            .iter()
-            .chain(["document", "ref"].iter())
-            .any(|token| text.contains(token))
-        {
-            flags::DOM
-        } else {
-            0
-        };
         return ModuleScan {
-            flags: found | (flags::UNREAD & !flags::DOM) | dom,
+            flags: found | flags::UNREAD,
             specifiers: specifiers.into_iter().map(str::to_owned).collect(),
             parsed: false,
-            ids: Vec::new(),
+            names: Vec::new(),
         };
     };
     let scoping = oxc_semantic::SemanticBuilder::new()
@@ -366,14 +351,11 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
     if walk.specifiers.iter().any(|specifier| !quiet(specifier)) {
         found |= flags::BUILD;
     }
-    let mut ids = walk.ids;
-    ids.sort_unstable();
-    ids.dedup();
     ModuleScan {
         flags: found,
         specifiers: walk.specifiers,
         parsed: true,
-        ids,
+        names: sorted_names(walk.names),
     }
 }
 
@@ -473,22 +455,35 @@ fn same_env_key(key: &str) -> bool {
     matches!(key, "DEV" | "PROD" | "MODE" | "BASE_URL") || key.starts_with("VITE_")
 }
 
-/// The members through which code reaches an element it was not handed, or replaces a
-/// subtree ([`flags::DOM`]).
-pub const DOM_REACH: [&str; 38] = [
+/// The members through which code reaches an element it was not handed (a query, a
+/// traversal, an event's target, a form's controls, ARIA's element reflection), replaces or
+/// moves a subtree, writes an attribute by a node of its own, or writes a property under a
+/// name no token spells ([`flags::DOM`]): any read of one, by any receiver, in any spelling a
+/// token names (`x.form`, `x["querySelector"]`, `const { children } = x`). A member named
+/// `…Element` or `…Elements` is one too ([`dom_member`]). The list is deliberately wide: a
+/// name here only withholds the reports that need [`flags::DOM`] unset (review 6's directive).
+pub const DOM_MEMBERS: [&str; 117] = [
+    // Traversal.
     "children",
     "childNodes",
     "firstChild",
     "lastChild",
-    "firstElementChild",
-    "lastElementChild",
     "nextSibling",
     "previousSibling",
-    "nextElementSibling",
-    "previousElementSibling",
-    "parentElement",
     "parentNode",
     "offsetParent",
+    "getRootNode",
+    "ownerDocument",
+    "shadowRoot",
+    "host",
+    "assignedNodes",
+    "assignedSlot",
+    "contentDocument",
+    "contentWindow",
+    "frames",
+    "opener",
+    "defaultView",
+    // Queries.
     "querySelector",
     "querySelectorAll",
     "getElementById",
@@ -497,29 +492,212 @@ pub const DOM_REACH: [&str; 38] = [
     "getElementsByTagNameNS",
     "getElementsByName",
     "closest",
-    "elementFromPoint",
     "elementsFromPoint",
-    "getRootNode",
-    "ownerDocument",
-    "shadowRoot",
-    "activeElement",
-    "document",
-    "contentDocument",
+    "caretPositionFromPoint",
+    "caretRangeFromPoint",
+    "createTreeWalker",
+    "createNodeIterator",
+    "evaluate",
+    "getSelection",
+    "getRangeAt",
+    "anchorNode",
+    "focusNode",
+    "startContainer",
+    "endContainer",
+    "commonAncestorContainer",
+    "all",
+    "body",
+    "head",
+    "forms",
+    "images",
+    "links",
+    "anchors",
+    "embeds",
+    "plugins",
+    "scripts",
+    "styleSheets",
+    "adoptedStyleSheets",
+    "insertRule",
+    // A form's, a table's, a select's, a label's elements.
+    "form",
+    "elements",
+    "labels",
+    "control",
+    "list",
+    "options",
+    "selectedOptions",
+    "rows",
+    "cells",
+    "tBodies",
+    "areas",
+    // An event's nodes.
+    "target",
+    "currentTarget",
+    "relatedTarget",
+    "srcElement",
+    "composedPath",
+    "explicitOriginalTarget",
+    "originalTarget",
+    // Subtrees replaced, moved or removed.
     "innerHTML",
     "outerHTML",
     "textContent",
     "innerText",
     "outerText",
+    "nodeValue",
     "replaceChildren",
     "replaceWith",
+    "replaceChild",
+    "removeChild",
+    "remove",
+    "appendChild",
+    "append",
+    "prepend",
+    "insertBefore",
+    "before",
+    "after",
     "insertAdjacentHTML",
+    "insertAdjacentText",
+    "moveBefore",
     "setHTMLUnsafe",
+    "setHTML",
+    "adoptNode",
+    "importNode",
+    "cloneNode",
+    "attachShadow",
+    "write",
+    "writeln",
+    "execCommand",
+    "designMode",
+    // An attribute written by a node of its own.
+    "attributes",
+    "getAttributeNode",
+    "getAttributeNodeNS",
+    "setAttributeNode",
+    "setAttributeNodeNS",
+    "removeAttributeNode",
+    "setNamedItem",
+    "setNamedItemNS",
+    "removeNamedItem",
+    "removeNamedItemNS",
+    // A property written under a name no token spells.
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+    "__defineSetter__",
+    "__proto__",
 ];
 
-/// The members of `document` that reach no element of the page (or only through a member
-/// [`DOM_REACH`] names): `document.title`, `document.addEventListener(…)`,
-/// `document.documentElement.classList`, ...
-pub const DOCUMENT_ALONE: [&str; 24] = [
+/// Whether a member named `name` is one [`DOM_MEMBERS`] lists, or names an element
+/// (`…Element`, `…Elements`: `firstElementChild`, `activeElement`, `ariaLabelledByElements`,
+/// `commandForElement`, `createElement`).
+fn dom_member(name: &str) -> bool {
+    DOM_MEMBERS.contains(&name)
+        || name.ends_with("Element")
+        || name.ends_with("Elements")
+        || name.ends_with("ElementChild")
+        || name.ends_with("ElementSibling")
+}
+
+/// The DOM's attribute writers by name, with the argument that names the attribute: a call
+/// whose name is a string the module spells writes that attribute alone ([`written`]); any
+/// other use is [`flags::DOM`].
+const ATTRIBUTE_WRITERS: [(&str, usize); 6] = [
+    ("setAttribute", 0),
+    ("toggleAttribute", 0),
+    ("removeAttribute", 0),
+    ("setAttributeNS", 1),
+    ("removeAttributeNS", 1),
+    ("animate", usize::MAX),
+];
+
+/// The members whose call or read writes an attribute of the element under another name:
+/// a dialog's or a popover's state (`open`; a modal dialog makes everything else inert), a
+/// style (`style`, `classList`, `dataset`: the attributes `style`, `class`, `data-*`).
+const WRITES_AS: [(&str, &str); 11] = [
+    ("show", "open"),
+    ("showModal", "open"),
+    ("close", "open"),
+    ("requestClose", "open"),
+    ("showPopover", "open"),
+    ("hidePopover", "open"),
+    ("togglePopover", "open"),
+    ("style", "style"),
+    ("classList", "class"),
+    ("className", "class"),
+    ("dataset", "dataset"),
+];
+
+/// The globals whose members are the window's or the document's: read only as the object of a
+/// member [`GLOBAL_SAFE`] (or, for `document`, [`DOCUMENT_ALONE`]) names, else
+/// [`flags::DOM`] (`window.label` is the element of that id; `window["doc" + "ument"]`).
+const GLOBAL_OBJECTS: [&str; 9] = [
+    "window",
+    "self",
+    "globalThis",
+    "global",
+    "top",
+    "parent",
+    "frames",
+    "opener",
+    "document",
+];
+
+/// The browser's globals a module may read that hand out no element (beyond
+/// [`SHARED_GLOBALS`]; `Function`, `Reflect` and `eval` aside): any other name the module
+/// does not bind may be an element's id (`label.title = …`), and is [`flags::DOM`].
+const GLOBAL_SAFE: [&str; 44] = [
+    "navigator",
+    "location",
+    "history",
+    "localStorage",
+    "sessionStorage",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    "requestIdleCallback",
+    "cancelIdleCallback",
+    "matchMedia",
+    "getComputedStyle",
+    "alert",
+    "confirm",
+    "prompt",
+    "innerWidth",
+    "innerHeight",
+    "outerWidth",
+    "outerHeight",
+    "devicePixelRatio",
+    "scrollX",
+    "scrollY",
+    "screen",
+    "performance",
+    "crypto",
+    "indexedDB",
+    "caches",
+    "addEventListener",
+    "removeEventListener",
+    "dispatchEvent",
+    "Event",
+    "CustomEvent",
+    "MutationObserver",
+    "IntersectionObserver",
+    "ResizeObserver",
+    "WebSocket",
+    "Worker",
+    "BroadcastChannel",
+    "MessageChannel",
+    "EventSource",
+    "XMLHttpRequest",
+    "AbortController",
+    "scrollTo",
+    "scrollBy",
+    "process",
+];
+
+/// The members of `document` that reach no element of the page: `document.title`,
+/// `document.addEventListener(…)`, `document.createElement(…)` (a new element; attaching it
+/// is [`DOM_MEMBERS`]'s).
+pub const DOCUMENT_ALONE: [&str; 18] = [
     "title",
     "cookie",
     "addEventListener",
@@ -532,27 +710,33 @@ pub const DOCUMENT_ALONE: [&str; 24] = [
     "URL",
     "documentURI",
     "location",
-    "documentElement",
-    "body",
-    "head",
-    "createElement",
-    "createElementNS",
     "createTextNode",
     "createDocumentFragment",
     "createComment",
     "fonts",
     "hasFocus",
     "startViewTransition",
-    "defaultView",
 ];
 
-/// The DOM properties that write a mark: `spellcheck` ([`flags::SPELLCHECK`]); `hidden`,
-/// `inert`, `ariaHidden` ([`flags::HIDES`]).
-pub const MARK_PROPERTIES: [(&str, u8); 4] = [
+/// The written names ([`ModuleScan::names`], normalized: [`normal_name`]) that write a mark
+/// on an element around a mount point: `spellcheck` and what decides whether a field checks
+/// its spelling ([`flags::SPELLCHECK`]); what hides a subtree ([`flags::HIDES`]).
+const MARK_NAMES: [(&str, u8); 15] = [
     ("spellcheck", flags::SPELLCHECK),
+    ("disabled", flags::SPELLCHECK),
+    ("readonly", flags::SPELLCHECK),
+    ("contenteditable", flags::SPELLCHECK),
+    ("type", flags::SPELLCHECK),
     ("hidden", flags::HIDES),
     ("inert", flags::HIDES),
-    ("ariaHidden", flags::HIDES),
+    ("ariahidden", flags::HIDES),
+    ("style", flags::HIDES),
+    ("class", flags::HIDES),
+    ("open", flags::HIDES),
+    ("popover", flags::HIDES),
+    ("display", flags::HIDES),
+    ("visibility", flags::HIDES),
+    ("dataset", flags::HIDES),
 ];
 
 /// The mark an attribute name writes (ASCII case-insensitive, as HTML reads it).
@@ -569,423 +753,28 @@ pub fn attribute_mark(name: &str) -> u8 {
     }
 }
 
-/// `ariaPressed`, `ariaHidden`, ...: an element's reflected ARIA property.
-fn aria_property(key: &str) -> bool {
-    key.strip_prefix("aria")
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
-}
-
-/// The members of an element that read or write that element alone (its attributes, its own
-/// state): a query's element ([`ModuleWalk::id_query`]) written through one of them reaches
-/// no other (review 5 FN1). ARIA's reflected properties (`ariaPressed`, ...) too.
-const ELEMENT_LOCAL: [&str; 30] = [
-    "setAttribute",
-    "removeAttribute",
-    "toggleAttribute",
-    "setAttributeNS",
-    "removeAttributeNS",
-    "getAttribute",
-    "hasAttribute",
-    "title",
-    "className",
-    "classList",
-    "style",
-    "dataset",
-    "lang",
-    "dir",
-    "tabIndex",
-    "value",
-    "checked",
-    "disabled",
-    "placeholder",
-    "src",
-    "href",
-    "alt",
-    "hidden",
-    "inert",
-    "spellcheck",
-    "draggable",
-    "translate",
-    "contentEditable",
-    "autocorrect",
-    "autocapitalize",
-];
-
-/// The value imports of Solid's `createSignal` and `createOptimistic` (`solid-js`).
-fn signal_imports(program: &oxc_ast::ast::Program<'_>) -> Vec<oxc_semantic::SymbolId> {
-    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
-    let mut found = Vec::new();
-    for statement in &program.body {
-        let Statement::ImportDeclaration(import) = statement else {
-            continue;
-        };
-        if import.import_kind.is_type() || import.source.value.as_str() != Some("solid-js") {
-            continue;
-        }
-        for specifier in import.specifiers.iter().flatten() {
-            if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
-                && !named.import_kind.is_type()
-                && matches!(
-                    named.imported.name().as_str(),
-                    "createSignal" | "createOptimistic"
-                )
-                && let Some(symbol) = named.local.symbol_id.get()
-            {
-                found.push(symbol);
-            }
-        }
-    }
-    found
-}
-
-/// The walk before [`ModuleWalk`]'s: the module's local functions, Solid's signals destructured
-/// in a `const`, and its exported bindings ([`Flows`]).
-struct Declared<'d, 's> {
-    scoping: &'s oxc_semantic::Scoping,
-    flows: &'d mut Flows,
-    signal_imports: Vec<oxc_semantic::SymbolId>,
-}
-
-/// A function's parameters (`None` for a pattern or a rest element) and whether it may return
-/// a value.
-fn signature(
-    params: &oxc_ast::ast::FormalParameters<'_>,
-    body: Option<&oxc_ast::ast::FunctionBody<'_>>,
-    expression: bool,
-) -> (Vec<Option<oxc_semantic::SymbolId>>, bool) {
-    struct Returns(bool);
-    impl<'a> oxc_ast_visit::Visit<'a> for Returns {
-        fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
-            self.0 |= statement.argument.is_some();
-        }
-        // A nested function's `return` is its own.
-        fn visit_function(
-            &mut self,
-            _: &oxc_ast::ast::Function<'a>,
-            _: oxc_syntax::scope::ScopeFlags,
-        ) {
-        }
-        fn visit_arrow_function_expression(
-            &mut self,
-            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-        ) {
-        }
-    }
-    let mut parameters: Vec<Option<oxc_semantic::SymbolId>> = params
-        .items
-        .iter()
-        .map(|item| match &item.pattern {
-            oxc_ast::ast::BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
-                id.symbol_id.get()
-            }
-            _ => None,
-        })
+/// A written name as [`ModuleScan::names`] keeps it, so a property and the attribute it
+/// reflects meet: ASCII-lowercased, `-` dropped (`ariaPressed` and `aria-pressed`,
+/// `tabIndex` and `tabindex`); `htmlFor` is `for`.
+pub fn normal_name(name: &str) -> String {
+    let normal: String = name
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_lowercase())
         .collect();
-    if params.rest.is_some() {
-        parameters.push(None);
-    }
-    let returns = expression
-        || body.is_some_and(|body| {
-            let mut returns = Returns(false);
-            oxc_ast_visit::Visit::visit_function_body(&mut returns, body);
-            returns.0
-        });
-    (parameters, returns)
-}
-
-impl<'a> oxc_ast_visit::Visit<'a> for Declared<'_, '_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_function(
-        &mut self,
-        function: &oxc_ast::ast::Function<'a>,
-        flags: oxc_syntax::scope::ScopeFlags,
-    ) {
-        if function.is_declaration()
-            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
-            && !self.scoping.symbol_is_mutated(symbol)
-            && !function.r#async
-            && !function.generator
-        {
-            self.flows.functions.insert(
-                symbol,
-                signature(&function.params, function.body.as_deref(), false),
-            );
-        }
-        oxc_ast_visit::walk::walk_function(self, function, flags);
-    }
-
-    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
-        if declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const {
-            for declarator in &declaration.declarations {
-                self.constant(declarator);
-            }
-        } else if matches!(
-            declaration.kind,
-            oxc_ast::ast::VariableDeclarationKind::Let | oxc_ast::ast::VariableDeclarationKind::Var
-        ) {
-            for declarator in &declaration.declarations {
-                if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id
-                    && let Some(symbol) = id.symbol_id.get()
-                {
-                    let unset = declarator.init.as_ref().is_none_or(|init| {
-                        matches!(
-                            init.without_parentheses().get_inner_expression(),
-                            Expression::NullLiteral(_)
-                        ) || matches!(init.without_parentheses().get_inner_expression(),
-                        Expression::Identifier(undefined) if undefined.name == "undefined"
-                            && undefined.reference_id.get().is_none_or(|reference| {
-                                self.scoping.get_reference(reference).symbol_id().is_none()
-                            }))
-                    });
-                    if unset {
-                        self.flows.unset.insert(symbol);
-                    } else {
-                        self.flows.set.insert(symbol);
-                    }
-                }
-            }
-        }
-        oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
-    }
-
-    fn visit_export_declaration(&mut self, export: &oxc_ast::ast::ExportDeclaration<'a>) {
-        struct Bound<'b>(&'b mut rustc_hash::FxHashSet<oxc_semantic::SymbolId>);
-        impl<'a> oxc_ast_visit::Visit<'a> for Bound<'_> {
-            fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
-                self.0.extend(id.symbol_id.get());
-            }
-            // Only the declared names: not a function's parameters or body.
-            fn visit_function(
-                &mut self,
-                function: &oxc_ast::ast::Function<'a>,
-                _: oxc_syntax::scope::ScopeFlags,
-            ) {
-                if let Some(id) = &function.id {
-                    self.0.extend(id.symbol_id.get());
-                }
-            }
-            fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
-                if let Some(id) = &class.id {
-                    self.0.extend(id.symbol_id.get());
-                }
-            }
-            fn visit_expression(&mut self, _: &Expression<'a>) {}
-        }
-        oxc_ast_visit::Visit::visit_declaration(
-            &mut Bound(&mut self.flows.exported),
-            &export.declaration,
-        );
-        oxc_ast_visit::walk::walk_export_declaration(self, export);
-    }
-
-    fn visit_export_specifier(&mut self, specifier: &oxc_ast::ast::ExportSpecifier<'a>) {
-        if let oxc_ast::ast::ModuleExportName::IdentifierReference(identifier) = &specifier.local
-            && let Some(symbol) = identifier
-                .reference_id
-                .get()
-                .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-        {
-            self.flows.exported.insert(symbol);
-        }
-        oxc_ast_visit::walk::walk_export_specifier(self, specifier);
+    match normal.as_str() {
+        "htmlfor" => "for".to_owned(),
+        "classname" => "class".to_owned(),
+        _ => normal,
     }
 }
 
-impl Declared<'_, '_> {
-    /// A `const` declarator: a local function, or a signal of Solid's destructured.
-    fn constant(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'_>) {
-        use oxc_ast::ast::{ArrayPatternElement, ArrowFunctionBody, BindingPattern};
-        if let Some(init) = &declarator.init {
-            match (
-                &declarator.id,
-                init.without_parentheses().get_inner_expression(),
-            ) {
-                (
-                    BindingPattern::BindingIdentifier(id),
-                    Expression::ArrowFunctionExpression(arrow),
-                ) if !arrow.r#async => {
-                    if let Some(symbol) = id.symbol_id.get() {
-                        let signature = match &arrow.body {
-                            ArrowFunctionBody::FunctionBody(body) => {
-                                signature(&arrow.params, Some(body), false)
-                            }
-                            _ => signature(&arrow.params, None, true),
-                        };
-                        self.flows.functions.insert(symbol, signature);
-                    }
-                }
-                (
-                    BindingPattern::BindingIdentifier(id),
-                    Expression::FunctionExpression(function),
-                ) if !function.r#async && !function.generator => {
-                    if let Some(symbol) = id.symbol_id.get() {
-                        self.flows.functions.insert(
-                            symbol,
-                            signature(&function.params, function.body.as_deref(), false),
-                        );
-                    }
-                }
-                (
-                    BindingPattern::BindingIdentifier(id),
-                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_),
-                ) => {
-                    self.flows.containers.extend(id.symbol_id.get());
-                }
-                (BindingPattern::ArrayPattern(pattern), Expression::CallExpression(call))
-                    if pattern.rest.is_none() =>
-                {
-                    let solid = matches!(call.callee.without_parentheses(),
-                        Expression::Identifier(callee) if callee.reference_id.get().and_then(|reference| {
-                            self.scoping.get_reference(reference).symbol_id()
-                        }).is_some_and(|symbol| self.signal_imports.contains(&symbol)));
-                    let binding = |index: usize| match pattern.elements.get(index) {
-                        Some(ArrayPatternElement::BindingIdentifier(id)) => id.symbol_id.get(),
-                        _ => None,
-                    };
-                    if solid && let (Some(getter), Some(setter)) = (binding(0), binding(1)) {
-                        self.flows.signals.insert(setter, getter);
-                        let value = call.arguments.first().is_none_or(|argument| {
-                            matches!(
-                                argument.as_expression().map(|e| e.without_parentheses()),
-                                Some(
-                                    Expression::NullLiteral(_)
-                                        | Expression::BooleanLiteral(_)
-                                        | Expression::NumericLiteral(_)
-                                        | Expression::StringLiteral(_)
-                                        | Expression::ObjectExpression(_)
-                                        | Expression::ArrayExpression(_)
-                                )
-                            )
-                        });
-                        if value {
-                            self.flows.value_getters.insert(getter);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// [`scan_module`]'s walk of the syntax tree.
-struct ModuleWalk<'s> {
-    scoping: &'s oxc_semantic::Scoping,
-    flags: u8,
-    specifiers: Vec<String>,
-    /// The module's imports of Solid's `render` and `hydrate` (`@solidjs/web`, `solid-js/web`):
-    /// a container queried in place for one is handed to Solid ([`ModuleWalk::mount_container`]).
-    mounts: Vec<oxc_semantic::SymbolId>,
-    /// [`ModuleScan::ids`].
-    ids: Vec<String>,
-    /// What the module's code does with each binding, for the `ref`s ([`Flows`]).
-    flows: Flows,
-    /// The `ref` values the walk met, each to be proven kept among the module's code
-    /// ([`ModuleWalk::finish`]).
-    roots: Vec<Root>,
-}
-
-/// Where a `ref` puts its element (review 5 B1): code the walk reads, whose every use of the
-/// element must keep it here ([`Flows::escapes`]).
-#[derive(Clone, Copy, Debug)]
-enum Root {
-    /// A binding that holds the element: a `let`/`var` the `ref` assigns, a function's first
-    /// parameter the `ref` calls it with.
-    Holder(oxc_semantic::SymbolId),
-    /// A proven signal's setter the `ref` calls: the getter holds the element, and the setter
-    /// is only ever called with a value (an updater function would receive the element).
-    Setter {
-        setter: oxc_semantic::SymbolId,
-        getter: oxc_semantic::SymbolId,
-    },
-    /// Nothing holds it: a function with no parameter.
-    Nothing,
-    /// Code the walk does not read may receive it.
-    Escapes,
-}
-
-/// What the module's code does with its bindings, read in one walk ([`ModuleWalk`]): the read
-/// references in a place that keeps a value here (a test, `!`, `typeof`, a comparison, the
-/// left of `&&`, a discarded value; [`Flows::kept`]) or that reads a member of it
-/// ([`Flows::member_kept`]), the bindings a value flows to (`x = el`, `const x = el`, a local
-/// function's parameter, a key of a local object `holder.el = el`: [`Flows::edges`]), and the
-/// module's local functions (`function f`, `const f = (…) => …`, never reassigned).
-#[derive(Default)]
-struct Flows {
-    /// Also a member read of a container (`holder.el`) in such a place, and a member write.
-    kept: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
-    /// The object of a member read (`el.focus()`, `el.style`): an element's member reaches
-    /// no other element (but [`DOM_REACH`]'s, flagged where read); a container's yields
-    /// what it holds, so it keeps a container only where [`Flows::kept`] says so.
-    member_kept: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
-    /// The module's `const` bindings of an object or array literal: a key may hold a value.
-    containers: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-    /// The references of a function called with a first argument that is not a function.
-    plain_calls: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
-    /// Each binding's targets, with whether the target is a [`Flows::containers`] one.
-    edges: rustc_hash::FxHashMap<oxc_semantic::SymbolId, Vec<(oxc_semantic::SymbolId, bool)>>,
-    /// Each local function's parameters (`None` for a pattern or a rest element), and whether
-    /// it may return a value (an expression body, a `return` with an argument).
-    functions:
-        rustc_hash::FxHashMap<oxc_semantic::SymbolId, (Vec<Option<oxc_semantic::SymbolId>>, bool)>,
-    /// The `[getter, setter]` of each `createSignal`/`createOptimistic` call of Solid's,
-    /// destructured in a `const`, by setter.
-    signals: rustc_hash::FxHashMap<oxc_semantic::SymbolId, oxc_semantic::SymbolId>,
-    /// The getters of those whose first argument is a value the module spells (no function):
-    /// called as a `ref`, one reads the signal and ignores the element.
-    value_getters: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-    /// The first parameters of the `ref` functions the walk met: each holds an element, never
-    /// a function (a setter called with one is called with a value).
-    element_parameters: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-    /// The bindings a module-level `export` declares.
-    exported: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-    /// The `let`/`var` bindings a declarator declares with no value (or `undefined`, `null`),
-    /// and those one declares with another (`var x; var x = f;`): one only [`Flows::unset`]
-    /// and never written holds only what a `ref` assigns it, never a function it would call.
-    unset: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-    set: rustc_hash::FxHashSet<oxc_semantic::SymbolId>,
-}
-
-impl Flows {
-    /// Whether the value one of `starts` holds may reach code the walk does not read: a
-    /// binding it is in is exported, or a read reference of it is not [`Flows::kept`] (nor,
-    /// where the binding holds it itself, [`Flows::member_kept`]), or a binding it flows to
-    /// escapes. The second of a pair: the value is held under a key of the binding
-    /// (`holder.el = el`). One worklist over every start (each binding read once, whatever
-    /// the number of `ref`s that reach it), no recursion.
-    fn escapes(
-        &self,
-        scoping: &oxc_semantic::Scoping,
-        starts: Vec<(oxc_semantic::SymbolId, bool)>,
-    ) -> bool {
-        let mut visited = rustc_hash::FxHashSet::default();
-        let mut work = starts;
-        while let Some((symbol, container)) = work.pop() {
-            if !visited.insert((symbol, container)) {
-                continue;
-            }
-            if self.exported.contains(&symbol)
-                || scoping
-                    .get_resolved_reference_ids(symbol)
-                    .iter()
-                    .any(|reference| {
-                        solid_kernel::work::tick();
-                        scoping.get_reference(*reference).is_read()
-                            && !self.kept.contains(reference)
-                            && (container || !self.member_kept.contains(reference))
-                    })
-            {
-                return true;
-            }
-            if let Some(targets) = self.edges.get(&symbol) {
-                work.extend(targets.iter().copied());
-            }
-        }
-        false
-    }
+/// Whether code that wrote `names` (sorted, [`normal_name`]d) may have written the attribute
+/// `attribute` of some element: its name written, or `dataset` for a `data-*` one.
+pub fn names_write(names: &[Box<str>], attribute: &str) -> bool {
+    let has = |name: &str| names.binary_search_by(|known| (**known).cmp(name)).is_ok();
+    has(&normal_name(attribute))
+        || (attribute.len() > 5 && attribute[..5].eq_ignore_ascii_case("data-") && has("dataset"))
 }
 
 /// [`ModuleWalk::mounts`]: the value imports of `render` and `hydrate` from Solid's web module.
@@ -1018,289 +807,181 @@ fn mount_imports(program: &oxc_ast::ast::Program<'_>) -> Vec<oxc_semantic::Symbo
 }
 
 /// Whether `expression` (under parentheses and TypeScript wrappers) reads `children` off an
-/// object (`props.children`, `local["children"]`): its object, for a read Solid only inserts
-/// ([`flags::DOM`]'s inert `children`).
+/// object (`props.children`): its object, for a read Solid only inserts in place.
 fn children_read<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
     match expression.without_parentheses().get_inner_expression() {
         Expression::StaticMemberExpression(member) if member.property.name == "children" => {
-            Some(&member.object)
-        }
-        Expression::ComputedMemberExpression(member) if matches!(&member.expression, Expression::StringLiteral(key) if key.value == "children") => {
             Some(&member.object)
         }
         _ => None,
     }
 }
 
+/// A member key a token spells: a static name, a string or a number literal.
+fn spelled_key(expression: &Expression<'_>) -> Option<String> {
+    match expression.without_parentheses().get_inner_expression() {
+        Expression::StringLiteral(literal) => Some(literal.value.display().to_string()),
+        Expression::NumericLiteral(number) => Some(number.value.to_string()),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => template
+            .quasis
+            .first()
+            .and_then(|quasi| quasi.value.cooked.as_ref())
+            .map(|cooked| cooked.display().to_string()),
+        _ => None,
+    }
+}
+
+/// [`scan_module`]'s walk of the syntax tree.
+///
+/// What the program may write on an element after Solid does, read fail-closed (review 6's
+/// directive: the proof is deliberately narrow, and anything it does not read is unknown):
+///
+/// - [`flags::DOM`], *any* attribute of *any* element: a [`dom_member`] read (a query, a
+///   traversal, an event's target, a subtree written); a member read with a key no token
+///   spells (`x[key]`); a global the module does not bind but [`SHARED_GLOBALS`] and
+///   [`GLOBAL_SAFE`] (an element's id is a global), `Function`, `Reflect`, `eval`, `this`
+///   outside a class; the window's or the document's object read but for a member that
+///   reaches no element; an attribute writer ([`ATTRIBUTE_WRITERS`]) not called with a name a
+///   token spells; `with`; an import of a package not [`quiet`] or of an unspelled module
+///   (its code is not read); an object key `ref` or a key no token spells; a JSX `ref` but a
+///   binding, or an arrow that only stores its element (`(el) => (x = el)`,
+///   `(el) => setX(el)`).
+/// - [`ModuleScan::names`], the names it writes: a member assigned, updated or deleted (but
+///   the window's and the document's own), an attribute writer's spelled name, and
+///   [`WRITES_AS`]'s.
+///
+/// The one query not counted: the container argument of Solid's `render`/`hydrate` queried in
+/// place (`render(() => <App />, document.getElementById("root"))`), handed to Solid, which
+/// inserts into it and writes none of its attributes.
+struct ModuleWalk<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    flags: u8,
+    specifiers: Vec<String>,
+    /// The module's imports of Solid's `render` and `hydrate`.
+    mounts: Vec<oxc_semantic::SymbolId>,
+    /// [`ModuleScan::names`], as written.
+    names: Vec<String>,
+    /// The class bodies around the current node (`this` is the instance there).
+    classes: usize,
+    /// The bindings a `ref` hands its element to by name ([`ModuleWalk::stores_only`]),
+    /// answered after the walk: unresolved, [`flags::DOM`].
+    ref_names: Vec<Option<oxc_semantic::SymbolId>>,
+    /// `let`/`var` bindings declared with no value (or `null`, `undefined`): what Solid
+    /// assigns the element to.
+    plain: Vec<oxc_semantic::SymbolId>,
+    /// The getters and setters of `createSignal`/`createOptimistic` tuples of a value: the
+    /// setter stores the element, the getter ignores it.
+    setters: Vec<oxc_semantic::SymbolId>,
+    /// Bindings a declarator gives a value (`var x; var x = f;` is no write reference).
+    valued: Vec<oxc_semantic::SymbolId>,
+    /// The bindings a `ref`'s arrow assigns to: each a `let`/`var` ([`ModuleWalk::lets`]).
+    ref_targets: Vec<Option<oxc_semantic::SymbolId>>,
+    /// Every `let`/`var` binding declared with a plain name.
+    lets: Vec<oxc_semantic::SymbolId>,
+}
+
 impl<'s> ModuleWalk<'s> {
     fn new(scoping: &'s oxc_semantic::Scoping, program: &oxc_ast::ast::Program<'_>) -> Self {
-        let mut flows = Flows::default();
-        // What only a `ref` asks: a module whose text names none has no root to trace.
-        if program.source_text.contains("ref") {
-            let mut declared = Declared {
-                scoping,
-                flows: &mut flows,
-                signal_imports: signal_imports(program),
-            };
-            oxc_ast_visit::Visit::visit_program(&mut declared, program);
-        }
         ModuleWalk {
             scoping,
             flags: 0,
             specifiers: Vec::new(),
             mounts: mount_imports(program),
-            ids: Vec::new(),
-            flows,
-            roots: Vec::new(),
+            names: Vec::new(),
+            classes: 0,
+            ref_names: Vec::new(),
+            plain: Vec::new(),
+            setters: Vec::new(),
+            valued: Vec::new(),
+            ref_targets: Vec::new(),
+            lets: Vec::new(),
         }
     }
 
-    /// After the walk: [`flags::DOM`] where a `ref`'s element may reach code the walk does not
-    /// read ([`Root`]).
+    /// After the walk: the marks the written names write, every one where anything may be
+    /// written; an import whose code the scan does not read.
     fn finish(&mut self) {
-        let mut starts = Vec::new();
-        let mut setters = rustc_hash::FxHashSet::default();
-        let mut escapes = false;
-        for root in &self.roots {
-            solid_kernel::work::tick();
-            match *root {
-                Root::Nothing => {}
-                Root::Escapes => escapes = true,
-                Root::Holder(symbol) => starts.push((symbol, false)),
-                Root::Setter { setter, getter } => {
-                    starts.push((getter, false));
-                    setters.insert(setter);
-                }
-            }
-        }
-        // A setter only ever called with a value (each read once, many `ref={setEl}` alike).
-        escapes = escapes
-            || setters.into_iter().any(|setter| {
-                self.flows.exported.contains(&setter)
-                    || self
-                        .scoping
-                        .get_resolved_reference_ids(setter)
-                        .iter()
-                        .any(|reference| {
-                            solid_kernel::work::tick();
-                            !self.flows.plain_calls.contains(reference)
-                                && !self.flows.kept.contains(reference)
-                        })
-            })
-            || self.flows.escapes(self.scoping, starts);
-        if escapes {
+        if self.specifiers.iter().any(|specifier| !quiet(specifier)) {
             self.flags |= flags::DOM;
         }
-    }
-
-    /// The local binding `expression` (under parentheses and TypeScript wrappers) reads, or
-    /// the getter it calls with no argument (`el()`), by reference: `None` for an import or a
-    /// global.
-    fn read_of(&self, expression: &Expression<'_>) -> Option<oxc_syntax::reference::ReferenceId> {
-        let identifier = match expression.without_parentheses().get_inner_expression() {
-            Expression::Identifier(identifier) => identifier,
-            Expression::CallExpression(call) if call.arguments.is_empty() => {
-                match call.callee.without_parentheses().get_inner_expression() {
-                    Expression::Identifier(identifier) => identifier,
-                    _ => return None,
+        // A `ref` binding: a signal's setter, or a plain `let`/`var` nothing else writes (a
+        // function there would run with the element).
+        let scoping = self.scoping;
+        let answered = |symbol: &Option<oxc_semantic::SymbolId>| {
+            symbol.is_some_and(|symbol| {
+                (self.setters.contains(&symbol)
+                    || (self.plain.contains(&symbol) && !self.valued.contains(&symbol)))
+                    && scoping
+                        .get_resolved_references(symbol)
+                        .all(|reference| !reference.is_write())
+            })
+        };
+        let target = |symbol: &Option<oxc_semantic::SymbolId>| {
+            symbol.is_some_and(|symbol| self.lets.contains(&symbol))
+        };
+        if !self.ref_names.iter().all(answered) || !self.ref_targets.iter().all(target) {
+            self.flags |= flags::DOM;
+        }
+        for name in &self.names {
+            let name = normal_name(name);
+            for (mark, flag) in MARK_NAMES {
+                if name == mark {
+                    self.flags |= flag;
                 }
             }
-            _ => return None,
-        };
-        let reference = identifier.reference_id.get()?;
-        self.scoping.get_reference(reference).symbol_id()?;
-        Some(reference)
+        }
+        if self.flags & flags::DOM != 0 {
+            self.flags |= flags::SPELLCHECK | flags::HIDES;
+        }
     }
 
-    fn symbol_of(
-        &self,
-        reference: oxc_syntax::reference::ReferenceId,
-    ) -> Option<oxc_semantic::SymbolId> {
-        self.scoping.get_reference(reference).symbol_id()
+    fn dom(&mut self) {
+        self.flags |= flags::DOM;
     }
 
-    /// The container `expression` reads a member of (`holder.el`, `holder["el"]`), by
-    /// reference ([`Flows::containers`]).
-    fn container_read(
-        &self,
-        expression: &Expression<'_>,
-    ) -> Option<oxc_syntax::reference::ReferenceId> {
-        let object = match expression.without_parentheses().get_inner_expression() {
-            Expression::StaticMemberExpression(member) => &member.object,
-            Expression::ComputedMemberExpression(member) => &member.object,
-            _ => return None,
-        };
-        let Expression::Identifier(identifier) =
-            object.without_parentheses().get_inner_expression()
-        else {
-            return None;
-        };
-        let reference = identifier.reference_id.get()?;
-        self.flows
-            .containers
-            .contains(&self.symbol_of(reference)?)
-            .then_some(reference)
+    /// A member named `name` read (by any receiver).
+    fn member_name(&mut self, name: &str) {
+        if dom_member(name) || ATTRIBUTE_WRITERS.iter().any(|(writer, _)| *writer == name) {
+            self.dom();
+        }
+        if let Some((_, written)) = WRITES_AS.iter().find(|(member, _)| *member == name) {
+            self.names.push((*written).to_owned());
+        }
     }
 
-    /// The bare binding an object `expression` names (`el` of `el.focus()`), by reference.
-    fn bare(&self, expression: &Expression<'_>) -> Option<oxc_syntax::reference::ReferenceId> {
+    /// The window's or the document's object (`window`, `document`, ...) the module does
+    /// not bind, by name.
+    fn global_object<'e>(&self, expression: &'e Expression<'_>) -> Option<&'e str> {
         match expression.without_parentheses().get_inner_expression() {
-            Expression::Identifier(identifier) => identifier.reference_id.get(),
+            Expression::Identifier(identifier)
+                if GLOBAL_OBJECTS.contains(&identifier.name.as_str())
+                    && self.unbound(identifier) =>
+            {
+                Some(identifier.name.as_str())
+            }
             _ => None,
         }
     }
 
-    /// `expression` keeps any value it reads here ([`Flows::kept`]).
-    fn keep(&mut self, expression: &Expression<'_>) {
-        if let Some(reference) = self.read_of(expression) {
-            self.flows.kept.insert(reference);
-        }
-        if let Some(reference) = self.container_read(expression) {
-            self.flows.kept.insert(reference);
-        }
-    }
-
-    /// The object of a member: a bare binding read for a member ([`Flows::member_kept`]),
-    /// else kept as any value read there (`holder.el.focus()`, `el().focus()`).
-    fn member_object(&mut self, object: &Expression<'_>) {
-        match self.bare(object) {
-            Some(reference) => {
-                self.flows.member_kept.insert(reference);
-            }
-            None => self.keep(object),
-        }
-    }
-
-    /// `expression`'s value flows to the binding `target` ([`Flows::edges`]); `container`:
-    /// under a key of it.
-    fn flow_into(
-        &mut self,
-        expression: &Expression<'_>,
-        target: Option<oxc_semantic::SymbolId>,
-        container: bool,
-    ) {
-        let Some(target) = target else {
-            return;
+    /// A member `key` of the global object `object` read: one that reaches no element, or
+    /// [`flags::DOM`].
+    fn global_member(&mut self, object: &str, key: &str) {
+        self.flags |= flags::GLOBAL;
+        let safe = if object == "document" {
+            DOCUMENT_ALONE.contains(&key)
+        } else {
+            SHARED_GLOBALS.contains(&key) && !matches!(key, "Function" | "Reflect")
+                || GLOBAL_SAFE.contains(&key)
         };
-        for reference in [self.read_of(expression), self.container_read(expression)]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(source) = self.symbol_of(reference) {
-                self.flows.kept.insert(reference);
-                self.flows
-                    .edges
-                    .entry(source)
-                    .or_default()
-                    .push((target, container));
-            }
-        }
-    }
-
-    fn flow(&mut self, expression: &Expression<'_>, target: Option<oxc_semantic::SymbolId>) {
-        self.flow_into(expression, target, false);
-    }
-
-    /// Where a `ref` value puts its element ([`Root`]).
-    fn ref_roots(&mut self, value: &Expression<'_>) {
-        let first = |params: &oxc_ast::ast::FormalParameters<'_>| match params.items.first() {
-            None if params.rest.is_none() => Root::Nothing,
-            Some(item) => match &item.pattern {
-                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => {
-                    id.symbol_id.get().map_or(Root::Escapes, Root::Holder)
-                }
-                _ => Root::Escapes,
-            },
-            None => Root::Escapes,
-        };
-        let root = match value.without_parentheses().get_inner_expression() {
-            Expression::ArrayExpression(array) => {
-                for element in &array.elements {
-                    match element.as_expression() {
-                        Some(element) => self.ref_roots(element),
-                        None => self.roots.push(Root::Escapes),
-                    }
-                }
-                return;
-            }
-            Expression::ArrowFunctionExpression(arrow) => first(&arrow.params),
-            Expression::FunctionExpression(function) => first(&function.params),
-            Expression::Identifier(identifier) => {
-                let reference = identifier.reference_id.get();
-                match reference.and_then(|reference| self.symbol_of(reference)) {
-                    _ if self.foreign(identifier) => Root::Escapes,
-                    None => Root::Escapes,
-                    Some(symbol) => {
-                        // The `ref` reads it to hand it the element: that read keeps it.
-                        if let Some(reference) = reference {
-                            self.flows.kept.insert(reference);
-                        }
-                        if let Some((params, _)) = self.flows.functions.get(&symbol) {
-                            match params.first() {
-                                None => Root::Nothing,
-                                Some(Some(parameter)) => Root::Holder(*parameter),
-                                Some(None) => Root::Escapes,
-                            }
-                        } else if self.flows.value_getters.contains(&symbol)
-                            && !self.scoping.symbol_is_mutated(symbol)
-                        {
-                            Root::Nothing
-                        } else if let Some(getter) = self.flows.signals.get(&symbol) {
-                            Root::Setter {
-                                setter: symbol,
-                                getter: *getter,
-                            }
-                        } else if self.flows.unset.contains(&symbol)
-                            && !self.flows.set.contains(&symbol)
-                            && !self.scoping.symbol_is_mutated(symbol)
-                        {
-                            Root::Holder(symbol)
-                        } else {
-                            Root::Escapes
-                        }
-                    }
-                }
-            }
-            _ => Root::Escapes,
-        };
-        if let Root::Holder(parameter) = root
-            && !self.scoping.symbol_is_mutated(parameter)
-        {
-            self.flows.element_parameters.insert(parameter);
-        }
-        self.roots.push(root);
-    }
-
-    /// A query that reaches one element by an id the module spells and hands it on to no
-    /// code (`document.getElementById("banner")` as the object of [`ELEMENT_LOCAL`] member):
-    /// its id ([`ModuleScan::ids`], review 5 FN1).
-    fn id_query(&self, object: &Expression<'_>) -> Option<String> {
-        let Expression::CallExpression(query) = object.without_parentheses() else {
-            return None;
-        };
-        let Expression::StaticMemberExpression(method) = query.callee.without_parentheses() else {
-            return None;
-        };
-        if method.property.name != "getElementById" || query.arguments.len() != 1 {
-            return None;
-        }
-        let Expression::Identifier(document) = method.object.without_parentheses() else {
-            return None;
-        };
-        if document.name != "document" || !self.unbound(document) {
-            return None;
-        }
-        match query.arguments[0].as_expression()? {
-            Expression::StringLiteral(id) => id.value.as_str().map(str::to_owned),
-            _ => None,
+        if !safe {
+            self.dom();
         }
     }
 
     /// The container argument of a call of Solid's `render` or `hydrate` queried in place
     /// (`document.getElementById("root")`, `document.querySelector("#app")!`,
-    /// `document.body`): the element handed to Solid, which inserts the tree into it and
-    /// reaches no other element (review 4 B1: not [`flags::DOM`]). Its own arguments are still
-    /// read.
+    /// `document.body`, `document`): the element handed to Solid, which inserts the tree into
+    /// it and writes none of its attributes. Its own arguments are still read.
     fn mount_container<'e, 'a>(
         &self,
         call: &'e oxc_ast::ast::CallExpression<'a>,
@@ -1316,17 +997,13 @@ impl<'s> ModuleWalk<'s> {
             return None;
         }
         let container = call.arguments.get(1)?.as_expression()?;
-        let document = |object: &Expression<'_>| {
-            matches!(object.without_parentheses(), Expression::Identifier(document)
-                if document.name == "document" && self.unbound(document))
-        };
+        let document = |object: &Expression<'_>| self.global_object(object) == Some("document");
         match container.without_parentheses().get_inner_expression() {
             Expression::StaticMemberExpression(member)
                 if member.property.name == "body" && document(&member.object) =>
             {
                 Some(container)
             }
-            // `hydrate(() => <App />, document)`: the whole document is Solid's.
             inner if document(inner) => Some(container),
             Expression::CallExpression(query)
                 if query.arguments.len() == 1
@@ -1375,38 +1052,170 @@ impl<'s> ModuleWalk<'s> {
             .is_none_or(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
     }
 
-    /// Whether `identifier` names an import or a global: code the scan does not read here.
-    fn foreign(&self, identifier: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
-        match identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-        {
-            Some(symbol) => self
-                .scoping
-                .symbol_flags(symbol)
-                .contains(oxc_syntax::symbol::SymbolFlags::Import),
-            None => true,
+    /// A specifier the module loads: a string it spells, or (anything else) unknown.
+    fn load(&mut self, source: &Expression<'_>) {
+        match spelled_key(source) {
+            Some(specifier) => self.specifiers.push(specifier),
+            None => self.flags |= flags::BUILD | flags::DOM,
         }
     }
 
-    /// A specifier the module loads: a string it spells, or (anything else) unknown.
-    fn load(&mut self, source: &Expression<'_>) {
-        match source.without_parentheses() {
-            Expression::StringLiteral(literal) => {
-                self.specifiers.push(literal.value.display().to_string())
-            }
-            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
-                match template
-                    .quasis
-                    .first()
-                    .and_then(|quasi| quasi.value.cooked.as_ref())
-                {
-                    Some(cooked) => self.specifiers.push(cooked.display().to_string()),
-                    None => self.flags |= flags::BUILD,
+    /// A binding a `ref` may name ([`ModuleWalk::stores_only`]): a `let`/`var` with no value
+    /// (or `null`, `undefined`), or the getter or setter of a `createSignal`/`createOptimistic`
+    /// tuple whose first argument is no function (no derived signal, whose code runs).
+    fn declared(
+        &mut self,
+        kind: oxc_ast::ast::VariableDeclarationKind,
+        declarator: &oxc_ast::ast::VariableDeclarator<'_>,
+    ) {
+        use oxc_ast::ast::{ArrayPatternElement, BindingPattern, VariableDeclarationKind};
+        if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+            && declarator
+                .init
+                .as_ref()
+                .is_some_and(|init| !init.is_null() && !init.is_undefined())
+            && let Some(symbol) = binding.symbol_id.get()
+        {
+            self.valued.push(symbol);
+        }
+        if let BindingPattern::BindingIdentifier(binding) = &declarator.id
+            && matches!(
+                kind,
+                VariableDeclarationKind::Let | VariableDeclarationKind::Var
+            )
+            && let Some(symbol) = binding.symbol_id.get()
+        {
+            self.lets.push(symbol);
+        }
+        match (&declarator.id, &declarator.init) {
+            (BindingPattern::BindingIdentifier(binding), init)
+                if matches!(
+                    kind,
+                    VariableDeclarationKind::Let | VariableDeclarationKind::Var
+                ) && init
+                    .as_ref()
+                    .is_none_or(|init| init.is_null() || init.is_undefined()) =>
+            {
+                if let Some(symbol) = binding.symbol_id.get() {
+                    self.plain.push(symbol);
                 }
             }
-            _ => self.flags |= flags::BUILD,
+            (BindingPattern::ArrayPattern(pattern), Some(Expression::CallExpression(call)))
+                if matches!(call.callee.without_parentheses(),
+                    Expression::Identifier(callee)
+                        if matches!(callee.name.as_str(), "createSignal" | "createOptimistic"))
+                    && call.arguments.first().is_none_or(|first| {
+                        !first.as_expression().is_some_and(|first| {
+                            matches!(
+                                first.without_parentheses(),
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                            )
+                        })
+                    }) =>
+            {
+                // The setter stores the element; the getter of a value ignores it.
+                for element in pattern.elements.iter().take(2) {
+                    if let ArrayPatternElement::BindingIdentifier(binding) = element
+                        && let Some(symbol) = binding.symbol_id.get()
+                    {
+                        self.setters.push(symbol);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A `ref` value that only stores its element: a binding [`ModuleWalk::finish`] answers
+    /// (a plain `let`/`var` nothing else writes, a signal's setter), an array of such, or an
+    /// arrow with one plain parameter whose body only assigns it to a binding or a static key
+    /// of one (`holder.el = el`: a setter there is code of the program, which this walk reads
+    /// as any other), passes it alone to an answered binding's call, or keeps a literal in a
+    /// binding, once or in a block of such statements.
+    fn stores_only(&mut self, value: &Expression<'_>) -> bool {
+        use oxc_ast::ast::{ArrowFunctionBody, BindingPattern, Statement};
+        let named = |walk: &mut Self, read: &oxc_ast::ast::IdentifierReference<'_>| {
+            let symbol = read
+                .reference_id
+                .get()
+                .and_then(|reference| walk.scoping.get_reference(reference).symbol_id());
+            walk.ref_names.push(symbol);
+            true
+        };
+        match value.without_parentheses().get_inner_expression() {
+            Expression::Identifier(read) => named(self, read),
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| self.stores_only(element))
+            }),
+            Expression::ArrowFunctionExpression(arrow) => {
+                let [parameter] = &arrow.params.items[..] else {
+                    return false;
+                };
+                if arrow.r#async || arrow.params.rest.is_some() || parameter.initializer.is_some() {
+                    return false;
+                }
+                let BindingPattern::BindingIdentifier(element) = &parameter.pattern else {
+                    return false;
+                };
+                let is_element = |expression: &Expression<'_>| {
+                    matches!(expression.without_parentheses(),
+                        Expression::Identifier(read) if read.name == element.name)
+                };
+                let stores = |walk: &mut Self, expression: &Expression<'_>| match expression
+                    .without_parentheses()
+                {
+                    Expression::AssignmentExpression(assignment)
+                        if assignment.operator
+                            == oxc_syntax::operator::AssignmentOperator::Assign =>
+                    {
+                        let target = match &assignment.left {
+                            oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(target) => {
+                                let symbol = target.reference_id.get().and_then(|reference| {
+                                    walk.scoping.get_reference(reference).symbol_id()
+                                });
+                                walk.ref_targets.push(symbol);
+                                true
+                            }
+                            oxc_ast::ast::AssignmentTarget::StaticMemberExpression(member) => {
+                                matches!(
+                                    member.object.without_parentheses(),
+                                    Expression::Identifier(_)
+                                )
+                            }
+                            _ => false,
+                        };
+                        target
+                            && (is_element(&assignment.right)
+                                || (matches!(
+                                    assignment.left,
+                                    oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(_)
+                                ) && assignment.right.is_literal()))
+                    }
+                    Expression::CallExpression(call) => match call.callee.without_parentheses() {
+                        Expression::Identifier(callee) => {
+                            call.arguments.len() == 1
+                                && call.arguments[0].as_expression().is_some_and(is_element)
+                                && named(walk, callee)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                match &arrow.body {
+                    ArrowFunctionBody::FunctionBody(body) => {
+                        !body.statements.is_empty()
+                            && body.statements.iter().all(|statement| {
+                                matches!(statement, Statement::ExpressionStatement(statement)
+                                    if stores(self, &statement.expression))
+                            })
+                    }
+                    body => body.as_expression().is_some_and(|body| stores(self, body)),
+                }
+            }
+            _ => false,
         }
     }
 }
@@ -1438,16 +1247,20 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         }
     }
 
+    /// `import x = require("x")` loads a module; `import A = B.C` aliases a binding the
+    /// semantic scoping leaves unresolved (review 6 B4): unknown.
     fn visit_ts_import_equals_declaration(
         &mut self,
         import: &oxc_ast::ast::TSImportEqualsDeclaration<'a>,
     ) {
-        if let oxc_ast::ast::TSModuleReference::ExternalModuleReference(reference) =
-            &import.module_reference
-            && !import.import_kind.is_type()
-        {
-            self.specifiers
-                .push(reference.expression.value.display().to_string());
+        if import.import_kind.is_type() {
+            return;
+        }
+        match &import.module_reference {
+            oxc_ast::ast::TSModuleReference::ExternalModuleReference(reference) => self
+                .specifiers
+                .push(reference.expression.value.display().to_string()),
+            _ => self.dom(),
         }
     }
 
@@ -1458,40 +1271,38 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         }
     }
 
+    fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+        self.dom();
+        oxc_ast_visit::walk::walk_with_statement(self, statement);
+    }
+
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        self.classes += 1;
+        oxc_ast_visit::walk::walk_class(self, class);
+        self.classes -= 1;
+    }
+
     fn visit_simple_assignment_target(
         &mut self,
         target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
     ) {
-        // A member written (`holder.el = …`, `el.title = …`): nothing read leaves.
+        // A member written (`el.title = …`, `el["inert"] = true`, `x.title ||= …`, a
+        // destructuring target, `x.n++`): its name, but the window's and the document's own
+        // (`document.title`: the document's, no element's).
         if let Some(member) = target.as_member_expression()
-            && let Some(reference) = self.bare(member.object())
+            && self.global_object(member.object()).is_none()
         {
-            self.flows.kept.insert(reference);
-        }
-        // `el.spellcheck = false`, `el.hidden = true`, `el["inert"] = true`, in any form (`=`,
-        // `||=`, a destructuring target).
-        if let Some(name) = target
-            .as_member_expression()
-            .and_then(|member| member.static_property_name())
-            && let Some((_, mark)) = MARK_PROPERTIES
-                .iter()
-                .find(|(property, _)| *property == name.as_str().unwrap_or(""))
-        {
-            self.flags |= mark;
-        }
-        // `document.title = …`: a write of `document` itself, as its read (review 4 B1: a
-        // member [`DOCUMENT_ALONE`] names reaches no element; the 2026-12-10 scoreboard's
-        // `reactivity` valid #125).
-        if let oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(member) = target
-            && let Expression::Identifier(object) = member.object.without_parentheses()
-            && object.name == "document"
-            && self.unbound(object)
-        {
-            self.flags |= flags::GLOBAL;
-            if !DOCUMENT_ALONE.contains(&member.property.name.as_str()) {
-                self.flags |= flags::DOM;
+            match member {
+                oxc_ast::ast::MemberExpression::StaticMemberExpression(member) => {
+                    self.names.push(member.property.name.to_string());
+                }
+                oxc_ast::ast::MemberExpression::ComputedMemberExpression(member) => {
+                    if let Some(key) = spelled_key(&member.expression) {
+                        self.names.push(key);
+                    }
+                }
+                oxc_ast::ast::MemberExpression::PrivateFieldExpression(_) => {}
             }
-            return;
         }
         oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
     }
@@ -1518,167 +1329,66 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 .and_then(|argument| argument.as_expression())
             {
                 Some(source) => self.load(source),
-                None => self.flags |= flags::BUILD,
+                None => self.flags |= flags::BUILD | flags::DOM,
             }
         }
-        // `el.setAttribute("aria-hidden", "true")`, `el.toggleAttribute("inert")`: the name
-        // it writes, or any where the module does not spell it.
-        if let Some(method) = call
-            .callee
-            .as_member_expression()
-            .and_then(|member| member.static_property_name())
-            && matches!(
-                method.as_str(),
-                Some("setAttribute" | "toggleAttribute" | "setAttributeNS")
-            )
+        // `el.setAttribute("aria-hidden", "true")`: the name it writes, where a token spells
+        // it; any other use of an attribute writer is unknown (its read, below).
+        if let Some(member) = call.callee.without_parentheses().as_member_expression()
+            && let Some(method) = member.static_property_name()
+            && let Some((_, at)) = ATTRIBUTE_WRITERS
+                .iter()
+                .find(|(writer, _)| Some(*writer) == method.as_str())
         {
             let name = call
                 .arguments
-                .get(usize::from(method.as_str() == Some("setAttributeNS")))
+                .get(*at)
                 .and_then(|argument| argument.as_expression())
-                .map(|argument| argument.without_parentheses().get_inner_expression());
-            self.flags |= match name {
-                Some(Expression::StringLiteral(literal)) => {
-                    attribute_mark(&literal.value.display().to_string())
+                .and_then(spelled_key);
+            match name {
+                Some(name) if *at != usize::MAX => {
+                    self.names.push(name);
+                    self.visit_expression(member.object());
+                    for argument in &call.arguments {
+                        self.visit_argument(argument);
+                    }
+                    return;
                 }
-                _ => flags::SPELLCHECK | flags::HIDES,
-            };
+                // `animate()`: the style it animates (`display`, `visibility` too).
+                _ if *at == usize::MAX => {
+                    self.names.push("style".to_owned());
+                    self.visit_expression(member.object());
+                    for argument in &call.arguments {
+                        self.visit_argument(argument);
+                    }
+                    return;
+                }
+                _ => self.dom(),
+            }
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        // The places that keep a value they read here ([`Flows::kept`]; the object of a member
-        // is kept where the member is walked).
         match expression {
+            // A function's `this` may be the element whose listener runs it.
+            Expression::ThisExpression(_) if self.classes == 0 => self.dom(),
             Expression::UnaryExpression(unary)
-                if matches!(
-                    unary.operator,
-                    oxc_syntax::operator::UnaryOperator::LogicalNot
-                        | oxc_syntax::operator::UnaryOperator::Typeof
-                        | oxc_syntax::operator::UnaryOperator::Void
-                ) =>
+                if unary.operator == oxc_syntax::operator::UnaryOperator::Delete =>
             {
-                self.keep(&unary.argument);
-            }
-            Expression::BinaryExpression(binary) => {
-                use oxc_syntax::operator::BinaryOperator;
-                if binary.operator.is_equality() {
-                    self.keep(&binary.left);
-                    self.keep(&binary.right);
-                } else if binary.operator == BinaryOperator::Instanceof {
-                    self.keep(&binary.left);
-                }
-            }
-            Expression::LogicalExpression(logical)
-                if logical.operator == oxc_syntax::operator::LogicalOperator::And =>
-            {
-                // `el && …` yields `el` only where it is falsy: no element.
-                self.keep(&logical.left);
-            }
-            Expression::ConditionalExpression(conditional) => self.keep(&conditional.test),
-            Expression::SequenceExpression(sequence) => {
-                for discarded in sequence.expressions.iter().rev().skip(1) {
-                    self.keep(discarded);
-                }
-            }
-            Expression::AssignmentExpression(assignment)
-                if assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign =>
-            {
-                match &assignment.left {
-                    oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(target) => {
-                        let target = target
-                            .reference_id
-                            .get()
-                            .and_then(|reference| self.symbol_of(reference));
-                        self.flow(&assignment.right, target);
-                    }
-                    // `holder.el = el`: a key of a local object literal's `const`.
-                    oxc_ast::ast::AssignmentTarget::StaticMemberExpression(member) => {
-                        let target = self
-                            .bare(&member.object)
-                            .and_then(|reference| self.symbol_of(reference))
-                            .filter(|symbol| self.flows.containers.contains(symbol));
-                        self.flow_into(&assignment.right, target, true);
-                    }
-                    _ => {}
-                }
-            }
-            Expression::CallExpression(call) => {
-                if let Expression::Identifier(callee) = call.callee.without_parentheses()
-                    && let Some(reference) = callee.reference_id.get()
+                if let Some(member) = unary
+                    .argument
+                    .without_parentheses()
+                    .get_inner_expression()
+                    .as_member_expression()
                 {
-                    // Called with a value, not a function (a setter's updater would receive
-                    // what it holds).
-                    let plain = call.arguments.first().is_none_or(|argument| {
-                        match argument.as_expression().map(|e| e.without_parentheses()) {
-                            Some(
-                                Expression::NullLiteral(_)
-                                | Expression::BooleanLiteral(_)
-                                | Expression::NumericLiteral(_)
-                                | Expression::StringLiteral(_),
-                            ) => true,
-                            // A `ref`'s element (`(x) => setEl(x)`).
-                            Some(Expression::Identifier(identifier)) => identifier
-                                .reference_id
-                                .get()
-                                .and_then(|reference| self.symbol_of(reference))
-                                .is_some_and(|symbol| {
-                                    self.flows.element_parameters.contains(&symbol)
-                                }),
-                            _ => false,
-                        }
-                    });
-                    if plain {
-                        self.flows.plain_calls.insert(reference);
-                    }
-                    // A proven signal's setter: its argument flows to the getter (an updater
-                    // function, which would receive the value held, is no binding read).
-                    if let Some(getter) = self
-                        .symbol_of(reference)
-                        .and_then(|symbol| self.flows.signals.get(&symbol).copied())
-                        && let Some(argument) = call
-                            .arguments
-                            .first()
-                            .and_then(|argument| argument.as_expression())
-                    {
-                        self.flow(argument, Some(getter));
-                    }
-                    // A local function returning nothing: each argument flows to its parameter.
-                    if let Some(symbol) = self.symbol_of(reference)
-                        && let Some((parameters, returns)) =
-                            self.flows.functions.get(&symbol).cloned()
-                        && !returns
-                    {
-                        for (index, argument) in call.arguments.iter().enumerate() {
-                            if let (Some(argument), Some(Some(parameter))) =
-                                (argument.as_expression(), parameters.get(index))
-                            {
-                                self.flow(argument, Some(*parameter));
-                            }
-                        }
+                    match member.static_property_name() {
+                        Some(name) => self.names.push(name.display().to_string()),
+                        None => self.dom(),
                     }
                 }
             }
             _ => {}
-        }
-        // A member that reaches another element (`el.parentElement`, `x.querySelector(…)`),
-        // and `document` read for one (review 4 B1).
-        if let Expression::StaticMemberExpression(member) = expression {
-            let key = member.property.name.as_str();
-            if DOM_REACH.contains(&key) {
-                self.flags |= flags::DOM;
-            }
-            if let Expression::Identifier(object) = member.object.without_parentheses()
-                && object.name == "document"
-                && self.unbound(object)
-            {
-                self.flags |= flags::GLOBAL;
-                if !DOCUMENT_ALONE.contains(&key) {
-                    self.flags |= flags::DOM;
-                }
-                return;
-            }
         }
         // `import.meta.env.DEV` (a key both builds hold alike) and `import.meta.glob`: read.
         if let Some(member) = expression.as_member_expression()
@@ -1687,16 +1397,6 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             let object = member.object().without_parentheses();
             if matches!(object, Expression::ImportMeta(_))
                 && matches!(key.as_str(), Some("glob" | "globEager"))
-            {
-                return;
-            }
-            // `globalThis.JSON`: a global both builds hold alike.
-            if let Expression::Identifier(global) = object
-                && global.name == "globalThis"
-                && self.unbound(global)
-                && key
-                    .as_str()
-                    .is_some_and(|key| SHARED_GLOBALS.contains(&key))
             {
                 return;
             }
@@ -1721,7 +1421,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 if self.global_root(&unary.argument) {
                     self.flags |= flags::BUILD;
                 }
-                // `typeof name` never throws: the name is no read that may.
+                // `typeof name` never throws, and reads no element.
                 if matches!(
                     unary.argument.without_parentheses().get_inner_expression(),
                     Expression::Identifier(_)
@@ -1741,23 +1441,66 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     }
 
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
-        if self.unbound(identifier) && !SHARED_GLOBALS.contains(&identifier.name.as_str()) {
+        if !self.unbound(identifier) {
+            return;
+        }
+        let name = identifier.name.as_str();
+        if !SHARED_GLOBALS.contains(&name) {
             self.flags |= flags::GLOBAL;
-            // `document` handed on whole: anything may be reached through it.
-            if identifier.name == "document" {
-                self.flags |= flags::DOM;
-            }
             // The global object read as a value: what it holds differs by build.
-            if matches!(identifier.name.as_str(), "globalThis" | "global") {
+            if matches!(name, "globalThis" | "global") {
                 self.flags |= flags::BUILD;
             }
         }
+        // A global that may be an element (an id's), the window or the document read whole,
+        // or code built from a string.
+        if !(SHARED_GLOBALS.contains(&name) || GLOBAL_SAFE.contains(&name))
+            || matches!(name, "Function" | "Reflect" | "eval" | "Object" | "Proxy")
+        {
+            self.dom();
+        }
     }
 
-    /// `{props.children}` as a JSX child: Solid inserts it (a component receives it as its
-    /// own `children`, read in its module), writing none of its attributes (review 4 B1: not
-    /// [`flags::DOM`]; a read that resolves or keeps the nodes is). Not in another attribute,
-    /// whose receiver reads it under another name (review 5 B2: `target={props.children}`).
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        let key = member.property.name.as_str();
+        self.member_name(key);
+        if let Some(object) = self.global_object(&member.object) {
+            self.global_member(object, key);
+            return;
+        }
+        // `Object.keys(x)`, `Object.freeze(x)`: no element written (`Object.assign` and
+        // `Object.defineProperty` are [`DOM_MEMBERS`]'s).
+        if let Expression::Identifier(object) = member.object.without_parentheses()
+            && object.name == "Object"
+            && self.unbound(object)
+        {
+            return;
+        }
+        oxc_ast_visit::walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        match spelled_key(&member.expression) {
+            Some(key) => {
+                self.member_name(&key);
+                if let Some(object) = self.global_object(&member.object) {
+                    self.global_member(object, &key);
+                    return;
+                }
+            }
+            // `x[key]`: any member.
+            None => self.dom(),
+        }
+        oxc_ast_visit::walk::walk_computed_member_expression(self, member);
+    }
+
+    /// `{props.children}` as a JSX child: Solid inserts it in place.
     fn visit_jsx_child(&mut self, child: &oxc_ast::ast::JSXChild<'a>) {
         if let oxc_ast::ast::JSXChild::ExpressionContainer(container) = child
             && let Some(expression) = container.expression.as_expression()
@@ -1769,18 +1512,54 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         oxc_ast_visit::walk::walk_jsx_child(self, child);
     }
 
-    /// `const { children } = props`, `const { parentElement } = el`: the nodes kept, as a
-    /// `children` read that is not handed on in place, or a member that reaches another
-    /// element read by destructuring (review 4 B1, review 5 B1). A computed key may be any.
+    /// `const { parentElement, setAttribute } = el`: a member read by destructuring.
     fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
-        if property
+        match property
             .key
             .static_name()
-            .is_none_or(|name| DOM_REACH.iter().any(|reach| name == *reach))
+            .as_ref()
+            .and_then(|name| name.as_str())
         {
-            self.flags |= flags::DOM;
+            Some(name) => self.member_name(name),
+            None => self.dom(),
         }
         oxc_ast_visit::walk::walk_binding_property(self, property);
+    }
+
+    /// `({ parentNode } = el)`.
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.member_name(property.binding.name.as_str());
+        oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        match property
+            .name
+            .static_name()
+            .as_ref()
+            .and_then(|name| name.as_str())
+        {
+            Some(name) => self.member_name(name),
+            None => self.dom(),
+        }
+        oxc_ast_visit::walk::walk_assignment_target_property_property(self, property);
+    }
+
+    /// An object key `ref` (a spread may hand it to Solid as an element's `ref`), or a key no
+    /// token spells.
+    fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
+        match property.key.static_name() {
+            Some(name) if name == "ref" => self.dom(),
+            Some(_) => {}
+            None => self.dom(),
+        }
+        oxc_ast_visit::walk::walk_object_property(self, property);
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
@@ -1794,14 +1573,8 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             }
             _ => None,
         };
-        // A `ref` whose element may reach code the scan does not read (an import's function,
-        // a prop's, a binding that hands it on) may reach any element from it (review 4 B1,
-        // review 5 B1): read after the walk ([`ModuleWalk::finish`]).
-        if name == Some("ref") {
-            match value {
-                Some(value) => self.ref_roots(value),
-                None => self.roots.push(Root::Escapes),
-            }
+        if name == Some("ref") && !value.is_some_and(|value| self.stores_only(value)) {
+            self.dom();
         }
         // `children={props.children}`: handed on as the receiver's own `children`.
         if name == Some("children")
@@ -1813,98 +1586,11 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         oxc_ast_visit::walk::walk_jsx_attribute(self, attribute);
     }
 
-    fn visit_expression_statement(&mut self, statement: &oxc_ast::ast::ExpressionStatement<'a>) {
-        self.keep(&statement.expression);
-        oxc_ast_visit::walk::walk_expression_statement(self, statement);
-    }
-
-    fn visit_if_statement(&mut self, statement: &oxc_ast::ast::IfStatement<'a>) {
-        self.keep(&statement.test);
-        oxc_ast_visit::walk::walk_if_statement(self, statement);
-    }
-
-    fn visit_while_statement(&mut self, statement: &oxc_ast::ast::WhileStatement<'a>) {
-        self.keep(&statement.test);
-        oxc_ast_visit::walk::walk_while_statement(self, statement);
-    }
-
-    fn visit_do_while_statement(&mut self, statement: &oxc_ast::ast::DoWhileStatement<'a>) {
-        self.keep(&statement.test);
-        oxc_ast_visit::walk::walk_do_while_statement(self, statement);
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
-        if let (oxc_ast::ast::BindingPattern::BindingIdentifier(id), Some(init)) =
-            (&declarator.id, &declarator.init)
-        {
-            self.flow(init, id.symbol_id.get());
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        for declarator in &declaration.declarations {
+            self.declared(declaration.kind, declarator);
         }
-        oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
-    }
-
-    /// `el.title`, `el.focus()`: the object is kept; `document.getElementById("x").title = …`
-    /// reaches the element of that id alone ([`ModuleWalk::id_query`]).
-    fn visit_static_member_expression(
-        &mut self,
-        member: &oxc_ast::ast::StaticMemberExpression<'a>,
-    ) {
-        self.member_object(&member.object);
-        let key = member.property.name.as_str();
-        if (ELEMENT_LOCAL.contains(&key) || aria_property(key))
-            && let Some(id) = self.id_query(&member.object)
-        {
-            self.ids.push(id);
-            self.flags |= flags::GLOBAL;
-            return;
-        }
-        oxc_ast_visit::walk::walk_static_member_expression(self, member);
-    }
-
-    fn visit_computed_member_expression(
-        &mut self,
-        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
-    ) {
-        self.member_object(&member.object);
-        // `el["parentElement"]`: a key the module spells.
-        if let Some(key) = member.static_property_name()
-            && key.as_str().is_some_and(|key| DOM_REACH.contains(&key))
-        {
-            self.flags |= flags::DOM;
-        }
-        oxc_ast_visit::walk::walk_computed_member_expression(self, member);
-    }
-
-    fn visit_private_field_expression(
-        &mut self,
-        member: &oxc_ast::ast::PrivateFieldExpression<'a>,
-    ) {
-        self.member_object(&member.object);
-        oxc_ast_visit::walk::walk_private_field_expression(self, member);
-    }
-
-    /// `({ parentNode } = el)`: a member read by destructuring (review 5 B1).
-    fn visit_assignment_target_property_identifier(
-        &mut self,
-        property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
-    ) {
-        if DOM_REACH.contains(&property.binding.name.as_str()) {
-            self.flags |= flags::DOM;
-        }
-        oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, property);
-    }
-
-    fn visit_assignment_target_property_property(
-        &mut self,
-        property: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
-    ) {
-        if property
-            .name
-            .static_name()
-            .is_none_or(|name| DOM_REACH.iter().any(|reach| name == *reach))
-        {
-            self.flags |= flags::DOM;
-        }
-        oxc_ast_visit::walk::walk_assignment_target_property_property(self, property);
+        oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
     }
 
     fn visit_try_statement(&mut self, statement: &oxc_ast::ast::TryStatement<'a>) {
@@ -1919,7 +1605,15 @@ pub fn walk_flags(program: &oxc_ast::ast::Program<'_>, scoping: &oxc_semantic::S
     walk_scan(program, scoping).0
 }
 
-/// [`walk_flags`] and the ids the module reaches an element by ([`ModuleScan::ids`]), sorted.
+/// The written names, [`normal_name`]d, sorted, without repeats.
+fn sorted_names(names: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = names.iter().map(|name| normal_name(name)).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// [`walk_flags`] and the names the module writes ([`ModuleScan::names`]).
 pub fn walk_scan(
     program: &oxc_ast::ast::Program<'_>,
     scoping: &oxc_semantic::Scoping,
@@ -1935,26 +1629,41 @@ fn walk_on_stack(
     let mut walk = ModuleWalk::new(scoping, program);
     oxc_ast_visit::Visit::visit_program(&mut walk, program);
     walk.finish();
-    let mut ids: Vec<Box<str>> = walk.ids.into_iter().map(Into::into).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    (walk.flags, ids)
+    let names = sorted_names(walk.names)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    (walk.flags, names)
 }
 
 /// What a page writes around a mount point ([`flags::SPELLCHECK`], [`flags::HIDES`]): an
-/// element's `spellcheck`, `aria-hidden`, `hidden` or `inert` attribute (any value: a static
-/// one never changes), an inline script whose [`scan_module`] flags one, a script it loads
-/// that the scan does not read (`script` answers for a local `src`: a module the host scans,
-/// whose flags count there); and the ids its elements carry. Tags and attributes are read as
-/// HTML's tokenizer does ([`tags`]). Third, the ids its inline scripts reach an element by
-/// ([`ModuleScan::ids`]).
+/// element's `spellcheck`, `aria-hidden`, `hidden`, `inert`, `style` or `popover` attribute
+/// (any value: a static one never changes), a `<details>`, `<dialog>` or `<template>`, an
+/// inline script whose [`scan_module`] flags one; and whether code it holds may write any
+/// element's attribute ([`flags::DOM`]): an inline script's flags, an event handler attribute
+/// (`onload="…"`, code the scan does not read), a script it loads that the scan does not read
+/// (`script` answers for a local `src`: a module the host scans, whose flags count there), a
+/// script of a type the scan does not know. Second, the ids its elements carry; third, the
+/// names its inline scripts write ([`ModuleScan::names`]). Tags and attributes are read as
+/// HTML's tokenizer does ([`tags`]).
 pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str>>, Vec<Box<str>>) {
+    let unknown = flags::SPELLCHECK | flags::HIDES | flags::DOM;
     let mut marks = 0;
     let mut ids = Vec::new();
-    let mut reached = Vec::new();
+    let mut names = Vec::new();
     for tag in tags(text) {
         for (attribute, _) in &tag.attributes {
             marks |= attribute_mark(attribute);
+            if matches!(attribute.as_str(), "style" | "popover") {
+                marks |= flags::HIDES;
+            }
+            // An event handler's code (`<body onload="…">`): not read.
+            if attribute.starts_with("on") {
+                marks |= unknown;
+            }
+        }
+        if matches!(tag.name.as_str(), "details" | "dialog" | "template") {
+            marks |= flags::HIDES;
         }
         // A disabled `<fieldset>` disables the fields below it: their spelling is shown
         // neither way (review 5 B5).
@@ -1969,7 +1678,7 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
         if tag.name == "script" {
             if let Some(src) = tag.attribute("src") {
                 if !readable(src).is_some_and(script) {
-                    marks |= flags::SPELLCHECK | flags::HIDES | flags::DOM;
+                    marks |= unknown;
                 }
                 continue;
             }
@@ -1992,12 +1701,15 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
                     | "text/x-javascript"
             ) {
                 let scanned = scan_module(tag.content.unwrap_or(""), SourceType::mjs());
-                marks |= scanned.flags & (flags::SPELLCHECK | flags::HIDES | flags::DOM);
-                reached.extend(scanned.ids.into_iter().map(Into::into));
+                marks |= scanned.flags & unknown;
+                names.extend(scanned.names.into_iter().map(Into::into));
+            } else if !(kind.contains("json") || kind == "importmap") {
+                // A type the scan does not know may still run.
+                marks |= unknown;
             }
         }
     }
-    (marks, ids, reached)
+    (marks, ids, names)
 }
 
 /// The module specifiers `text` imports, re-exports or requires (`from "x"`, `import "x"`,
@@ -2217,262 +1929,254 @@ mod tests {
             0
         );
         assert_eq!(scan_source("import x from 'solid-js/store';"), 0);
-        assert_eq!(scan_source("import x from 'kobalte';"), flags::BUILD);
-        assert_eq!(scan_source("const m = await import(name);"), flags::BUILD);
+        // A package outside the quiet list, or an import no token spells, may load anything:
+        // every element may be written.
+        let dom = flags::DOM | flags::SPELLCHECK | flags::HIDES;
+        assert_eq!(scan_source("import x from 'kobalte';"), flags::BUILD | dom);
+        assert_eq!(
+            scan_source("const m = await import(name);"),
+            flags::BUILD | dom
+        );
         assert_eq!(scan_source("import './app.css';"), 0);
         // The style picture left this scan (owner, 2026-12-10): a style is no flag.
         assert_eq!(scan_source("<div style={{ color: 'red' }} />"), 0);
         assert_eq!(scan_source("<img draggable={false} />"), 0);
         assert_eq!(
             scan_source("if (isServer) {}"),
-            flags::BUILD | flags::GLOBAL
+            // An unbound name is a global nothing declares: it may be an element.
+            flags::BUILD | flags::GLOBAL | dom
         );
         assert_eq!(scan_source("const imported = 1; const fromage = 2;"), 0);
     }
 
-    /// Review 4 B1: code that may reach an element it was not handed. The parent's 2026-12-10
-    /// scoreboard: an app's mount line and a layout's `{props.children}` reach none (Solid
-    /// inserts into the container, and inserts the children), so they leave the program's
-    /// writer proofs standing; a `children` read that keeps the nodes, a query anywhere else,
-    /// and a `render` that is not Solid's do not.
+    /// Review 6's directive: the proof that no code outside an element writes it is
+    /// fail-closed. Anything that may reach an element it was not handed, or write under a name
+    /// no token spells, is [`flags::DOM`]; the one query kept is the container handed to
+    /// Solid's `render`. Each row of review 6's B4, B5, B6 is one here.
     #[test]
-    fn dom_reach_from_the_tree() {
+    fn dom_is_fail_closed() {
         let dom = |source: &str| scan_any(source).flags & flags::DOM != 0;
         for (source, expected) in [
+            // The app's mount line, `{props.children}` in place, a ref that stores its element.
             (
-                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(\"root\")!);",
+                "import { render } from \"@solidjs/web\";\nconst App = () => <p />;\nrender(() => <App />, document.getElementById(\"root\")!);",
                 false,
             ),
             (
-                "import { render as mount } from \"@solidjs/web\";\nmount(() => <App />, document.querySelector(\"#app\") as HTMLElement);",
+                "import { render as mount } from \"@solidjs/web\";\nconst App = () => <p />;\nmount(() => <App />, document.querySelector(\"#app\") as HTMLElement);",
                 false,
             ),
             (
-                "import { hydrate } from \"@solidjs/web\";\nhydrate(() => <App />, document.body);",
+                "import { hydrate } from \"@solidjs/web\";\nconst App = () => <p />;\nhydrate(() => <App />, document.body);",
                 false,
             ),
             (
                 "export const Layout = (props) => <main><nav />{props.children}</main>;",
                 false,
             ),
+            ("let el; export const A = () => <div ref={el} />;", false),
             (
-                "export const Layout = (props) => <Show when={props.on}>{props[\"children\"]}</Show>;",
+                "let el; export const A = () => <div ref={(e) => (el = e)} />;",
                 false,
             ),
-            // The container queried with a computed selector, or another member read off it.
             (
-                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(id));",
+                "import { createSignal } from \"solid-js\"; const [n, setN] = createSignal(); export const A = () => <div ref={(e) => { setN(e); }} />;",
+                false,
+            ),
+            // The `ref` allow-list: a block of stores, a static key of a name, a literal kept,
+            // a signal's getter (it ignores the element) or setter.
+            (
+                "let a, b; let named = false; const holder = { el: null }; export const A = () => <div ref={(e) => { a = e; b = e; holder.el = e; named = true; }} />;",
+                false,
+            ),
+            (
+                "import { createSignal } from \"solid-js\"; const [n, setN] = createSignal(0); export const A = () => <div ref={n} />;",
+                false,
+            ),
+            // Not answered: a binding that may hold a function (a value, a later write, a
+            // redeclaration, a `const`), a derived signal's getter, an async arrow, a call of
+            // a name the walk does not answer, a member.
+            (
+                "const f = (e) => {}; export const A = () => <div ref={f} />;",
                 true,
             ),
             (
-                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(\"root\").firstElementChild);",
-                true,
-            ),
-            // Not Solid's `render`.
-            (
-                "import { render } from \"./mine\";\nrender(() => <App />, document.getElementById(\"root\"));",
+                "let f; f = (e) => {}; export const A = () => <div ref={f} />;",
                 true,
             ),
             (
-                "const root = document.getElementById(\"root\");\nexport { root };",
-                true,
-            ),
-            // The nodes kept: resolved, destructured, read elsewhere.
-            (
-                "import { children } from \"solid-js\";\nexport const T = (props) => { const c = children(() => props.children); return <>{c()}</>; };",
+                "var f; var f = (e) => {}; export const A = () => <div ref={f} />;",
                 true,
             ),
             (
-                "export const T = ({ children }) => <div>{children}</div>;",
+                "import { createSignal } from \"solid-js\"; const [n] = createSignal(() => 1); export const A = () => <div ref={n} />;",
                 true,
             ),
+            (
+                "let el; export const A = () => <div ref={async (e) => { el = e; }} />;",
+                true,
+            ),
+            (
+                "const decorate = (e) => {}; export const A = () => <div ref={(e) => decorate(e)} />;",
+                true,
+            ),
+            ("export const A = (props) => <div ref={props.r} />;", true),
+            (
+                "const el = 1; export const A = () => <div ref={(e) => (el = e)} />;",
+                true,
+            ),
+            (
+                "export const f = (n) => { document.title = String(n); };",
+                false,
+            ),
+            (
+                "export const f = () => { console.log(Math.max(1, 2)); setTimeout(() => {}, 1); };",
+                false,
+            ),
+            ("export const f = (a) => a[0] + a[\"x\"];", false),
+            ("import './app.css'; import { A } from './a';", false),
+            // Queries and traversals, in any spelling (B1, B4, B5).
+            (
+                "document.querySelector(\"#banner\").title = \"Status\";",
+                true,
+            ),
+            ("document.getElementById(\"label\").title;", true),
+            ("export const f = (el) => el.form.title;", true),
+            ("export const f = (el) => el.nextElementSibling;", true),
+            (
+                "export const f = (el) => el.ariaLabelledByElements[0];",
+                true,
+            ),
+            (
+                "export const f = (el) => { const { parentNode } = el; return parentNode; };",
+                true,
+            ),
+            (
+                "export const f = (el) => { let p; ({ parentNode: p } = el); return p; };",
+                true,
+            ),
+            ("export const f = (el) => el[\"parentElement\"];", true),
+            ("export const f = (e) => e.currentTarget;", true),
             (
                 "export const T = (props) => { const kids = props.children; return <div>{kids}</div>; };",
                 true,
             ),
             (
-                "export const T = (props) => <div>{props.children.title}</div>;",
+                "export const T = (props) => <div title={props.children} />;",
                 true,
             ),
-            // `document` written for itself, or for an element.
             (
-                "export const f = (n) => { document.title = String(n); };",
-                false,
+                "import { render } from \"@solidjs/web\";\nconst App = () => <p />;\nrender(() => <App />, document.getElementById(id));",
+                true,
             ),
-            // The page's own `body`: no element Solid renders (they are below the container).
+            (
+                "import { render } from \"./mine\";\nconst App = () => <p />;\nrender(() => <App />, document.getElementById(\"root\"));",
+                true,
+            ),
             (
                 "export const f = (n) => { document.body.title = String(n); };",
-                false,
+                true,
             ),
+            // Computed members, globals, `this` (B4, B6).
             (
-                "export const f = (n) => { document.body.firstElementChild.title = String(n); };",
+                "export const f = (el, relation) => el[relation].title;",
                 true,
             ),
             (
-                "export const f = (n) => { document.activeElement = n; };",
+                "window[\"doc\" + \"ument\"][\"getElement\" + \"ById\"](\"label\").title = \"Save\";",
                 true,
             ),
+            ("label.title = \"Save\";", true),
+            ("window.label.title = \"Save\";", true),
+            ("export const d = document;", true),
+            ("export function h() { this.title = \"x\"; }", true),
+            ("Reflect.set(x, \"title\", 1);", true),
+            ("Object.assign(x, { title: 1 });", true),
+            ("with (x) { title = 1; }", true),
+            // Code the scan does not read: a package's, an unspelled module.
+            ("import { decorate } from \"decorate\";\ndecorate(1);", true),
+            ("const m = await import(name);", true),
+            ("import Alias = holder.current;", true),
+            // A `ref` that does more than store its element, anywhere; an object key `ref`.
+            (
+                "export const A = () => <div ref={(el) => el.focus()} />;",
+                true,
+            ),
+            ("export const A = (props) => <div ref={props.ref} />;", true),
+            (
+                "export const A = () => <span {...{ ref: decorate }} />;",
+                true,
+            ),
+            ("export const o = { [key]: 1 };", true),
+            // Attribute writers but by a spelled name.
+            (
+                "export const f = (el, name) => el.setAttribute(name, \"x\");",
+                true,
+            ),
+            (
+                "export const f = (el) => { const set = el.setAttribute; return set; };",
+                true,
+            ),
+            ("export const f = (el) => el.attributes.title;", true),
+            ("export const f = (el) => el.innerHTML;", true),
         ] {
             assert_eq!(dom(source), expected, "{source}");
         }
+        // A module that does not parse (a `.tsrx` one, review 6 B6): everything unknown.
+        let tsrx = scan_any("export function Decorator() @{ <span /> }");
+        assert!(!tsrx.parsed);
+        assert_eq!(tsrx.flags & flags::UNREAD, flags::UNREAD);
     }
 
-    /// Review 5 B1: a member that reaches another element read by destructuring or a spelled
-    /// computed key; a `ref` whose element may reach code the scan does not read (a prop's
-    /// function, an import's, a binding that hands it on), traced through the module's own
-    /// bindings, local functions, signals and `const` object keys.
+    /// The names code writes: a member assigned, updated or deleted (any receiver but the
+    /// window and the document), an attribute writer's spelled name, a style's.
     #[test]
-    fn dom_reach_through_refs() {
-        let dom = |source: &str| scan_any(source).flags & flags::DOM != 0;
-        let walk = "import { walk } from \"./walk.js\";\n";
-        for (source, expected) in [
-            ("export const f = (el) => { const { nextElementSibling } = el; return nextElementSibling; };".to_owned(), true),
-            ("export const f = (el) => { let p; ({ parentNode: p } = el); return p; };".to_owned(), true),
-            ("export const f = (el) => el[\"parentElement\"];".to_owned(), true),
-            ("export const f = (el) => { const { style } = el; return style; };".to_owned(), false),
-            // Review 5 B1's probe: a local name for a `ref` that calls a prop's function.
-            ("export const D = (props) => { const forward = (el) => props.elementRef(el); return <span ref={forward} />; };".to_owned(), true),
-            (format!("{walk}export const D = () => {{ const forward = (el) => queueMicrotask(() => walk(el)); return <span ref={{forward}} />; }};"), true),
-            (format!("{walk}function forward(el) {{ walk(el); }}\nexport const D = () => <span ref={{forward}} />;"), true),
-            (format!("{walk}export const D = () => <span ref={{(el) => walk(el)}} />;"), true),
-            // Kept: assigned to a module binding read only for members or tests.
-            ("let input;\nconst focus = () => input.focus();\nexport const D = () => <input ref={(el) => (input = el)} onClick={focus} />;".to_owned(), false),
-            ("let input;\nsetTimeout(() => input && input.focus());\nexport const D = () => <input ref={input} />;".to_owned(), false),
-            ("let input;\nsetTimeout(() => { if (input) input.title = \"a\"; });\nexport const D = () => <input ref={input} />;".to_owned(), false),
-            ("function keep(el) { el.focus(); }\nexport const D = () => <input ref={keep} />;".to_owned(), false),
-            ("function setup(node) { node.classList.add(\"x\"); }\nexport const D = () => <input ref={(el) => setup(el)} />;".to_owned(), false),
-            ("export const D = () => <input ref={() => console.count()} />;".to_owned(), false),
-            // Handed on: returned through a helper, exported, stored in an import's object or
-            // an array, passed to a component, written to a `let` that is.
-            (format!("{walk}const id = (n) => n;\nexport const D = () => <input ref={{(el) => walk(id(el))}} />;"), true),
-            ("export let input;\nexport const D = () => <input ref={(el) => (input = el)} />;".to_owned(), true),
-            ("import { store } from \"./store.js\";\nexport const D = () => <input ref={(el) => (store.el = el)} />;".to_owned(), true),
-            ("const list = [];\nexport const D = () => <input ref={(el) => list.push(el)} />;".to_owned(), true),
-            ("import { Foo } from \"./foo.jsx\";\nlet input;\nexport const D = () => <><input ref={(el) => (input = el)} /><Foo target={input} /></>;".to_owned(), true),
-            (format!("{walk}let input;\nexport const D = () => <input ref={{(el) => {{ input = el; walk([input]); }}}} />;"), true),
-            ("let input = (el) => el;\nexport const D = () => <input ref={input} />;".to_owned(), true),
-            ("export const D = (props) => <input ref={props.r} />;".to_owned(), true),
-            ("export const D = (r) => <input ref={r} />;".to_owned(), true),
-            ("export function D(r) { return <input ref={r} />; }".to_owned(), true),
-            ("export const D = () => <input ref={({ parentNode }) => parentNode} />;".to_owned(), true),
-            // A `const` object's key: read for members, or handed on.
-            ("const r = { current: null };\nsetTimeout(() => r.current.focus());\nexport const D = () => <input ref={(el) => (r.current = el)} />;".to_owned(), false),
-            (format!("{walk}const r = {{ current: null }};\nsetTimeout(() => walk(r.current));\nexport const D = () => <input ref={{(el) => (r.current = el)}} />;"), true),
-            (format!("{walk}const r = {{ current: null }};\nsetTimeout(() => {{ const {{ current }} = r; walk(current); }});\nexport const D = () => <input ref={{(el) => (r.current = el)}} />;"), true),
-            // A signal of Solid's: the getter read for members or tests, the setter called
-            // with a value; an updater receives the element; the getter handed on.
-            ("import { createSignal } from \"solid-js\";\nexport function D() { const [el, setEl] = createSignal(); setTimeout(() => el()?.focus()); return <input ref={setEl} />; }".to_owned(), false),
-            ("import { createSignal } from \"solid-js\";\nexport function D() { const [el, setEl] = createSignal(); setTimeout(() => setEl(null)); return <input ref={setEl} onClick={() => el() && el().blur()} />; }".to_owned(), false),
-            ("import { createSignal } from \"solid-js\";\nexport function D() { const [el, setEl] = createSignal(); return <input ref={(e) => setEl(e)} />; }".to_owned(), false),
-            (format!("{walk}import {{ createSignal }} from \"solid-js\";\nexport function D() {{ const [el, setEl] = createSignal(); walk(el); return <input ref={{setEl}} />; }}"), true),
-            (format!("{walk}import {{ createSignal }} from \"solid-js\";\nexport function D() {{ const [el, setEl] = createSignal(); setTimeout(() => setEl((prev) => (walk(prev), prev))); return <input ref={{setEl}} />; }}"), true),
-            (format!("{walk}import {{ createSignal }} from \"solid-js\";\nexport function D() {{ const [el, setEl] = createSignal(); setTimeout(() => walk(el())); return <input ref={{setEl}} />; }}"), true),
-            // Not Solid's signal: the setter is any function.
-            ("import { createSignal } from \"./mine\";\nexport function D() { const [el, setEl] = createSignal(); return <input ref={setEl} />; }".to_owned(), true),
-        ] {
-            assert_eq!(dom(&source), expected, "{source}");
-        }
-    }
-
-    /// Review 5 B2: `{props.children}` is inserted where it stands only as a JSX child (or a
-    /// component's own `children`); another attribute hands the nodes to code that reads them
-    /// under another name.
-    #[test]
-    fn children_only_in_place() {
-        let dom = |source: &str| scan_any(source).flags & flags::DOM != 0;
+    fn names_a_module_writes() {
+        let names = |source: &str| scan_any(source).names;
         for (source, expected) in [
             (
-                "export const L = (props) => <Labeler target={props.children} />;",
-                true,
+                "export const f = (el) => { el.title = \"x\"; };",
+                vec!["title"],
             ),
             (
-                "export const L = (props) => <div title={props.children} />;",
-                true,
+                "export const f = (el) => { el[\"ariaPressed\"] ||= \"x\"; };",
+                vec!["ariapressed"],
             ),
             (
-                "export const L = (props) => <Labeler children={props.children} />;",
-                false,
+                "export const f = (el) => el.setAttribute(\"Aria-Pressed\", \"x\");",
+                vec!["ariapressed"],
             ),
             (
-                "export const L = (props) => <Card>{props.children}</Card>;",
-                false,
+                "export const f = (el) => el.removeAttribute(\"title\");",
+                vec!["title"],
             ),
+            (
+                "export const f = (el) => { el.n++; delete el.only; };",
+                vec!["n", "only"],
+            ),
+            (
+                "export const f = (el) => { ({ a: el.title } = {}); };",
+                vec!["title"],
+            ),
+            (
+                "export const f = (el) => { el.className = \"x\"; };",
+                vec!["class"],
+            ),
+            ("export const f = (el) => el.style.display;", vec!["style"]),
+            (
+                "export const f = (el) => el.classList.add(\"x\");",
+                vec!["class"],
+            ),
+            ("export const f = (d) => d.showModal();", vec!["open"]),
+            ("export const f = (n) => { document.title = n; };", vec![]),
+            ("export const f = (el) => el.title;", vec![]),
         ] {
-            assert_eq!(dom(source), expected, "{source}");
+            let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(names(source), expected, "{source}");
         }
-    }
-
-    /// Review 5 FN1: `document.getElementById("x")` written through a member that reaches no
-    /// other element reaches the element of that id alone; any other use of the query reaches
-    /// anything.
-    #[test]
-    fn ids_a_module_reaches() {
-        for (source, dom, ids) in [
-            (
-                "document.getElementById(\"banner\").title = \"Status\";",
-                false,
-                &["banner"][..],
-            ),
-            (
-                "document.getElementById(\"banner\").setAttribute(\"title\", \"x\");",
-                false,
-                &["banner"],
-            ),
-            (
-                "document.getElementById(\"banner\")?.removeAttribute(\"title\");",
-                false,
-                &["banner"],
-            ),
-            (
-                "document.getElementById(\"banner\").ariaPressed = \"true\";",
-                false,
-                &["banner"],
-            ),
-            (
-                "document.getElementById(\"banner\").nextElementSibling.title = \"x\";",
-                true,
-                &[],
-            ),
-            (
-                "document.getElementById(\"banner\").innerHTML = \"x\";",
-                true,
-                &[],
-            ),
-            (
-                "document.getElementById(\"banner\").closest(\"main\").title = \"x\";",
-                true,
-                &[],
-            ),
-            (
-                "document.getElementById(\"banner\").form.title = \"x\";",
-                true,
-                &[],
-            ),
-            (
-                "const b = document.getElementById(\"banner\");\nb.title = \"x\";",
-                true,
-                &[],
-            ),
-            ("document.getElementById(name).title = \"x\";", true, &[]),
-            (
-                "document.querySelector(\"#banner\").title = \"x\";",
-                true,
-                &[],
-            ),
-        ] {
-            let scanned = scan_any(source);
-            assert_eq!(scanned.flags & flags::DOM != 0, dom, "{source}");
-            assert_eq!(scanned.ids, ids, "{source}");
-        }
-        // The marks such a write may leave are still the module's.
-        let scanned =
-            scan_any("document.getElementById(\"root\").setAttribute(\"aria-hidden\", \"true\");");
-        assert_eq!(scanned.flags & flags::HIDES, flags::HIDES);
-        let (_, _, reached) = page_marks(
-            "<div id=\"root\"></div><script>document.getElementById(\"banner\").title = \"x\";</script>",
-            &|_| true,
-        );
-        assert_eq!(reached, vec![Box::<str>::from("banner")]);
+        assert!(names_write(&["ariapressed".into()], "aria-pressed"));
+        assert!(names_write(&["dataset".into()], "data-note"));
+        assert!(!names_write(&["title".into()], "aria-pressed"));
     }
 
     /// Review 5 B3: what the host's walk alone knows of the checked module (an import landing
@@ -2501,10 +2205,12 @@ mod tests {
             flags::SPELLCHECK | flags::HIDES
         );
         assert!(!scan.reaches_dom(Some("/r/b.jsx"), 0));
-        scan.module_ids = vec![("/r/b.jsx".into(), vec!["banner".into()])];
-        assert!(scan.reaches_id(Some("/r/a.jsx"), &[], "banner"));
-        assert!(!scan.reaches_id(Some("/r/b.jsx"), &[], "banner"));
-        assert!(!scan.reaches_id(Some("/r/a.jsx"), &[], "label"));
+        scan.module_names = vec![("/r/b.jsx".into(), vec!["title".into()])];
+        assert_eq!(
+            scan.names_without(Some("/r/a.jsx")),
+            vec![Box::<str>::from("title")]
+        );
+        assert!(scan.names_without(Some("/r/b.jsx")).is_empty());
     }
 
     /// Review 5 B5: a page's disabled `<fieldset>` around a mount point disables its fields.
@@ -2602,7 +2308,7 @@ mod tests {
         assert_eq!(page_marks("<main inert><div id=a>", &all).0, flags::HIDES);
         assert_eq!(
             page_marks("<script>document.body.spellcheck = false</script>", &all).0,
-            flags::SPELLCHECK
+            flags::SPELLCHECK | flags::HIDES | flags::DOM
         );
         assert_eq!(
             page_marks("<!-- <body hidden> --><p>x</p>", &all),

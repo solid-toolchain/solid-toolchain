@@ -467,7 +467,11 @@ fn a_server_function_helper_from_web() {
     ] {
         let reported = imports_run(source, SourceType::jsx(), Answer::Yes, &render);
         assert_eq!(spans(source, &reported), [expected], "{source}");
-        assert!(reported[0].message.contains("TypeError"), "{source}");
+        // What Solid 2 lacks, not when a throw comes (review 6 B10).
+        assert!(
+            reported[0].message.contains("no function to call"),
+            "{source}"
+        );
     }
     for (source, source_type, missing) in [
         // Optional, read without a call, another name, the right module, a link the resolver

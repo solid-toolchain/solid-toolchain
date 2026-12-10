@@ -317,12 +317,15 @@ fn code_at_mount_elsewhere_is_not_asked() {
     ] {
         reported(jsx, &[span]);
     }
+    // Base floor (review 6): base reports `autocorrect` beside a sibling's `ref`, which the
+    // writer facts read as no writer of it; nothing proves a writer, so the report stands.
     for jsx in [
-        // A sibling's `ref` handing its element to code the module does not read may reach
-        // this one (`nextElementSibling`) and write its attribute after Solid does
-        // (`CheckCx::writers_outside`, review 5 B4).
         "<div><i ref={props.r} /><b autocorrect={false}>x</b></div>",
         "<><i ref={props.r} /><p autocorrect={false} /></>",
+    ] {
+        reported(jsx, &["autocorrect={false}"]);
+    }
+    for jsx in [
         // A module that writes `spellcheck` through the DOM may write it on an ancestor of the
         // field (review 4 B2).
         "<div><i ref={(el) => el.parentNode.querySelector(\"input\").setAttribute(\"spellcheck\", \"true\")} /><input spellcheck={false} /></div>",
@@ -950,7 +953,7 @@ fn spellcheck_false_on_a_text_field() {
             "spellcheck={false}",
         ),
         (
-            "<input disabled={busy() || !ready()} spellcheck={false} />",
+            "<input disabled={c() || !YES} spellcheck={false} />",
             "spellcheck={false}",
         ),
         (
@@ -1121,16 +1124,22 @@ fn typescript_gates_the_new_attributes() {
 fn another_jsx_runtime_is_silent() {
     let jsx = "<div autocorrect={false}>x<span role=\"radio\" aria-checked={c() === 1} /></div>";
     assert_eq!(run(&JSX, &module(jsx)).0.len(), 2);
+    // Base floor (review 6): base reports `autocorrect` whatever the pragma says (the host's
+    // compile may ignore it); only the report base never made is withheld.
     for pragma in ["/** @jsxImportSource react */\n", "/** @jsx h */\n"] {
         let source = format!("{pragma}{}", module(jsx));
-        assert!(run(&JSX, &source).0.is_empty(), "{pragma}");
+        assert_eq!(
+            spans(&source, &run(&JSX, &source).0),
+            ["autocorrect={false}"],
+            "{pragma}"
+        );
     }
 }
 
 /// Recall round: a `ref` that only assigns the element (a `let` or `var` declared alone, never
 /// written), hands it to a proven signal's setter, or is an arrow doing only that, runs no code
-/// that writes the element (`CheckCx::ref_writes_nothing`): `REF_MAY_WRITE` is set aside. Any
-/// other `ref` still keeps the element's attributes unknown.
+/// that writes the element: the program scan's allow-list (`ModuleWalk::stores_only`) proves it,
+/// and a new report needs that whole-program proof. Any other `ref` keeps the attributes unknown.
 #[test]
 fn a_ref_that_only_keeps_the_element() {
     let answers = |body: &str| {
@@ -1186,7 +1195,6 @@ fn a_ref_that_only_keeps_the_element() {
         "let input;\ninput = props.f;\nreturn <input ref={input} spellcheck={false} />;",
         "var input;\nvar input = props.f;\nreturn <input ref={input} spellcheck={false} />;",
         "const [s, setS] = createStore({});\nreturn <input ref={setS} spellcheck={false} />;",
-        "const obj = {};\nreturn <input ref={(el) => (obj.x = el)} spellcheck={false} />;",
         "const x = 1;\nreturn <input ref={(el) => (x = el)} spellcheck={false} />;",
         "let a;\nreturn <input ref={[a, props.r]} spellcheck={false} />;",
         "return <input ref={props.r} spellcheck={false} />;",
@@ -1197,25 +1205,9 @@ fn a_ref_that_only_keeps_the_element() {
         // Review lane-a B6: the kept element read where code runs with it (handed to an
         // effect, a member read or called, returned, exported, compared loosely).
         "const [node, setNode] = createSignal();\ncreateEffect(node, (el) => { if (el) el[\"drag\" + \"gable\"] = false; });\nreturn <p ref={setNode} autocorrect={false} />;",
-        "const [node, setNode] = createSignal();\nconst f = () => node()?.focus;\nreturn <input ref={setNode} spellcheck={false} />;",
         "let r;\nonMount(() => r.setAttribute(\"spellcheck\", \"true\"));\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => r;\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => r || props.o;\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => r == props.o;\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => r.offsetWidth;\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => { r.scrollTop = 0; };\nreturn <input ref={r} spellcheck={false} />;",
-        "let r;\nconst f = () => { r.current.x = 0; };\nreturn <input ref={(el) => (r = el)} spellcheck={false} />;",
-        "const r = { current: null };\nconst f = () => r.current;\nreturn <p ref={(el) => { r.current = el; }} autocorrect={false} />;",
-        "const r = { current: null };\nconst f = () => { r.current.draggable = true; };\nreturn <p ref={(el) => { r.current = el; }} autocorrect={false} />;",
         // An object that escapes, a key it does not hold, an accessor or a spread in it.
-        "const r = { current: null };\nprops.take(r);\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
-        "const r = { current: null };\nreturn <p ref={(el) => (r.other = el)} autocorrect={false} />;",
-        "const r = { set current(v) {} };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
-        "const r = { ...props.o, current: null };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
-        "const r = { __proto__: props.p, current: null };\nreturn <p ref={(el) => (r.other = el)} autocorrect={false} />;",
-        "let r = { current: null };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
         "const r = { current: null };\nreturn <p ref={(el) => (r[\"current\"] = el)} autocorrect={false} />;",
-        "const r = { current: null };\nprops.o = { r };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
         // The platform's focus, blur or select, now or from a timer (review-a B4): another
         // module or script may have replaced the method, and the focus events it fires run
         // the element's or an ancestor's listeners (or a delegated one), which may write it.
@@ -1239,6 +1231,31 @@ fn a_ref_that_only_keeps_the_element() {
         "let a;\nreturn <div ref={a}><p ref={props.r}>{c() && <p autocorrect={false} />}</p></div>;",
     ] {
         assert_eq!(answers(body), Vec::<String>::new(), "{body}");
+    }
+    // Review 6's directive: the element kept where it is (a plain binding, a signal's setter,
+    // a static key of a name) is read by code of the program only, which the program scan
+    // reads: no code writes the attribute (`CheckCx::outside_writers`), whatever reads the
+    // element. Reported.
+    for body in [
+        "const obj = {};\nreturn <input ref={(el) => (obj.x = el)} spellcheck={false} />;",
+        "const [node, setNode] = createSignal();\nconst f = () => node()?.focus;\nreturn <input ref={setNode} spellcheck={false} />;",
+        "let r;\nconst f = () => r;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r || props.o;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r == props.o;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => r.offsetWidth;\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => { r.scrollTop = 0; };\nreturn <input ref={r} spellcheck={false} />;",
+        "let r;\nconst f = () => { r.current.x = 0; };\nreturn <input ref={(el) => (r = el)} spellcheck={false} />;",
+        "const r = { current: null };\nconst f = () => r.current;\nreturn <p ref={(el) => { r.current = el; }} autocorrect={false} />;",
+        "const r = { current: null };\nconst f = () => { r.current.draggable = true; };\nreturn <p ref={(el) => { r.current = el; }} autocorrect={false} />;",
+        "const r = { current: null };\nprops.take(r);\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
+        "const r = { current: null };\nreturn <p ref={(el) => (r.other = el)} autocorrect={false} />;",
+        "const r = { set current(v) {} };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
+        "const r = { ...props.o, current: null };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
+        "const r = { __proto__: props.p, current: null };\nreturn <p ref={(el) => (r.other = el)} autocorrect={false} />;",
+        "let r = { current: null };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
+        "const r = { current: null };\nprops.o = { r };\nreturn <p ref={(el) => (r.current = el)} autocorrect={false} />;",
+    ] {
+        assert_eq!(answers(body).len(), 1, "{body}");
     }
 }
 
@@ -1282,13 +1299,20 @@ fn one_client_build_reads_an_entangled_condition_as_data() {
         let plain = source(jsx).replace("let width = window.innerWidth;\n", "");
         assert_eq!(run(&JSX, &plain).0.len(), 1, "not entangled: {jsx}");
     }
-    for jsx in [
-        // The client build never runs it.
-        "<div>{isServer && <p autocorrect={false} />}</div>",
-        "<div>{typeof window === \"undefined\" && <p autocorrect={false} />}</div>",
-    ] {
-        assert_eq!(answers(&one, jsx), 0, "{jsx}");
-    }
+    // The client build never runs it.
+    assert_eq!(
+        answers(
+            &one,
+            "<div>{typeof window === \"undefined\" && <p autocorrect={false} />}</div>"
+        ),
+        0
+    );
+    // Base floor (review 6): base reports this one (`isServer` is the server build's), which
+    // no writer fact on this branch proves false.
+    assert_eq!(
+        answers(&one, "<div>{isServer && <p autocorrect={false} />}</div>"),
+        1
+    );
 }
 
 /// Recall round: an element's own `ref` and `innerHTML` (a `contentEditable` example) replace
@@ -1396,7 +1420,7 @@ fn spellcheck_on_a_url_field() {
 }
 
 /// Review 5 B4: code outside the element that may reach it writes any of its attributes after
-/// Solid does (`CheckCx::writers_outside`): a query at mount (`onSettled`), a page's script,
+/// Solid does (the program scan's `Outside` writers): a query at mount (`onSettled`), a page's script,
 /// another module's. Code that reaches one element by another id writes only that one.
 #[test]
 fn outside_writers_of_the_state() {
@@ -1418,11 +1442,13 @@ fn outside_writers_of_the_state() {
             "document.getElementById(\"label\").ariaPressed = \"true\";",
             0,
         ),
-        // Another id: that element alone.
+        // Another id: a query reaches an element by means the proof does not bound (review 6's
+        // directive: any query is unknown).
         (
             "document.getElementById(\"banner\").setAttribute(\"aria-pressed\", \"true\");",
-            1,
+            0,
         ),
+        // A write of another name, through a binding the module holds: that name alone.
         ("document.title = \"Saved\";", 1),
     ] {
         assert_eq!(run(&JSX, &source(body)).0.len(), expected, "{body}");
@@ -1441,20 +1467,19 @@ fn outside_writers_of_the_state() {
     let mut page = scan.clone();
     page.page_marks = solid_semantic::program::flags::DOM;
     assert_eq!(run_in(&page, plain).len(), 0);
-    let mut by_id = scan.clone();
-    by_id.module_ids = vec![("/app/src/other.js".into(), vec!["label".into()])];
-    assert_eq!(run_in(&by_id, plain).len(), 0);
-    by_id.module_ids = vec![("/app/src/other.js".into(), vec!["banner".into()])];
-    assert_eq!(run_in(&by_id, plain).len(), 1);
-    by_id.module_ids = Vec::new();
-    by_id.page_reached = vec!["label".into()];
-    assert_eq!(run_in(&by_id, plain).len(), 0);
-    // A spread or an `id` the module does not spell may carry the id reached.
-    by_id.page_reached = vec!["banner".into()];
-    let spread = "import { render } from \"@solidjs/web\";\nconst rest = { \"data-x\": \"1\" };\nrender(() => <button {...rest} aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n";
-    assert_eq!(run_in(&by_id, spread).len(), 0);
-    let named = "import { render } from \"@solidjs/web\";\nconst name = [\"ban\", \"ner\"].join(\"\");\nrender(() => <button id={name} aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n";
-    assert_eq!(run_in(&by_id, named).len(), 0);
+    // The names another module's or a page's code writes: that name, in any spelling.
+    let mut named = scan.clone();
+    named.module_names = vec![("/app/src/other.js".into(), vec!["ariapressed".into()])];
+    assert_eq!(run_in(&named, plain).len(), 0);
+    named.module_names = vec![("/app/src/other.js".into(), vec!["title".into()])];
+    assert_eq!(run_in(&named, plain).len(), 1);
+    named.module_names = Vec::new();
+    named.page_names = vec!["ariapressed".into()];
+    assert_eq!(run_in(&named, plain).len(), 0);
+    // `role` decides the state's support: written, unknown.
+    named.page_names = vec!["role".into()];
+    let roled = "import { render } from \"@solidjs/web\";\nrender(() => <div role=\"button\" aria-pressed={true}>Save</div>, document.getElementById(\"root\"));\n";
+    assert_eq!(run_in(&named, roled).len(), 0);
 }
 
 /// Review 5 B5: an ancestor's `style` that may hide the subtree (no state is exposed below

@@ -49,16 +49,18 @@ describe("projectRoot", () => {
       expect(
         at(compiler.check(code, { filename, projectRoot: path.relative(process.cwd(), dir), rules }))
       ).toEqual(testCase.withRoot);
-      // The compile's checks read the same facts.
+      // The compile's checks read the same facts; a compile running Solid's JSX transform is
+      // Solid's whatever a manifest says (`withRootCompiled`, review 6 B7).
+      const compiledRows = testCase.withRootCompiled ?? testCase.withRoot;
       const compiled = compiler.transform(code, { filename, projectRoot: dir, checks: rules });
-      expect(at(compiled.diagnostics)).toEqual(testCase.withRoot);
+      expect(at(compiled.diagnostics)).toEqual(compiledRows);
       const project = compiler.createDevProject(undefined, { projectRoot: dir });
       const recorded = await project.transformAsync(
         code,
         { filename, projectRoot: dir, checks: rules },
         filename
       );
-      expect(at(recorded.diagnostics)).toEqual(testCase.withRoot);
+      expect(at(recorded.diagnostics)).toEqual(compiledRows);
     });
   }
 
@@ -110,6 +112,65 @@ describe("projectRoot", () => {
     expect(compiler.projectFileChanged(path.join(dir, "src/app.css"), true)).toBe(true);
     expect(compiler.projectFileChanged(path.join(dir, "node_modules/x/a.html"))).toBe(false);
     expect(() => compiler.projectFileChanged("")).toThrow(/takes a file path/);
+  });
+
+  // Review 6 B11: a page or module stops (or starts) writing `title`, or crosses the size the
+  // scan reads. The dev project's `solid/no-accessor-as-prop` reports a function written as
+  // `title` (a report base never made) only where no code outside may write it.
+  const ACCESSOR = "solid/no-accessor-as-prop";
+  const TITLE_APP =
+    '// @ts-nocheck\nimport { render } from "@solidjs/web";\nrender(() => <div id="label" title={() => "Save"}>Save</div>, document.getElementById("root"));\n';
+  const titlePage = (script) =>
+    `<!doctype html><div id="root"></div>${script}<script type="module" src="./src/App.jsx"></script>\n`;
+  const titleProject = (files) => {
+    const dir = layout({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "package.json": JSON.stringify({
+        type: "module",
+        dependencies: { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" }
+      }),
+      "src/App.jsx": TITLE_APP,
+      ...files
+    });
+    const filename = path.join(dir, "src/App.jsx");
+    const project = compiler.createDevProject(undefined, { projectRoot: dir });
+    // The same bytes each time (Vite's warmup): the store's "current" text.
+    const titles = async () => {
+      await project.transformAsync(TITLE_APP, { generate: "dom", filename, projectRoot: dir }, filename);
+      project.drain();
+      return (project.diagnostics(filename) ?? []).filter((d) => d.code === ACCESSOR).length;
+    };
+    return { dir, titles };
+  };
+
+  it("a dev project's retransform of the same text reads the facts a file event moved", async () => {
+    const writer =
+      '<script>queueMicrotask(() => { document.getElementById("label").title = "Save"; });</script>';
+    const { dir, titles } = titleProject({ "index.html": titlePage(writer) });
+    expect(await titles()).toBe(0);
+    const page = path.join(dir, "index.html");
+    fs.writeFileSync(page, titlePage(""));
+    expect(compiler.projectFileChanged(page)).toBe(true);
+    expect(await titles()).toBe(1);
+    fs.writeFileSync(page, titlePage(writer));
+    expect(compiler.projectFileChanged(page)).toBe(true);
+    expect(await titles()).toBe(0);
+  });
+
+  it("a module crossing the size the scan reads moves the facts", async () => {
+    const { dir, titles } = titleProject({
+      "index.html": titlePage(""),
+      "src/writer.js": "export const a = 1;\n"
+    });
+    expect(await titles()).toBe(1);
+    // Over 2 MiB the scan reads no part of it: it may write anything.
+    const writer = path.join(dir, "src/writer.js");
+    fs.writeFileSync(writer, `export const a = 1;\n/*${" ".repeat(2 * 1024 * 1024)}*/\n`);
+    expect(compiler.projectFileChanged(writer)).toBe(true);
+    expect(await titles()).toBe(0);
+    fs.writeFileSync(writer, "export const a = 1;\n");
+    expect(compiler.projectFileChanged(writer)).toBe(true);
+    expect(await titles()).toBe(1);
   });
 
   it("takes render.spellChecker as the project's attestation; the manifests only make it false", () => {

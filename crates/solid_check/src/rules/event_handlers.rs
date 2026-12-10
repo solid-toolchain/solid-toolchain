@@ -160,9 +160,8 @@ impl Check for EventHandlers {
             names: std::cell::OnceCell::new(),
             scoping: &cx.facts.scoping,
             consts: cx.shared.const_objects(cx.module, &cx.facts.scoping),
-            refs_write_nothing: crate::writers::refs_answered(&element.attributes, |value| {
-                cx.ref_writes_nothing(value)
-            }) && !cx.writers_outside(&element.attributes),
+            outside: cx.outside_writers(),
+            elsewhere: cx.jsx_elsewhere(),
             writers: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
@@ -347,8 +346,10 @@ struct Element<'e, 'a> {
     /// The module's scopes and `const` objects, for the last writer ([`crate::writers`]).
     scoping: &'e oxc_semantic::Scoping,
     consts: &'e crate::writers::ConstObjects,
-    /// Every `ref` on the element runs no code that writes it ([`crate::writers::Writers::of`]).
-    refs_write_nothing: bool,
+    /// What code outside the element may write ([`crate::writers::Writers::of`]).
+    outside: &'e crate::Outside,
+    /// Another JSX runtime may compile the module (`CheckCx::jsx_elsewhere`).
+    elsewhere: bool,
     /// Every sink's last writer, found once per element.
     writers: std::cell::OnceCell<crate::writers::Writers<'e, 'a>>,
 }
@@ -373,7 +374,7 @@ impl<'e, 'a> Element<'e, 'a> {
                 self.tag,
                 self.scoping,
                 self.consts,
-                self.refs_write_nothing,
+                self.outside,
             )
         });
         (
@@ -544,9 +545,10 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             if !is_lowercase_handler_name(name) || !found.value.is_handler() {
                 return None;
             }
-            // A later writer of the name replaces the function before Solid writes it.
+            // A later writer of the name replaces the function before Solid writes it: base
+            // (main) reports unless that is proven (review 6's base floor).
             let (last, at) = element.last(found, crate::writers::Sink::Attribute(name));
-            if !last.kept(at) {
+            if last.replaced(at) {
                 return None;
             }
             let event = name[2..].to_ascii_lowercase();
@@ -563,8 +565,11 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 // `once`, `only`, `onfoobar`: no event Solid's types declare, but the function
                 // is still written as the attribute's text. No fix (no declared name to write);
                 // not on a custom element, whose own code may read it as a property.
+                // A report base (main) does not make: only where the function is proven what
+                // the element keeps (no writer outside it, no spread the model cannot read)
+                // and Solid's transform compiles the module.
                 None if events::declared_handler(&event).is_none() => {
-                    if element.custom {
+                    if element.custom || element.elsewhere || !last.kept(at) {
                         return None;
                     }
                     (
@@ -610,7 +615,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 // The constant must be the listener's last writer: a later attribute, key (in
                 // the same literal, a nested one) or `const` object's key replaces it.
                 let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
-                if !last.kept_unless_unknown(at) {
+                if last.replaced(at) {
                     return None;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -642,9 +647,9 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 return None;
             }
             // Replaced by a later writer, or a nullish value: no listener is bound under the
-            // name (review lane-a B5).
+            // name (review lane-a B5). Only a proven one (review 6's base floor).
             let (last, at) = element.last(found, crate::writers::Sink::Listener(&event));
-            if !last.kept(at) {
+            if last.replaced(at) {
                 return None;
             }
             // A constant on the planned path is written as an attribute, not bound.

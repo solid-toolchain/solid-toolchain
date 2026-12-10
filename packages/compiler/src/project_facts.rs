@@ -60,6 +60,15 @@ impl RootFacts {
 
 static ROOTS: Mutex<Option<FxHashMap<String, Arc<RootFacts>>>> = Mutex::new(None);
 
+/// Bumped by every invalidation ([`invalidate_project_facts`], [`project_file_changed`]): a
+/// read that ran across one may have read the files before the event, and is not kept (review
+/// 6 N2).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The reads running outside the lock ([`of`]): a file event while one runs moves what it
+/// returns ([`project_file_changed`] says so).
+static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn roots() -> std::sync::MutexGuard<'static, Option<FxHashMap<String, Arc<RootFacts>>>> {
     ROOTS
         .lock()
@@ -80,14 +89,26 @@ pub(crate) fn absolute(path: &str) -> String {
 }
 
 /// The facts of the project at `root` ([`absolute`]), read on the first call for it. The read
-/// runs outside the lock: two first calls may both read, and one result is kept.
+/// runs outside the lock: two first calls may both read, and one result is kept; a read an
+/// invalidation ran across is returned but not kept (review 6 N2).
 pub(crate) fn of(root: &str) -> Arc<RootFacts> {
+    use std::sync::atomic::Ordering;
     let root = absolute(root);
-    if let Some(facts) = roots().get_or_insert_default().get(&root) {
-        return facts.clone();
-    }
+    let generation = {
+        let mut guard = roots();
+        if let Some(facts) = guard.get_or_insert_default().get(&root) {
+            return facts.clone();
+        }
+        READING.fetch_add(1, Ordering::SeqCst);
+        GENERATION.load(Ordering::SeqCst)
+    };
     let facts = Arc::new(RootFacts::read(&root));
-    roots()
+    let mut guard = roots();
+    READING.fetch_sub(1, Ordering::SeqCst);
+    if GENERATION.load(Ordering::SeqCst) != generation {
+        return facts;
+    }
+    guard
         .get_or_insert_default()
         .entry(root)
         .or_insert(facts)
@@ -99,7 +120,9 @@ pub(crate) fn of(root: &str) -> Arc<RootFacts> {
 /// a page or a module is added, changed or removed).
 #[napi(js_name = "invalidateProjectFacts")]
 pub fn invalidate_project_facts() {
-    *roots() = None;
+    let mut guard = roots();
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *guard = None;
 }
 
 /// A file event at `file` (`createdOrRemoved`: created, removed or renamed to or from): drops
@@ -116,8 +139,11 @@ pub fn project_file_changed(file: String, created_or_removed: Option<bool>) -> b
     let path = std::path::Path::new(&file);
     let created_or_removed = created_or_removed.unwrap_or(false);
     let mut guard = roots();
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // A read running now may have read the file before this event: what it returns moves.
+    let reading = READING.load(std::sync::atomic::Ordering::SeqCst) > 0;
     let Some(map) = guard.as_mut() else {
-        return false;
+        return reading;
     };
     let before = map.len();
     map.retain(|root, facts| {
@@ -142,5 +168,5 @@ pub fn project_file_changed(file: String, created_or_removed: Option<bool>) -> b
                 created_or_removed,
             ))
     });
-    map.len() != before
+    map.len() != before || reading
 }

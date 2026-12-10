@@ -99,11 +99,6 @@ impl Check for NoSingleArgCreateEffect {
         "Solid 1.x's one-function `createEffect(fn)`/`createRenderEffect(fn)`, where Solid 2's build that runs it throws (only where TypeScript does not check the file; in a project, where its module graph proves the client build loads the module, or everywhere with `render.serverRender: false`)"
     }
 
-    /// Review 3 F1: a call of Solid's `createEffect`, which throws in Solid 2 whoever compiles the JSX.
-    fn premise_outside_jsx(&self) -> bool {
-        true
-    }
-
     fn needs(&self) -> Needs {
         // The coverage question (`Ask::Checked`) for JavaScript the host does not place; silent
         // unless the call is proven to run in the client build (research F1).

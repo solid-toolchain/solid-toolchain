@@ -217,7 +217,7 @@ fn style_may_hide(cx: &CheckCx<'_, '_>, value: Option<&JSXAttributeValue<'_>>) -
 /// The marks a native element may write on its subtree: an attribute that writes one
 /// ([`attribute_mark`], `attr:`/`prop:`/`bool:` spellings too) whose value does not leave it
 /// unwritten, a spread that may hold one (not closed: `CheckCx::spreads_closed`), a `ref` no
-/// fact proves writes nothing (`CheckCx::ref_writes_nothing`: code handed the element may write
+/// fact proves writes nothing (`CheckCx::outside_writers`: code handed the element may write
 /// any). A `style` that may hide it ([`style_may_hide`]) hides; a `<fieldset>` that may be
 /// `disabled` disables the fields below it, whose spelling is then shown neither way (marked
 /// as a `spellcheck` writer; a field in its first `<legend>` is not disabled, and is silent
@@ -248,15 +248,10 @@ fn own_marks(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str]) ->
             JSXAttributeName::Identifier(name) => name.name.as_str(),
             JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
         };
+        // A `ref`'s code is the program's: the marks it writes by name are the scan's
+        // (`ProgramScan::marks`); by other means, unknown (`CheckCx::outside_writers`).
         if name == "ref" {
-            let inert = match &attribute.value {
-                Some(JSXAttributeValue::ExpressionContainer(container)) => container
-                    .expression
-                    .as_expression()
-                    .is_some_and(|value| cx.ref_writes_nothing(value)),
-                _ => false,
-            };
-            if !inert {
+            if cx.outside_writers().any() {
                 marks |= both;
             }
             continue;

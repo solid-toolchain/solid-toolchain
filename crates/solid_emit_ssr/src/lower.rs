@@ -331,9 +331,20 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         } else {
             Some(parts.validation_markup())
         };
-        // A value or a spread inside a tag whose attributes decide its parse: not known.
-        let Some((mut html, content_holes)) = markup else {
-            return Ok(());
+        // A value or a spread inside a tag whose attributes decide its parse: not known. The
+        // markup without attributes then, as the compile's `validate` (and main's rule) reads
+        // it, but for a tag whose attribute main's rule knew may keep it in place
+        // (`annotation-xml`, `input`): what decides is unknown, never a reason to drop a
+        // verdict main gives (review 6 B8: an unknown `<font color>` repairs no `<p><div>`).
+        let (mut html, content_holes) = match markup {
+            Some(markup) => markup,
+            None => {
+                let (html, holes) = parts.validation_markup();
+                if html.contains("<annotation-xml") || html.contains("<input") {
+                    return Ok(());
+                }
+                (html, holes)
+            }
         };
         if let Some(wrapper) = solid_html::xml_wrapper(&element.tag, element.xmlns.as_deref()) {
             html = format!("<{wrapper}>{html}</{wrapper}>");

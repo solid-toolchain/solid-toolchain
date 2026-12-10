@@ -781,8 +781,8 @@ fn autocorrect_prints_what_the_rule_says() {
     let mut failures = Vec::new();
     for (index, (jsx, printed, reports)) in probes.iter().enumerate() {
         // The rule's verdict on the probe as written: the builds' module reads the element
-        // back by a query, code that may reach any element (`CheckCx::writers_outside`, review
-        // 5 B4), which the probe's program does not hold.
+        // back by a query, code that may reach any element (the program scan's `Outside` writers,
+        // review 5 B4), which the probe's program does not hold.
         let written = format!("{HEADER}export const App = () => {jsx};\n");
         if reported(&written, Known::Known(false)) != *reports {
             failures.push(format!("{jsx}: reported {}", !reports));

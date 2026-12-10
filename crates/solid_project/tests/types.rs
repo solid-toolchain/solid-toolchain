@@ -75,7 +75,12 @@ impl TypeOracle for Fake {
 }
 
 fn project(files: &[(&str, &str)]) -> Project<RelativeResolver> {
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    // The program scan of a root holding nothing but the project's modules.
+    let checks = Checks {
+        program: Some(solid_semantic::program::ProgramScan::bare("/")),
+        ..Checks::default()
+    };
+    let mut project = Project::with_checks(RelativeResolver::default(), checks);
     project.update_many(files.iter().copied());
     project
 }

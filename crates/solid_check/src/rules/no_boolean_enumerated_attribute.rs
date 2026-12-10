@@ -31,7 +31,7 @@
 //!   `<noscript>`, a family with an HTML element in foreign content, a client property that
 //!   may replace children). An ancestor's `ref` or spread is read as the render facts'
 //!   `placed_unless_refs`, where the rule proves it writes nothing: a `ref` that only keeps
-//!   the element (`CheckCx::ref_writes_nothing`) and a closed spread
+//!   the element (no code may write the sinks: `CheckCx::outside_writers`) and a closed spread
 //!   (`CheckCx::spreads_closed`: keys the module spells, each a plain attribute's, primitive
 //!   values, no user code run to evaluate it).
 //! - **The attribute is what the element keeps**, in each web mode (DOM, hydratable DOM, SSR,
@@ -39,7 +39,7 @@
 //!   (`Render::writers`) decide this attribute with no reason that anything else on the
 //!   element writes it (a spread, a ref, another spelling, a custom element, a family the
 //!   parser may rebuild). The element's own `ref` is a writer unless it only keeps the element
-//!   (`CheckCx::ref_writes_nothing`), and its spread unless closed. Raw server HTML elsewhere
+//!   (`CheckCx::outside_writers`), and its spread unless closed. Raw server HTML elsewhere
 //!   in the module (`MARKUP_RAW`) is no such reason: an element built from its start tag holds
 //!   the attributes the tag writes.
 //! - **What a hydrating client adopts**: where the project may hydrate (neither
@@ -410,10 +410,15 @@ fn check(
     // element that does not inherit it from a form owner is On ("used autocorrection state",
     // whose first step, Off for some `<input>` types, is an inheriting element's).
     let reported = value == Written::Const(false) && !AUTOCORRECT_INHERITING.contains(&tag);
-    if !reported || !host_decides(cx, tag, attribute.span) {
+    if !reported {
         return;
     }
-    if !kept_everywhere(cx, element, name, attribute.span, value, false, None) {
+    // Base's report (main's facts, unchanged: review 6's base floor), else this branch's
+    // wider one, on its proofs.
+    if !base_kept(cx, element, tag, name, attribute)
+        && !(host_decides(cx, tag, attribute.span)
+            && kept_everywhere(cx, element, name, attribute.span, value, false, None))
+    {
         return;
     }
     let diagnostic = cx.diagnostic(
@@ -422,6 +427,65 @@ fn check(
         Vec::new(),
     );
     cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+}
+
+/// Base's (main's) `autocorrect={false}` report, its facts as main read them (review 6's base
+/// floor: a fact this branch adds withholds no report base makes): a DOM tag of the renderer, a
+/// host that says nothing hydrates, a build that may run the attribute, and in every web mode
+/// the attribute the element keeps in its sink, with no reason that anything else writes it
+/// (but raw server HTML elsewhere, and the hydrating client's adoption), printing nothing.
+fn base_kept(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    name: &str,
+    attribute: &JSXAttribute<'_>,
+) -> bool {
+    if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
+        return false;
+    }
+    let config = cx.render_config();
+    if config.hydratable.known() != Some(&false) && config.server_render.known() != Some(&false) {
+        return false;
+    }
+    let reach = cx.reach(attribute.span);
+    if reach.client.possible() != Some(true) && reach.server.possible() != Some(true) {
+        return false;
+    }
+    let Some(render) = cx.render() else {
+        return false;
+    };
+    let node = element.node_id();
+    if render.built_where_placed(node, Mode::Dom) != Some(true) {
+        return false;
+    }
+    let sink = Sink::Attribute(name.to_owned());
+    let constant = Value::Known(Const::Bool(false));
+    MODES.into_iter().all(|mode| {
+        if mode != Mode::DomHydratable && render.emitted(node, mode) != Some(true) {
+            return false;
+        }
+        let (Some(effective), Some(writers)) =
+            (render.effective(node, mode), render.writers(node, mode))
+        else {
+            return false;
+        };
+        let writers = writers.of(&sink);
+        let reasons = writers.reasons.without(Reasons::MARKUP_RAW);
+        let reasons = if mode == Mode::DomHydratable {
+            reasons.without(Reasons::ADOPTED)
+        } else {
+            reasons
+        };
+        reasons.is_empty()
+            && writers.winner.is_some_and(|index| {
+                effective
+                    .attributes
+                    .get(index)
+                    .is_some_and(|written| written.span == attribute.span)
+            })
+            && print(&sink, mode, &constant) == Printed::Absent
+    })
 }
 
 /// An ARIA state: `true` prints `""`, which WAI-ARIA reads as no value, the state's default
@@ -565,9 +629,9 @@ fn host_decides(cx: &mut CheckCx<'_, '_>, tag: &str, span: Span) -> bool {
         return false;
     }
     // Solid's transform compiles the JSX (`Calls::solid_jsx`): no `@jsx…` pragma naming
-    // another runtime, no package of React's or Preact's (`Host::jsx_elsewhere`), whose
+    // another runtime, no package of React's or Preact's (`CheckCx::jsx_elsewhere`), whose
     // transform prints a boolean as `"true"`/`"false"`.
-    if !cx.calls().solid_jsx() {
+    if !cx.calls().solid_jsx() || cx.jsx_elsewhere() {
         return false;
     }
     let config = cx.render_config();
@@ -608,26 +672,6 @@ fn exposed(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str], mark
             .is_some_and(|around| around & marks == 0)
 }
 
-/// Whether each `ref` written on `element` runs no code that writes it
-/// ([`CheckCx::ref_writes_nothing`]); `true` with none.
-fn refs_write_nothing(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>) -> bool {
-    element.opening_element.attributes.iter().all(|item| {
-        let JSXAttributeItem::Attribute(attribute) = item else {
-            return true;
-        };
-        if !matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref") {
-            return true;
-        }
-        match &attribute.value {
-            Some(JSXAttributeValue::ExpressionContainer(container)) => container
-                .expression
-                .as_expression()
-                .is_some_and(|value| cx.ref_writes_nothing(value)),
-            _ => false,
-        }
-    })
-}
-
 /// Whether, in every web mode, the mode emits the element, the attribute at `span` is what the
 /// element leaves in its `name` sink with nothing else on it that may write there, and it
 /// prints each boolean `value` may be as that boolean's text (`""` for `true`, nothing for
@@ -646,10 +690,12 @@ fn kept_everywhere(
     let Some(render) = cx.render() else {
         return false;
     };
-    // Code outside the element that may reach it (a query in `onSettled`, a parent's `ref`
-    // through `firstElementChild`, a page's script) may write any of its attributes after
-    // Solid does, `role` too (`CheckCx::writers_outside`; review 5 B4).
-    if cx.writers_outside(&element.opening_element.attributes) {
+    // Code outside the element (its own `ref`, a parent's through `firstElementChild`, a query
+    // in `onSettled`, a page's script) may write its attributes after Solid does, `role` too:
+    // only where the program scan proves no code writes either name and none may reach an
+    // element by other means (`CheckCx::outside_writers`; review 6's directive).
+    let outside = cx.outside_writers();
+    if outside.writes(name) || other.is_some_and(|(other, _)| outside.writes(other)) {
         return false;
     }
     let node = element.node_id();
@@ -662,14 +708,16 @@ fn kept_everywhere(
     // In a component's JSX child or prop (imported or not), read from the template's own root:
     // whether the component renders it is not asked, as for any root, and the report is of
     // the attribute wherever the element renders.
-    // An ancestor's `ref` that only keeps its element (`CheckCx::refs_around_write_nothing`)
-    // changes nothing of what is inserted below it.
-    // So does the element's own spread whose keys the module spells, each an attribute's
-    // (`CheckCx::spreads_closed`: no content, no `outerHTML`).
+    // An ancestor's `ref` changes nothing of what is inserted below it where no code may
+    // replace or move a subtree (`Outside::any`: `innerHTML`, `append`, ... are its).
+    // So does a spread of the element or of an ancestor whose keys the module spells, each
+    // an attribute's (`CheckCx::spreads_closed`, `CheckCx::spreads_around_closed`: no
+    // content, no `outerHTML`).
     if render.built_where_placed(node, Mode::Dom) != Some(true)
         && !(render.placed_unless_refs(node, Mode::Dom) == Some(true)
-            && cx.refs_around_write_nothing(element.span)
-            && cx.spreads_closed(element, &[]))
+            && !outside.any()
+            && cx.spreads_closed(element, &[])
+            && cx.spreads_around_closed(element.span))
     {
         return false;
     }
@@ -678,9 +726,8 @@ fn kept_everywhere(
     let cased = other.is_some_and(|(name, _)| name == "contenteditable");
     let other = other.map(|(name, span)| (Sink::Attribute(name.to_owned()), span));
     // A client `ref` runs user code with the element after its attributes are written
-    // (`REF_MAY_WRITE`): not one that only assigns the element or hands it to a signal's setter
-    // (`CheckCx::ref_writes_nothing`).
-    let refs_inert = refs_write_nothing(cx, element);
+    // (`REF_MAY_WRITE`): its code is the program's, which writes neither sink (above).
+    let refs_inert = true;
     // Closed spreads (`CheckCx::spreads_closed`) write no sink read here and hold no `ref`.
     let spreads_closed = cx.spreads_closed(
         element,

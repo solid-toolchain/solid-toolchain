@@ -157,14 +157,6 @@ impl Check for NoWriteInPureComputation {
         Needs::JSX | Needs::executes(Build::Client)
     }
 
-    /// Review 4 F1: a write in `createMemo` or an effect's compute half throws in Solid's
-    /// development build whoever compiles the module's JSX (Chrome, a React factory: `p4/v1-
-    /// reactnoplug`). A component's setup is Solid's only where Solid renders it: in a module
-    /// another runtime compiles, no function is a component scope ([`CheckCx::jsx_elsewhere`]).
-    fn premise_outside_jsx(&self) -> bool {
-        true
-    }
-
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         if !imports_a_setter(cx) {
             return;
@@ -240,17 +232,14 @@ impl Check for NoWriteInPureComputation {
         if setters.is_empty() {
             return;
         }
-        // The component shapes, asked only of an exported function (ruling RC). In a module
-        // another JSX runtime compiles, none: its functions are no Solid components (F1).
-        let elsewhere = cx.jsx_elsewhere();
+        // The component shapes, asked only of an exported function (ruling RC).
         let shapes = std::cell::OnceCell::new();
         let component = |node| {
-            !elsewhere
-                && shapes
-                    .get_or_init(|| ComponentShapes::find_used(&cx.module.program, calls))
-                    .contains(node)
+            shapes
+                .get_or_init(|| ComponentShapes::find_used(&cx.module.program, calls))
+                .contains(node)
         };
-        let contexts = contexts(calls, &component, &many, elsewhere);
+        let contexts = contexts(calls, &component, &many);
         if contexts.is_empty() {
             return;
         }
@@ -341,7 +330,6 @@ fn contexts(
     calls: &Calls,
     component: &dyn Fn(NodeId) -> bool,
     many: &FxHashSet<NodeId>,
-    elsewhere: bool,
 ) -> FxHashMap<FnId, Scope> {
     let mut contexts = FxHashMap::default();
     for (function, role, call) in calls.callbacks() {
@@ -361,10 +349,6 @@ fn contexts(
         if proven {
             contexts.insert(function, Scope::Compute(call.primitive));
         }
-    }
-    // Another runtime renders the module's tags: no component scope.
-    if elsewhere {
-        return contexts;
     }
     for function in calls.functions() {
         if function.kind != FunctionKind::Function

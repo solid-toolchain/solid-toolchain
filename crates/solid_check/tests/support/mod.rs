@@ -115,12 +115,16 @@ pub fn check_hosted(
     let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    // The module is the whole program: what code outside an element may write is this
+    // module's own (`solid_check::Outside`; with no program read, anything).
+    let program = solid_semantic::program::ProgramScan::bare("/app");
     let options = AnalysisOptions {
         built_ins: &built_ins,
         universal,
         host: Host {
             render,
             test_module,
+            program: Some(&program),
             ..Host::default()
         },
         ..AnalysisOptions::default()

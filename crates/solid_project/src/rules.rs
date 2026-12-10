@@ -214,10 +214,12 @@ struct Candidates<'b> {
     /// (`solid_check::writers`).
     scoping: &'b Scoping,
     consts: &'b solid_check::writers::ConstObjects,
-    /// The module and the rules' slots, for whether a `ref` writes its element
-    /// (`solid_check::Shared::ref_writes_nothing`).
-    module: &'b Module<'b>,
+    /// The rules' slots, for what code outside an element may write
+    /// (`solid_check::Shared::outside_writers`).
     shared: &'b Shared,
+    /// Another JSX runtime may compile the module (`solid_check::Shared::jsx_elsewhere`): no
+    /// report base never made.
+    elsewhere: bool,
 }
 
 /// What TypeScript leaves of a candidate's attribute (its [`ImportUse::gate`]).
@@ -256,6 +258,11 @@ struct LocalCandidate {
     reference: Option<ReferenceId>,
     /// The value is a function or arrow expression written in place (`title={() => "a"}`).
     inline: bool,
+    /// The attribute is proven what the element keeps (`solid_check::writers::Last::kept`: no
+    /// writer outside it, no spread the model cannot read) and Solid's transform compiles the
+    /// module: what a report base (main) does not make needs (a function's, review 6's base
+    /// floor).
+    kept: bool,
     name: String,
     attribute: String,
     tag: String,
@@ -310,26 +317,25 @@ impl<'a> Visit<'a> for Candidates<'_> {
             // order (`solid_check::writers`: the template's statics first where no spread
             // merges the props, else source order; a `prop:` that may reflect, a literal or
             // `const` object's key, a spread the rule cannot see; review-a B3, lane-a B4, F2).
-            if !writers
+            // A writer proven later drops the candidate; one only possible (a spread, a `ref`,
+            // code outside) leaves base's report standing (review 6's base floor) and only
+            // keeps a function's, which base never made ([`LocalCandidate::kept`]).
+            let last = writers
                 .get_or_init(|| {
                     solid_check::writers::Writers::of(
                         &element.attributes,
                         tag,
                         self.scoping,
                         self.consts,
-                        // A `ref` that may write the element is a later writer of any
-                        // attribute (review 3 B3).
-                        solid_check::writers::refs_answered(&element.attributes, |value| {
-                            self.shared
-                                .ref_writes_nothing(self.module, self.scoping, value)
-                        }) && !self.shared.writers_outside(&element.attributes),
+                        self.shared.outside_writers(),
                     )
                 })
-                .last(solid_check::writers::Sink::Attribute(&name))
-                .kept(solid_check::writers::At::new(index, attribute.span.start))
-            {
+                .last(solid_check::writers::Sink::Attribute(&name));
+            let at = solid_check::writers::At::new(index, attribute.span.start);
+            if last.replaced(at) {
                 continue;
             }
+            let kept = last.kept(at) && !self.elsewhere;
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
             };
@@ -361,6 +367,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                             self.locals.push(LocalCandidate {
                                 reference: identifier.reference_id.get(),
                                 inline: false,
+                                kept,
                                 name: identifier.name.to_string(),
                                 attribute: name,
                                 tag: tag.to_owned(),
@@ -406,6 +413,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     self.locals.push(LocalCandidate {
                         reference: None,
                         inline: true,
+                        kept,
                         name: String::new(),
                         attribute: name,
                         tag: tag.to_owned(),
@@ -510,8 +518,8 @@ pub fn collect_uses(
         options,
         scoping,
         consts: shared.const_objects(module, scoping),
-        module,
         shared,
+        elsewhere: shared.jsx_elsewhere(module, &options),
     };
     candidates.visit_program(program);
     UseCandidates {
@@ -584,8 +592,11 @@ impl UseCandidates {
                 }
             };
         for local in &self.locals {
+            // A function written in place: a report base never made (review 6's base floor).
             if local.inline {
-                function(local, &mut found, &mut asked);
+                if local.kept {
+                    function(local, &mut found, &mut asked);
+                }
                 continue;
             }
             let Some(symbol) = local
@@ -596,8 +607,12 @@ impl UseCandidates {
             };
             let accessor = origins.accessor(symbol, imports);
             // A binding the origins know holds a function (a `function` or class declared, a
-            // `const` bound to one): written as the value, never called.
-            if accessor != Accessor::Yes && origins.holds(symbol) == Some(Holds::Function) {
+            // `const` bound to one): written as the value, never called. A report base never
+            // made: only where the attribute is proven kept; else base's question below.
+            if accessor != Accessor::Yes
+                && local.kept
+                && origins.holds(symbol) == Some(Holds::Function)
+            {
                 function(local, &mut found, &mut asked);
                 continue;
             }

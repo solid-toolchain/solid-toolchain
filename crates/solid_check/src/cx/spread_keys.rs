@@ -60,6 +60,37 @@ impl CheckCx<'_, '_> {
             })
     }
 
+    /// Whether every JSX element around `span` (its JSX ancestors, through any expression
+    /// between them) has only spreads [`CheckCx::spreads_closed`] closes, or none: an
+    /// ancestor's spread may hold content (`children`, `innerHTML`, `textContent`) that
+    /// replaces what is written below it. One walk of the module on first use.
+    pub(crate) fn spreads_around_closed(&self, span: oxc_span::Span) -> bool {
+        struct Open<'s, 'x, 'y> {
+            cx: &'s CheckCx<'x, 'y>,
+            found: Vec<oxc_span::Span>,
+        }
+        impl<'a> Visit<'a> for Open<'_, '_, '_> {
+            fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+                if !self.cx.spreads_closed(element, &[]) {
+                    self.found.push(element.span);
+                }
+                walk::walk_jsx_element(self, element);
+            }
+        }
+        let open = self.shared.open_spreads.get_or_init(|| {
+            let mut walk = Open {
+                cx: self,
+                found: Vec::new(),
+            };
+            walk.visit_program(&self.module.program);
+            walk.found
+        });
+        !open
+            .iter()
+            .take_while(|around| around.start < span.start)
+            .any(|around| span.end <= around.end)
+    }
+
     /// Every key `value`, a JSX spread's argument, may hold, where the module spells them all
     /// and evaluating the argument runs no user code ([`Self::runs_no_code`]: code run there
     /// may queue a write of anything, review lane-a, twins

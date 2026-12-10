@@ -21,7 +21,6 @@ mod guards;
 mod host;
 mod hydration;
 mod imports;
-mod inert_refs;
 mod intrinsics;
 mod listeners;
 mod literal_consts;
@@ -48,6 +47,7 @@ mod types;
 mod unread;
 mod update_reach;
 mod values;
+mod writers_outside;
 mod written;
 
 pub use depth::TooDeep;
@@ -63,6 +63,7 @@ pub use retained::Unused;
 pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 pub use templates::{InvalidTemplate, Layout, LayoutRefused, Unlaid};
+pub use writers_outside::Outside;
 
 /// What several rules derive from the tree, computed once on first use: one field per file of
 /// this module. One per module and generation: a host keeps it beside the tree, the facts and
@@ -81,12 +82,11 @@ pub struct Shared {
     retained: retained::Cells,
     rows: rows::Cells,
     imports: imports::Cells,
-    inert_refs: inert_refs::Cells,
-    /// [`CheckCx::writers_outside`]'s answer for the module.
-    outside: std::cell::OnceCell<inert_refs::Outside>,
-    /// [`inert_refs`] with no signal setter, for a host's rule with no facts
-    /// ([`Shared::ref_writes_nothing`]).
-    inert_refs_plain: inert_refs::Cells,
+    /// [`CheckCx::outside_writers`]'s answer for the module.
+    outside: std::cell::OnceCell<writers_outside::Outside>,
+    /// The JSX elements with a spread [`CheckCx::spreads_closed`] does not close
+    /// ([`CheckCx::spreads_around_closed`]), in source order.
+    open_spreads: std::cell::OnceCell<Vec<oxc_span::Span>>,
     program: program::Cells,
     mounts: mounts::Cells,
     literal_consts: literal_consts::Cells,

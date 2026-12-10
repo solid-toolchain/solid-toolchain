@@ -46,9 +46,9 @@ pub mod types;
 pub mod writers;
 
 pub use cx::{
-    Effects, Forward, Guards, InvalidTemplate, Layout, LayoutRefused, Loads, Place, Render, Shared,
-    Stabbed, StyleEntry, StyleObject, StyleValue, TooDeep, Unbuilt, Unlaid, Unlowered, Unrendered,
-    Unused, Unvalued,
+    Effects, Forward, Guards, InvalidTemplate, Layout, LayoutRefused, Loads, Outside, Place,
+    Render, Shared, Stabbed, StyleEntry, StyleObject, StyleValue, TooDeep, Unbuilt, Unlaid,
+    Unlowered, Unrendered, Unused, Unvalued,
 };
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
@@ -90,14 +90,6 @@ pub trait Check: Sync {
     /// shown: every fact over JSX (the JSX facts, the plans, the `<Show>` facts, prop
     /// constancy, placements) may read the marker.
     fn marker_blind(&self) -> bool {
-        false
-    }
-    /// Whether the check's premise holds in a module another JSX runtime compiles
-    /// (`cx::host::jsx_elsewhere`, a React package's): it reads Solid's API, imports or plain
-    /// bindings, never the module's JSX or components as Solid's (review 3 F1: an import of a
-    /// removed name fails to link whoever compiles the JSX). `false` unless shown; a check
-    /// that also reads JSX skips that part there ([`CheckCx::jsx_elsewhere`]).
-    fn premise_outside_jsx(&self) -> bool {
         false
     }
     /// Checks the whole module, in a walk of its own.
@@ -751,9 +743,9 @@ pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'s
     let unasked =
         solid_semantic::calls::Host::of_bundler(unasked.aliases.known().map(Vec::as_slice))
             .resolved(options.host.redirects())
-            .jsx_elsewhere(shared.jsx_elsewhere_read(options))
             .pragma_ignored(
-                options.host.render.pragma_ignored == solid_semantic::host::Known::Known(true),
+                options.host.render.pragma_ignored == solid_semantic::host::Known::Known(true)
+                    && !shared.jsx_elsewhere_read(options),
             );
     if unasked == asked {
         return Vec::new();
@@ -761,10 +753,10 @@ pub fn identity_rules(options: &AnalysisOptions<'_>, shared: &Shared) -> Vec<&'s
     shared.identity_rules()
 }
 
-/// Whether code outside an element may write it (`CheckCx::writers_outside`), answered once
-/// into `shared` for a host's `solid/no-accessor-as-prop`, which reads the answer without facts
-/// (`Shared::writers_outside`): [`run_typed`] asks it, and a host that runs no lint rule on the
-/// module but the project rule asks it here (`solid_compile`'s `Session::checked`).
+/// What code outside an element may write (`CheckCx::outside_writers`), answered once into
+/// `shared` for a host's `solid/no-accessor-as-prop`, which reads the answer without facts
+/// (`Shared::outside_writers`): [`run_typed`] asks it, and a host that runs no lint rule on
+/// the module but the project rule asks it here (`solid_compile`'s `Session::checked`).
 pub fn prime_writers_outside(
     module: &Module<'_>,
     facts: &Facts,
@@ -772,9 +764,9 @@ pub fn prime_writers_outside(
     options: &AnalysisOptions<'_>,
     shared: &Shared,
 ) {
-    // The same for every element whatever else the run asked (review 4 F3). Only a module
-    // with a JSX expression attribute has a candidate.
-    if module.source().contains("={") || module.source().contains("= {") {
+    // The same for every element whatever else the run asked (review 4 F3). Asked of every
+    // module (review 6 B3: no text gate decides which may have a candidate).
+    {
         let mut scratch = Checked::default();
         let cx = CheckCx {
             module,
@@ -822,24 +814,6 @@ pub fn run_typed(
 ) -> Checked {
     let mut out = Checked::default();
     prime_writers_outside(module, facts, plans, options, shared);
-    // Another JSX runtime compiles the module (`cx::host::jsx_elsewhere`: its package names
-    // React's or Preact's and none of Solid's, and neither a Solid pragma nor a JSX-free Solid
-    // module says otherwise, review lane-a F1): its JSX and components are not Solid's, and
-    // every rule whose premise reads them (Solid's components, props, reactivity, JSX) is not
-    // run (the lane A delta: `no-destructure` on a React site's components). The rules that
-    // read only Solid's API, imports or plain bindings still run ([`Check::premise_outside_jsx`],
-    // review 3 F1).
-    let outside_jsx: Vec<RuleSetting>;
-    let rules = if shared.jsx_elsewhere(module, options) {
-        outside_jsx = rules
-            .iter()
-            .filter(|setting| setting.check.premise_outside_jsx())
-            .copied()
-            .collect();
-        &outside_jsx[..]
-    } else {
-        rules
-    };
     // A pragma TypeScript versions may read apart (`solid_semantic::pragmas::ambiguous`): whether
     // TypeScript checks the file is unknowable, so every rule whose reports rest on it
     // ([`Needs::COVERAGE`]) is silent there, neither reporting nor asking the host.

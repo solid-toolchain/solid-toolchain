@@ -122,7 +122,9 @@ Solid 2.0.4's `createContext` returns the provider itself, a function with `id` 
 `createComponent(Theme.Provider, …)`, which calls `undefined` and throws wherever the element is
 created (eslint-plugin-solid's invalid #25 and #26; the 2026-12-09 twins `ctx-025`, `ctx-026`,
 on the official compiler and ours, client and server). Reported at the opening tag's name, no
-fix (the message says to write `<Theme value={…}>`). The facts:
+fix (the message says to write `<Theme value={…}>`, and that Solid 2 has no `Provider` to
+render or call, not when a throw comes: an argument may throw first). Not in code no build runs
+(`if (false) …`). The facts:
 
 - **The context** (syntax, imports): a module-level `const`, not exported, whose initializer
   calls a value import of `createContext` from `solid-js` under any local name, where the host
