@@ -935,52 +935,20 @@ impl Listing {
         if nested(root) || nested(&canonical) {
             return None;
         }
-        let mut directories = vec![root.to_path_buf()];
-        while let Some(directory) = directories.pop() {
-            for entry in std::fs::read_dir(&directory).ok()? {
-                solid_kernel::work::tick();
-                let entry = entry.ok()?;
-                let kind = entry.file_type().ok()?;
-                let name = entry.file_name();
-                let name = name.to_str()?;
-                if kind.is_symlink() {
-                    // A link named as a text the walk reads (a config, a manifest, a page) or
-                    // as one that opens the world: its target, read under its own name, is not
-                    // read as one. Open.
-                    if Listing::opens(&entry.path(), Some(root))
-                        || Listing::kind(&entry.path()).is_some_and(|kind| kind != Kind::Code)
-                    {
-                        return None;
-                    }
-                    // A link within the repository names what the walk reads anyway, under a
-                    // second path: the module must not be under it. One out of it may bring
-                    // in anything.
-                    let target = std::fs::canonicalize(entry.path()).ok()?;
-                    if !target.starts_with(&canonical) {
-                        return None;
-                    }
-                    listing.links.push(target);
-                    listing.entries.insert(entry.path());
-                    continue;
-                }
-                if kind.is_dir() {
-                    if name != "node_modules" && name != ".git" {
-                        listing.entries.insert(entry.path());
-                        directories.push(entry.path());
-                    }
-                    continue;
-                }
-                let path = entry.path();
-                if Listing::opens(&path, Some(root)) {
-                    return None;
-                }
-                if let Some(kind) = Listing::kind(&path) {
-                    listing.files.insert(path, kind);
-                } else if markup_page(&path)? {
-                    listing.files.insert(path, Kind::Page);
-                }
-            }
-        }
+        // The directories are read on every core (the listing is the walk's largest cost on a
+        // cold run): each entry decides the same as it would read alone, and any entry that
+        // opens the world opens it whatever the others give, so the listing (sorted below) and
+        // `None` are the same as one thread's walk.
+        let found = Listing::read_directories(root, &canonical, crate::store::threads())?;
+        let Found {
+            files,
+            entries,
+            mut links,
+        } = found;
+        links.sort_unstable();
+        listing.links = links;
+        listing.entries = entries.into_iter().collect();
+        listing.files = files.into_iter().collect();
         listing.sorted = listing
             .files
             .iter()
@@ -988,6 +956,145 @@ impl Listing {
             .collect();
         listing.sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Some(listing)
+    }
+}
+
+/// The entries the walk's threads found ([`Listing::walk`]), in no order.
+#[derive(Default)]
+struct Found {
+    files: Vec<(PathBuf, Kind)>,
+    entries: Vec<PathBuf>,
+    links: Vec<PathBuf>,
+}
+
+/// The directories left to read by [`Listing::read_directories`]'s threads.
+struct Queue {
+    directories: Vec<PathBuf>,
+    /// The directories being read.
+    reading: usize,
+    /// An entry opened the world: every thread stops.
+    open: bool,
+    found: Found,
+}
+
+impl Listing {
+    /// Reads every directory under `root` (canonical: `canonical`) but `node_modules` and
+    /// `.git`, on `threads` threads; `None` when an entry opens the world. The entries come in
+    /// no order (the caller sorts what it keeps in order).
+    fn read_directories(root: &Path, canonical: &Path, threads: usize) -> Option<Found> {
+        let queue = Mutex::new(Queue {
+            directories: vec![root.to_path_buf()],
+            reading: 0,
+            open: false,
+            found: Found::default(),
+        });
+        let more = std::sync::Condvar::new();
+        let work = || {
+            solid_kernel::work::counted(|| {
+                loop {
+                    let directory = {
+                        let mut queue = queue.lock().unwrap();
+                        loop {
+                            if queue.open || (queue.directories.is_empty() && queue.reading == 0) {
+                                more.notify_all();
+                                return;
+                            }
+                            if let Some(directory) = queue.directories.pop() {
+                                queue.reading += 1;
+                                break directory;
+                            }
+                            queue = more.wait(queue).unwrap();
+                        }
+                    };
+                    let read = Listing::directory(root, canonical, &directory);
+                    let mut queue = queue.lock().unwrap();
+                    queue.reading -= 1;
+                    match read {
+                        Some((found, directories)) => {
+                            queue.directories.extend(directories);
+                            queue.found.files.extend(found.files);
+                            queue.found.entries.extend(found.entries);
+                            queue.found.links.extend(found.links);
+                        }
+                        None => queue.open = true,
+                    }
+                    more.notify_all();
+                }
+            })
+            .0
+        };
+        let units: u64 = if threads <= 1 {
+            work()
+        } else {
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = (1..threads)
+                    .map(|_| {
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, work)
+                            .expect("a worker thread")
+                    })
+                    .collect();
+                let here = work();
+                here + workers
+                    .into_iter()
+                    .map(|worker| worker.join().expect("a worker panicked"))
+                    .sum::<u64>()
+            })
+        };
+        solid_kernel::work::add(units as usize);
+        let queue = queue.into_inner().unwrap();
+        (!queue.open).then_some(queue.found)
+    }
+
+    /// One directory's entries (and the directories under it to read); `None` when one opens
+    /// the world.
+    fn directory(root: &Path, canonical: &Path, directory: &Path) -> Option<(Found, Vec<PathBuf>)> {
+        let mut found = Found::default();
+        let mut directories = Vec::new();
+        for entry in std::fs::read_dir(directory).ok()? {
+            solid_kernel::work::tick();
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if kind.is_symlink() {
+                // A link named as a text the walk reads (a config, a manifest, a page) or as
+                // one that opens the world: its target, read under its own name, is not read
+                // as one. Open.
+                if Listing::opens(&entry.path(), Some(root))
+                    || Listing::kind(&entry.path()).is_some_and(|kind| kind != Kind::Code)
+                {
+                    return None;
+                }
+                // A link within the repository names what the walk reads anyway, under a
+                // second path: the module must not be under it. One out of it may bring in
+                // anything.
+                let target = std::fs::canonicalize(entry.path()).ok()?;
+                if !target.starts_with(canonical) {
+                    return None;
+                }
+                found.links.push(target);
+                found.entries.push(entry.path());
+                continue;
+            }
+            if kind.is_dir() {
+                if name != "node_modules" && name != ".git" {
+                    found.entries.push(entry.path());
+                    directories.push(entry.path());
+                }
+                continue;
+            }
+            let path = entry.path();
+            if Listing::opens(&path, Some(root)) {
+                return None;
+            }
+            if let Some(kind) = Listing::kind(&path) {
+                found.files.push((path, kind));
+            } else if markup_page(&path)? {
+                found.files.push((path, Kind::Page));
+            }
+        }
+        Some((found, directories))
     }
 }
 
@@ -1610,23 +1717,62 @@ impl World {
         let mut drivers: FxHashSet<FileId> = FxHashSet::default();
         let mut entries: FxHashSet<PathBuf> = FxHashSet::default();
         let mut named: Vec<PathBuf> = Vec::new();
-        for (path, kind) in files {
-            solid_kernel::work::tick();
-            let mut kind = *kind;
+        // What each listed file is read as: none for a graph file (its facts are read below),
+        // a config for a bundler's driver.
+        let read_as = |path: &Path, kind: Kind| -> Option<(Kind, Option<FileId>)> {
             if kind == Kind::Code
                 && let Some(file) = path
                     .to_str()
                     .and_then(|path| graph.file(&crate::resolve::normalize_path(path)))
             {
-                // A graph file: its facts are read below; a bundler's driver is read as a
-                // config too.
-                if !drives(graph, facts, file) {
-                    continue;
-                }
-                drivers.insert(file);
-                kind = Kind::Config;
+                return drives(graph, facts, file).then_some((Kind::Config, Some(file)));
             }
-            let part = disk.part(path, kind, texts)?;
+            Some((kind, None))
+        };
+        // The listed files not read yet, read on every core first; the loop below takes them
+        // in path order, as it would read them (a part the loop never reaches, the world open
+        // before it, is dropped unread: the disk holds what the walk read).
+        let mut prefetched = {
+            let unread: Vec<(PathBuf, Kind, Option<String>)> = files
+                .iter()
+                .filter_map(|(path, kind)| {
+                    let (kind, _) = read_as(path, *kind)?;
+                    if disk.parts.contains_key(&(path.clone(), kind)) {
+                        return None;
+                    }
+                    let held = path
+                        .to_str()
+                        .and_then(|path| texts(&crate::resolve::normalize_path(path)));
+                    Some((path.clone(), kind, held))
+                })
+                .collect();
+            let read = crate::store::parallel_map(&unread, |(path, kind, held)| {
+                solid_kernel::work::counted(|| Part::read(path, *kind, held.clone()).map(Arc::new))
+            });
+            unread
+                .into_iter()
+                .zip(read)
+                .map(|((path, kind, _), (units, part))| {
+                    solid_kernel::work::add(units as usize);
+                    ((path, kind), part)
+                })
+                .collect::<FxHashMap<_, _>>()
+        };
+        for (path, kind) in files {
+            solid_kernel::work::tick();
+            let Some((mut kind, file)) = read_as(path, *kind) else {
+                continue;
+            };
+            if let Some(file) = file {
+                drivers.insert(file);
+            }
+            let part = match prefetched.remove(&(path.clone(), kind)) {
+                Some(part) => {
+                    disk.parts.insert((path.clone(), kind), part.clone());
+                    part?
+                }
+                None => disk.part(path, kind, texts)?,
+            };
             gathered.add(&part);
             own.extend(part.package.iter().cloned());
             let directory = path.parent().unwrap_or(root);
@@ -4835,4 +4981,101 @@ fn specifiers(path: &str, text: &str) -> Option<Vec<String>> {
     let mut named = Named(Vec::new());
     named.visit_program(&module.program);
     Some(named.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree under the system's temporary directory, removed on drop.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Tree {
+            let root = std::env::temp_dir().join(format!(
+                "solid-foreign-listing-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Tree(std::fs::canonicalize(&root).unwrap())
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    type Sorted = (Vec<(PathBuf, Kind)>, Vec<PathBuf>, Vec<PathBuf>);
+
+    fn sorted(found: Option<Found>) -> Option<Sorted> {
+        let mut found = found?;
+        found.files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        found.entries.sort_unstable();
+        found.links.sort_unstable();
+        Some((found.files, found.entries, found.links))
+    }
+
+    /// The directories read on many threads list what one thread lists: every file, directory
+    /// and link, `node_modules` and `.git` left out, and an entry that opens the world opens it
+    /// on any thread count.
+    #[test]
+    fn the_listing_on_many_threads_is_the_listing_on_one() {
+        let tree = Tree::new("threads");
+        for directory in 0..24 {
+            for depth in 0..4 {
+                let at = format!("d{directory}/{}", "n/".repeat(depth));
+                tree.write(&format!("{at}m{depth}.ts"), b"export const a = 1;\n");
+                tree.write(&format!("{at}vite.config.ts"), b"export default {};\n");
+                tree.write(&format!("{at}notes.view"), b"<SCRIPT src=x.js></script>");
+                tree.write(&format!("{at}sample.raw"), b"<script\0");
+                tree.write(&format!("{at}page.html"), b"<p></p>");
+            }
+        }
+        tree.write("package.json", b"{}");
+        tree.write("node_modules/p/index.js", b"export {};\n");
+        tree.write("d3/node_modules/q/App.vue", b"<template/>");
+        tree.write(".git/HEAD", b"ref: x\n");
+        tree.write("d4/.git", b"gitdir: x\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tree.0.join("d1/n"), tree.0.join("d2/link")).unwrap();
+        let one = sorted(Listing::read_directories(&tree.0, &tree.0, 1)).unwrap();
+        assert!(one.0.len() > 24 * 4 * 3, "{} files", one.0.len());
+        assert!(one.0.iter().all(|(path, _)| {
+            !path
+                .components()
+                .any(|part| part.as_os_str() == "node_modules")
+        }));
+        assert!(
+            one.0
+                .iter()
+                .any(|(path, kind)| *kind == Kind::Page && path.ends_with("notes.view"))
+        );
+        assert!(!one.0.iter().any(|(path, _)| path.ends_with("sample.raw")));
+        #[cfg(unix)]
+        assert_eq!(one.2, vec![tree.0.join("d1/n")]);
+        for threads in [2, 3, 8, 32] {
+            assert_eq!(
+                sorted(Listing::read_directories(&tree.0, &tree.0, threads)),
+                Some(one.clone()),
+                "{threads} threads"
+            );
+        }
+        // A file another compiler reads imports from, deep in the tree: open on any count.
+        tree.write("d17/n/n/n/Widget.svelte", b"<script></script>");
+        for threads in [1, 2, 8, 32] {
+            assert!(
+                Listing::read_directories(&tree.0, &tree.0, threads).is_none(),
+                "{threads} threads"
+            );
+        }
+    }
 }
