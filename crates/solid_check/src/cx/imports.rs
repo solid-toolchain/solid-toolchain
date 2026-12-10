@@ -55,13 +55,24 @@ impl CheckCx<'_, '_> {
     /// only the reads), a subpath, a whole re-export, a namespace used dynamically, `import()`,
     /// `require`, Solid's global record; or one of the hooks by name from a module that is not
     /// one of Solid's (a facade: [`CheckCx::reaches_solid`]).
+    ///
+    /// A facade is matched only where no host read it (review 7 of lane B, FN-2): a host that
+    /// attests the premise (`RenderConfig::uninstrumented`, `Known(true)`) read every module of
+    /// the program, a facade re-exporting a hook included (which would have refuted it), so a
+    /// project module's export merely *named* like a hook (`export const DEV =
+    /// import.meta.env.DEV`) is none. Elsewhere only an import the host's summaries prove is
+    /// Solid's hook re-exported (`Exported::Solid`) is one.
     pub(crate) fn reaches_instrumentation(
         &self,
         premise: solid_semantic::instrumentation::Premise,
     ) -> bool {
+        use solid_semantic::host::Known;
         use solid_semantic::instrumentation::{HOOKS, hook_premises, reached};
         if reached(&self.module.program, &self.facts.scoping, self.source()).breaks(premise) {
             return true;
+        }
+        if *self.render_config().uninstrumented.get(premise) == Known::Known(true) {
+            return false;
         }
         let hooks: Vec<&str> = HOOKS
             .iter()
@@ -98,7 +109,9 @@ impl CheckCx<'_, '_> {
     }
 
     /// [`CheckCx::reaches_solid`]; with `facades_only`, imports of Solid's own modules left out
-    /// (`solid_semantic::instrumentation::reached` reads them, by their uses).
+    /// (`solid_semantic::instrumentation::reached` reads them, by their uses) and another
+    /// module's import matched only where the host's summaries prove it Solid's export
+    /// (`Exported::Solid`), not by its name.
     fn reaches_names(&self, names: &[&str], facades_only: bool) -> bool {
         use solid_semantic::values::Exported;
         let scoping = &self.facts.scoping;
@@ -107,7 +120,7 @@ impl CheckCx<'_, '_> {
         }
         let host = &self.options.host;
         let named = |source: &str, name: &str| {
-            names.contains(&name)
+            (!facades_only && names.contains(&name))
                 || matches!(host.imported(source, name),
                     Some(Exported::Solid(solid)) if names.contains(&solid.as_str()))
         };

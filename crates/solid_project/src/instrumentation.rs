@@ -1146,17 +1146,18 @@ fn relative(root: &str, reason: &str) -> String {
     }
 }
 
-/// The reasons sorted and deduplicated, the first [`MAX_REASONS`] kept; one that leaves some
-/// premises proven names those it does not.
+/// The reasons sorted and deduplicated, those that refute a premise first (the cause is never
+/// cut by the notes of what was assumed ordinary: review 7 of lane B), the first
+/// [`MAX_REASONS`] kept; one that leaves some premises proven names those it does not.
 fn finish(reasons: Vec<Reason>) -> Vec<String> {
-    let mut reasons: Vec<String> = reasons
+    let mut reasons: Vec<(bool, String)> = reasons
         .into_iter()
         .map(|(premises, why)| {
             if premises.is_empty() {
-                return format!("assumed ordinary: {why}");
+                return (true, format!("assumed ordinary: {why}"));
             }
             if premises == Premises::ALL {
-                return why;
+                return (false, why);
             }
             let names: Vec<&str> = [
                 (Premise::Write, "write"),
@@ -1167,11 +1168,12 @@ fn finish(reasons: Vec<Reason>) -> Vec<String> {
             .filter(|(premise, _)| premises.breaks(*premise))
             .map(|(_, name)| name)
             .collect();
-            format!("{why} (the {} premise)", names.join(", "))
+            (false, format!("{why} (the {} premise)", names.join(", ")))
         })
         .collect();
     reasons.sort_unstable();
     reasons.dedup();
+    let mut reasons: Vec<String> = reasons.into_iter().map(|(_, why)| why).collect();
     if reasons.len() > MAX_REASONS {
         let more = reasons.len() - MAX_REASONS;
         reasons.truncate(MAX_REASONS);

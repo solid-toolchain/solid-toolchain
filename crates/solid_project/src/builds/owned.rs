@@ -74,6 +74,11 @@ pub(super) enum Position {
     Node(usize),
     /// In a root's callback.
     Root,
+    /// In a root's callback whose call is in the setup of the module's function by that index
+    /// (review 7 of lane B, FN-3): owned where that function is, and a root of its own where
+    /// that function runs, reached from the module body and never inside a cleanup or a ref
+    /// callback ([`Run`]).
+    RootIn(usize),
     /// In the module's own top level.
     Module,
     /// Anywhere else, or not a render form.
@@ -84,6 +89,30 @@ pub(super) enum Position {
     /// `<For each={[]}>`'s, `<Match when={false}>`'s), in a root that throws before it runs
     /// its code (`render(code, null)`): no invocation at all (item 3 and R5-B4 of lane B).
     Never,
+}
+
+/// How one reference runs the module's function it names (review 7 of lane B, FN-3): whether
+/// it may run it inside a cleanup or a ref callback (Solid's guard stands down there), and
+/// whether it proves the function runs. A root call in a function so run starts a chain
+/// ([`Position::RootIn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Run {
+    /// A call by name (`boot()`, `void boot()`, `boot().catch(…)`) or a registration
+    /// (`addEventListener(type, boot)`, `setTimeout(boot)`, `queueMicrotask(boot)`,
+    /// `requestAnimationFrame(boot)`) in the module's own top level, reached ([`Module::call_reached`]):
+    /// it runs, from the module's evaluation or the event loop, never in a cleanup.
+    Load,
+    /// Never in a cleanup or a ref callback, and not proven to run (a tag at the top level, in
+    /// a root's callback, under a constant false condition).
+    Safe,
+    /// A call or registration in the setup of the module's function by that index, reached
+    /// there: runs where that one runs.
+    Called(usize),
+    /// Evaluated in the setup of the module's function by that index: in a cleanup only where
+    /// that one may be, not proven to run.
+    Within(usize),
+    /// Anywhere else: passed, stored, in a handler, a cleanup or a ref callback.
+    Unsafe,
 }
 
 /// What a control flow does with one of its slots ([`Module::flow_slot`]).
@@ -129,6 +158,9 @@ pub(super) struct Reading {
     /// Each `lazy` wrapper's module specifier (R5-F2: a rendered wrapper loads it).
     pub lazy_targets: FxHashMap<usize, String>,
     pub uses: Vec<(Target, Position)>,
+    /// How each of [`Reading::uses`] runs its target, in the same order (review 7 of lane B,
+    /// FN-3).
+    pub runs: Vec<Run>,
     /// Specifiers whose module is reached some other way than by its names.
     pub opaque: Vec<String>,
     /// The module may load a module no specifier names.
@@ -171,6 +203,9 @@ struct Module<'s, 'a> {
     root_calls: FxHashMap<NodeId, (Root, bool)>,
     /// Each root callback's call node.
     callback_calls: FxHashMap<NodeId, NodeId>,
+    /// Each statement list's first statement that always leaves it: where it ends
+    /// ([`Module::call_reached`]), found once so many calls stay linear.
+    first_abrupt: std::cell::RefCell<FxHashMap<NodeId, u32>>,
     /// Vite replaces `import.meta.env`'s flags in the module (`RenderConfig::vite_env`): `DEV`
     /// true, `PROD` and `SSR` false in the client's development build, the one whose guard
     /// a report stands on.
@@ -309,6 +344,18 @@ impl<'a> Module<'_, 'a> {
                     if let Some(&call) = self.callback_calls.get(&ancestor) {
                         return self.root_position(call);
                     }
+                    // A listener, timer, microtask or animation frame registered in the
+                    // module's own top level, the registration reached: run from the event
+                    // loop, never in a cleanup or a ref callback (review 7 of lane B, FN-3).
+                    if let Some(registration) = self.registered(ancestor) {
+                        return match self.position(registration) {
+                            Position::Module if self.call_reached(registration, false) => {
+                                Position::Module
+                            }
+                            Position::Never => Position::Never,
+                            _ => Position::Unowned,
+                        };
+                    }
                     // A function written as a JSX child, or as a control flow's `fallback` or
                     // `children` value: the element above decides.
                     let container = self.nodes.parent_id(ancestor);
@@ -342,12 +389,7 @@ impl<'a> Module<'_, 'a> {
     /// looked for: the owner's ruling of 2026-12-10 takes the program as ordinary, and an
     /// ordinary app's module code before its render completes (the app would not start
     /// otherwise).
-    fn call_reached(
-        &self,
-        call: NodeId,
-        callee_runs: bool,
-        first_abrupt: &mut FxHashMap<NodeId, u32>,
-    ) -> bool {
+    fn call_reached(&self, call: NodeId, callee_runs: bool) -> bool {
         let AstKind::CallExpression(expression) = self.nodes.kind(call) else {
             return false;
         };
@@ -369,6 +411,7 @@ impl<'a> Module<'_, 'a> {
         // Climb to the enclosing function or the program: each statement list runs its earlier
         // statements first, and none may leave it. Each list's first statement that always
         // leaves is found once (`first_abrupt`: where it ends), so many roots stay linear.
+        let mut first_abrupt = self.first_abrupt.borrow_mut();
         let mut earlier_complete = |list: NodeId, body: &[Statement<'a>]| {
             let end = *first_abrupt.entry(list).or_insert_with(|| {
                 body.iter()
@@ -431,7 +474,75 @@ impl<'a> Module<'_, 'a> {
             at @ (Position::Unowned | Position::Never) => at,
             _ if !proven => Position::Module,
             Position::Module | Position::Root => Position::Root,
-            other => other,
+            Position::Node(index) | Position::RootIn(index) => Position::RootIn(index),
+        }
+    }
+
+    /// The registration call (`addEventListener(type, f)`, `x.addEventListener(type, f)`,
+    /// `setTimeout(f)`, `queueMicrotask(f)`, `requestAnimationFrame(f)`, the timers also as a
+    /// member of `window`, `globalThis` or `self`) whose listener is the node `function` (a
+    /// function, or a reference to one), written in place as that argument.
+    fn registered(&self, function: NodeId) -> Option<NodeId> {
+        let parent = self.nodes.parent_id(function);
+        let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
+            return None;
+        };
+        let global = |identifier: &oxc_ast::ast::IdentifierReference<'_>| {
+            identifier.reference_id.get().is_some_and(|reference| {
+                self.scoping.get_reference(reference).symbol_id().is_none()
+            })
+        };
+        let name = match call.callee.without_parentheses() {
+            Expression::Identifier(callee) if global(callee) => callee.name.as_str(),
+            // `x.addEventListener(…)` on any target; a timer on the global object.
+            Expression::StaticMemberExpression(member)
+                if member.property.name == "addEventListener"
+                    || matches!(member.object.without_parentheses(),
+                        Expression::Identifier(object)
+                            if global(object)
+                                && matches!(object.name.as_str(), "window" | "globalThis" | "self")) =>
+            {
+                member.property.name.as_str()
+            }
+            _ => return None,
+        };
+        let index = match name {
+            "addEventListener" => 1,
+            "setTimeout" | "queueMicrotask" | "requestAnimationFrame" => 0,
+            _ => return None,
+        };
+        let argument = call.arguments.get(index)?.as_expression()?;
+        (argument.without_parentheses().span() == self.span(function)).then_some(parent)
+    }
+
+    /// How the reference at `node` of a module function runs it ([`Run`]), where it is no
+    /// render form: called by name, or registered.
+    fn call_run(&self, node: NodeId) -> Run {
+        let parent = self.nodes.parent_id(node);
+        let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
+            return Run::Unsafe;
+        };
+        let call_node = if call.callee.without_parentheses().span() == self.span(node) {
+            // The callee read in its dead zone throws.
+            let AstKind::IdentifierReference(callee) = self.nodes.kind(node) else {
+                return Run::Unsafe;
+            };
+            if !self.declared_before(callee, call.span.start) {
+                return Run::Safe;
+            }
+            parent
+        } else {
+            match self.registered(node) {
+                Some(registration) => registration,
+                None => return Run::Unsafe,
+            }
+        };
+        match self.position(call_node) {
+            Position::Module if self.call_reached(call_node, false) => Run::Load,
+            Position::Module | Position::Root | Position::Never => Run::Safe,
+            Position::Node(index) if self.call_reached(call_node, false) => Run::Called(index),
+            Position::Node(index) | Position::RootIn(index) => Run::Within(index),
+            Position::Unowned => Run::Unsafe,
         }
     }
 
@@ -1423,6 +1534,7 @@ pub(super) fn read_module(
         functions,
         root_calls: FxHashMap::default(),
         callback_calls: FxHashMap::default(),
+        first_abrupt: std::cell::RefCell::default(),
         vite_env,
     };
     // Whether the client build reaches each root's call (R6-B5): the semantic layer's chains
@@ -1439,9 +1551,8 @@ pub(super) fn read_module(
             })
             .collect::<Vec<_>>(),
     );
-    let mut first_abrupt = FxHashMap::default();
     for ((call, root, callback), callee_runs) in roots.into_iter().zip(callee_runs) {
-        let proven = module.call_reached(call, callee_runs, &mut first_abrupt);
+        let proven = module.call_reached(call, callee_runs);
         // `render`'s and `hydrate`'s element: missing or a constant falsy one throws before
         // the code runs.
         let AstKind::CallExpression(expression) = module.nodes.kind(call) else {
@@ -1472,6 +1583,7 @@ pub(super) fn read_module(
                     },
                     Position::Node(index),
                 ));
+                reading.runs.push(Run::Within(index));
             }
             None => reading.opaque_all = true,
         }
@@ -1540,6 +1652,15 @@ fn lazy_target(
 
 /// Each value reference of `symbol`: a render form where it is evaluated, or unowned (an export
 /// statement naming it is none).
+/// How a render form at `position` runs its component ([`Run`]): never proven to run.
+fn run_of(position: Position) -> Run {
+    match position {
+        Position::Node(index) | Position::RootIn(index) => Run::Within(index),
+        Position::Root | Position::Module | Position::Never => Run::Safe,
+        Position::Unowned => Run::Unsafe,
+    }
+}
+
 fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: &mut Reading) {
     for &reference in module.scoping.get_resolved_reference_ids(symbol) {
         solid_kernel::work::tick();
@@ -1554,13 +1675,23 @@ fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: 
             AstKind::JSXClosingElement(_) => continue,
             _ => {}
         }
-        let position = match module.root_argument(node) {
-            Some(call) => module.root_position(call),
-            None => module
-                .render_form(node)
-                .map_or(Position::Unowned, |form| module.position(form)),
+        let (position, run) = match module.root_argument(node) {
+            Some(call) => {
+                let position = module.root_position(call);
+                (position, run_of(position))
+            }
+            None => match module.render_form(node) {
+                Some(form) => {
+                    let position = module.position(form);
+                    (position, run_of(position))
+                }
+                // A plain call runs a component with its caller's owner, maybe none: unowned
+                // as a component; how it runs the function is [`Run`]'s.
+                None => (Position::Unowned, module.call_run(node)),
+            },
         };
         reading.uses.push((target.clone(), position));
+        reading.runs.push(run);
     }
 }
 
@@ -1595,18 +1726,26 @@ fn namespace_uses(
                     AstKind::JSXClosingElement(_) => {}
                     AstKind::JSXOpeningElement(_) => {
                         let element = module.nodes.parent_id(module.nodes.parent_id(parent));
-                        reading.uses.push((target, module.position(element)));
+                        let position = module.position(element);
+                        reading.uses.push((target, position));
+                        reading.runs.push(run_of(position));
                     }
-                    _ => reading.uses.push((target, Position::Unowned)),
+                    _ => {
+                        reading.uses.push((target, Position::Unowned));
+                        reading.runs.push(Run::Unsafe);
+                    }
                 }
             }
-            AstKind::StaticMemberExpression(member) => reading.uses.push((
-                Target::Import {
-                    specifier: specifier.to_owned(),
-                    name: member.property.name.to_string(),
-                },
-                Position::Unowned,
-            )),
+            AstKind::StaticMemberExpression(member) => {
+                reading.uses.push((
+                    Target::Import {
+                        specifier: specifier.to_owned(),
+                        name: member.property.name.to_string(),
+                    },
+                    Position::Unowned,
+                ));
+                reading.runs.push(Run::Unsafe);
+            }
             AstKind::ExportSpecifier(_) => reading.opaque.push(specifier.to_owned()),
             _ => reading.opaque.push(specifier.to_owned()),
         }
@@ -1796,8 +1935,18 @@ pub(super) fn compute<'f, R: Resolver>(
     // The tags: by component, the components its setup renders; the roots' components.
     let mut renders: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
     let mut roots: Vec<(FileId, usize)> = Vec::new();
+    // Review 7 of lane B, FN-3: how each function is run (every reference of it), and the roots
+    // in a function's setup, each a chain of its own where that function runs from the module
+    // body and never in a cleanup or a ref callback.
+    let mut unsafe_runs: FxHashSet<(FileId, usize)> = unowned.clone();
+    let mut loaded_runs: Vec<(FileId, usize)> = Vec::new();
+    // By function: the functions whose every run it decides (`Run::Called`, `Run::Within`),
+    // and those it runs (`Run::Called`).
+    let mut within: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
+    let mut called: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
+    let mut nested_roots: Vec<((FileId, usize), (FileId, usize))> = Vec::new();
     for (&file, reading) in &readings {
-        for (target, position) in &reading.uses {
+        for ((target, position), run) in reading.uses.iter().zip(&reading.runs) {
             solid_kernel::work::tick();
             let component = match target {
                 Target::Local(index) => (file, *index),
@@ -1815,17 +1964,37 @@ pub(super) fn compute<'f, R: Resolver>(
                             // Which component it names is not known: every one of the module.
                             if let Some(reading) = readings.get(&next) {
                                 unowned.extend((0..reading.nodes.len()).map(|index| (next, index)));
+                                unsafe_runs
+                                    .extend((0..reading.nodes.len()).map(|index| (next, index)));
                             }
                             continue;
                         }
                     }
                 }
             };
+            match *run {
+                Run::Load => loaded_runs.push(component),
+                Run::Safe => {}
+                Run::Called(index) => {
+                    within.entry((file, index)).or_default().push(component);
+                    called.entry((file, index)).or_default().push(component);
+                }
+                Run::Within(index) => within.entry((file, index)).or_default().push(component),
+                Run::Unsafe => {
+                    unsafe_runs.insert(component);
+                }
+            }
             match position {
                 Position::Unowned => {
                     unowned.insert(component);
                 }
                 Position::Node(index) => renders.entry((file, *index)).or_default().push(component),
+                Position::RootIn(index) => {
+                    renders.entry((file, *index)).or_default().push(component);
+                    if client.contains(&file) {
+                        nested_roots.push(((file, *index), component));
+                    }
+                }
                 // A root in a module the client build does not load renders nothing.
                 Position::Root if client.contains(&file) => roots.push(component),
                 Position::Root => {}
@@ -1833,6 +2002,31 @@ pub(super) fn compute<'f, R: Resolver>(
             }
         }
     }
+    // A function that may run in a cleanup or a ref callback makes every one it runs so.
+    let mut stack: Vec<(FileId, usize)> = unsafe_runs.iter().copied().collect();
+    while let Some(function) = stack.pop() {
+        solid_kernel::work::tick();
+        for &next in within.get(&function).into_iter().flatten() {
+            if unsafe_runs.insert(next) {
+                stack.push(next);
+            }
+        }
+    }
+    // A function a reached call of the module body runs, and those it calls in turn.
+    let mut runs: FxHashSet<(FileId, usize)> = FxHashSet::default();
+    let mut stack = loaded_runs;
+    while let Some(function) = stack.pop() {
+        solid_kernel::work::tick();
+        if runs.insert(function) {
+            stack.extend(called.get(&function).into_iter().flatten().copied());
+        }
+    }
+    roots.extend(
+        nested_roots
+            .into_iter()
+            .filter(|(function, _)| runs.contains(function) && !unsafe_runs.contains(function))
+            .map(|(_, component)| component),
+    );
     // Reached from a root, each step owned.
     let mut owned: FxHashSet<(FileId, usize)> = FxHashSet::default();
     let mut stack: Vec<(FileId, usize)> = roots;

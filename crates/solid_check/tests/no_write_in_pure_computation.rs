@@ -2272,3 +2272,54 @@ fn a_write_directly_in_a_root_r6_f4() {
         );
     }
 }
+
+/// Review 7 of lane B, FN-2 (twins `tw/mod-dev`, `mod-usehead`, `mod-setctx`: dev throws
+/// `REACTIVE_WRITE_IN_OWNED_SCOPE`, prod logs `1 1`): a project module's export merely named
+/// like one of Solid's hooks (`export const DEV = import.meta.env.DEV`, a local `useHead` or
+/// `setContext`) silences nothing. Where the host attests the program fact it read that module;
+/// elsewhere only an import the host's summaries prove is Solid's hook re-exported is one.
+#[test]
+fn a_project_export_named_like_a_hook_is_none_review7_fn2() {
+    use solid_semantic::host::{Known, Uninstrumented};
+    use solid_semantic::values::Exported;
+    let nothing = |_: &str, _: &str| None;
+    let write = "const [value, set] = createSignal(0, { name: \"value\" });\nconst result = createMemo(() => set(1));\nflush();\n";
+    let unknown = RenderConfig {
+        uninstrumented: Uninstrumented::UNKNOWN,
+        ..client()
+    };
+    // (The imports are not read here: this host answers no question of an import's
+    // initialization, which the project host does: the CLI twins read them.)
+    for import in [
+        "",
+        "import { DEV } from \"./env.js\";\n",
+        "import { DEV as isDev } from \"./env.js\";\n",
+        "import { useHead } from \"./head.js\";\n",
+        "import { setContext } from \"./ctx.js\";\n",
+        "import { verdict, OBSERVE, setWriteHook } from \"./mine.js\";\n",
+        "import { useHead } from \"@unhead/solid-js\";\n",
+    ] {
+        let body = format!("import {{ flush }} from \"solid-js\";\n{import}{write}");
+        for render in [&uninstrumented(), &unknown] {
+            assert_eq!(hosted(&body, render, &nothing), ["set(1)"], "{body}");
+        }
+    }
+    // A facade the host's summaries prove re-exports Solid's hook: silent where the host does
+    // not attest the fact (one that did would have read the facade and refuted it).
+    let facade = |source: &str, name: &str| {
+        (source == "./mine.js" && name == "hook")
+            .then(|| Exported::Solid("setWriteHook".to_owned()))
+    };
+    let body = format!(
+        "import {{ flush }} from \"solid-js\";\nimport {{ hook }} from \"./mine.js\";\nhook(() => {{}});\n{write}"
+    );
+    assert!(hosted(&body, &unknown, &facade).is_empty());
+    let refuted = RenderConfig {
+        uninstrumented: Uninstrumented {
+            write: Known::Known(false),
+            ..Uninstrumented::PROVEN
+        },
+        ..client()
+    };
+    assert!(hosted(&body, &refuted, &nothing).is_empty());
+}

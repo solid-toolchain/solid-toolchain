@@ -16,13 +16,22 @@
 //!   Solid's owned-scope guard), `setSwapHook`, `setSnapshotCapture`, `verdict`,
 //!   `strictReadTracked`;
 //! - **a compute bridge**: `enableExternalSource` (every computation's compute runs through the
-//!   source's `track`, which may return without calling it), `createReaction`;
+//!   source's `track`, which may return without calling it);
 //! - **a flag Solid's guards read**: `runRefCallback` (the owned-scope guard stands down),
 //!   `setSignalIdentities`, `resetErrorHalt`, `enforceLoadingBoundary`, `sharedConfig`,
 //!   `ROOT_ERROR_HOOK`, the hydration and snapshot switches;
 //! - **the attribution entries** (`solid-js/attribution`, `@solidjs/signals/attribution`), the
 //!   internals (`solid-js/internal`) and the refresh runtime's configuration
-//!   (`configureRefresh`).
+//!   (`configureRefresh`);
+//! - **the server-component client** (`@solidjs/web/frames/client`): `installServerComponents`
+//!   and `setDeferredHydration` call `setWriteHook`, `setReadWatch` and `setSignalIdentities`
+//!   (`frames/dist/client.dev.js`), so they are hooks under their own names.
+//!
+//! Not hooks, read in the dist (review 7 of lane B, FN-1): `createReaction` (an `effect` under
+//! `runWithOwner`: its tracking function is an ordinary effect compute), `useHead` (its swap
+//! hook only queues a microtask: `scheduleHeadApply`), `heldRead` (a flag read the compiler
+//! emits: `context._flags & REACTIVE_FRAME_READ`), `setTrustedTypesPolicy` (stores the policy
+//! template creation calls) and `setContext` (copies `owner._context`).
 //!
 //! The list is [`HOOKS`], read in the dist; every other export (the public primitives, control
 //! flow, the compiler's runtime helpers, the server and hydration APIs, one added later) is an
@@ -51,7 +60,10 @@
 //! - [`Premise::Read`], a read runs no code: broken by a read watch (`setReadWatch` sets
 //!   `DEV.hooks.onRead`, which Solid calls at every read) and the development hooks (`DEV`).
 //!
-//! What no premise depends on: an `OBSERVE.records` listener (`recordsChannel().emit` calls
+//! What no premise depends on: `OBSERVE` read in a test (`if (OBSERVE)`), `OBSERVE.records`
+//! handed to a function (`connectCallRecords(OBSERVE.records)`: a records channel, whose
+//! listeners follow), a read of an installed development hook (`DEV.hooks.x && DEV.hooks.x(…)`,
+//! `DEV.hooks.x?.(…)`: it calls what another module installed, installs nothing), an `OBSERVE.records` listener (`recordsChannel().emit` calls
 //! each in a `try` and logs what it throws: the twin's throwing listener changes nothing; the
 //! live node it is handed is Solid's internals, which an ordinary listener reads and never
 //! edits), `OBSERVE.records.observed`, `OBSERVE.ownerPath` and `OBSERVE.isExcluded` (queries). A
@@ -169,16 +181,15 @@ pub const HOOKS: &[&str] = &[
     "configureClientErrors",
     "configureRefresh",
     "configureServerErrors",
-    "createReaction",
     "enableExternalSource",
     "enableHydration",
     "enableServerComponentHydration",
     "enforceLoadingBoundary",
     "forgetThrownRead",
-    "heldRead",
     "installHostTagging",
     "installHydrationRuntime",
     "installServerComponentHydration",
+    "installServerComponents",
     "markSnapshotScope",
     "markTopLevelSnapshotScope",
     "releaseSnapshotScope",
@@ -186,17 +197,15 @@ pub const HOOKS: &[&str] = &[
     "runAsSolidCopy",
     "runRefCallback",
     "setConsoleFooter",
-    "setContext",
+    "setDeferredHydration",
     "setReadWatch",
     "setSignalIdentities",
     "setSnapshotCapture",
     "setSwapHook",
-    "setTrustedTypesPolicy",
     "setWriteHook",
     "sharedConfig",
     "strictReadTracked",
     "trackFillReads",
-    "useHead",
     "verdict",
     "withHydrationGate",
 ];
@@ -472,6 +481,18 @@ impl Reach<'_> {
         {
             self.found(Premises::ALL);
         }
+        // `connectCallRecords(OBSERVE.records)`: the records channel handed on, its listeners
+        // break no premise (review 7 of lane B, FN-1).
+        for argument in &call.arguments {
+            if let Some(Expression::StaticMemberExpression(records)) = argument
+                .as_expression()
+                .map(Expression::without_parentheses)
+                && records.property.name == "records"
+                && let Some(reference) = self.observe_reference(&records.object)
+            {
+                self.observe_uses.insert(reference);
+            }
+        }
         let Some(member) = call.callee.without_parentheses().as_member_expression() else {
             return;
         };
@@ -532,6 +553,23 @@ impl Reach<'_> {
         if let Some((reference, _)) = self.guarded_reference(expression) {
             self.guarded_uses.insert(reference);
         }
+        // `if (OBSERVE)`: a read (review 7 of lane B, FN-1).
+        if let Some(reference) = self.observe_reference(expression) {
+            self.observe_uses.insert(reference);
+        }
+    }
+
+    /// The reference of an `OBSERVE` binding `expression` reads.
+    fn observe_reference(
+        &self,
+        expression: &Expression<'_>,
+    ) -> Option<oxc_syntax::reference::ReferenceId> {
+        let Expression::Identifier(identifier) = expression.without_parentheses() else {
+            return None;
+        };
+        let reference = identifier.reference_id.get()?;
+        let symbol = self.scoping.get_reference(reference).symbol_id()?;
+        self.observe.contains(&symbol).then_some(reference)
     }
 
     /// A write through `DEV` or `sharedConfig` (`sharedConfig.context = …`, `DEV.hooks.x++`,
@@ -623,6 +661,15 @@ impl Reach<'_> {
         // reads (Solid 2.0.4's `DEV` is `{ hooks, getChildren, getSignals, getParent,
         // getSources, getObservers, setSignal, report, guideUrl }`; `hooks` and `setSignal`
         // install or write, a write through either is [`Reach::guarded_write`]'s).
+        // `DEV.hooks.x`, read: the hook another module installed (called, or tested before a
+        // call); a write through it is [`Reach::guarded_write`]'s (review 7 of lane B, FN-1).
+        if let MemberExpression::StaticMemberExpression(_) = member
+            && let Expression::StaticMemberExpression(hooks) = member.object().without_parentheses()
+            && hooks.property.name == "hooks"
+            && let Some((reference, true)) = self.guarded_reference(&hooks.object)
+        {
+            self.guarded_uses.insert(reference);
+        }
         if let Some((reference, dev)) = self.guarded_reference(member.object()) {
             let read = !dev
                 || member
@@ -1058,8 +1105,113 @@ mod tests {
             "storePath",
             "isHydrating",
             "createSignal",
+            // Review 7 of lane B, FN-1: read in the 2.0.4 dist, they install nothing.
+            "useHead",
+            "createReaction",
+            "heldRead",
+            "setTrustedTypesPolicy",
+            "setContext",
         ] {
             assert!(inert(name), "{name}");
+        }
+        // `@solidjs/web/frames/client`'s installers call `setWriteHook`/`setReadWatch`.
+        for name in ["installServerComponents", "setDeferredHydration"] {
+            assert!(hook(name), "{name}");
+        }
+    }
+
+    /// Review 7 of lane B, FN-1: the review's twins (`tw/h-usehead`, `h-reaction`, `h-heldlib`,
+    /// `h-observe-if`, `h-setctx`), `@solidjs/start-devtools` 1.0.1's `if (OBSERVE)
+    /// connectCallRecords(OBSERVE.records)` and `@solid-primitives/mutable`'s call of an installed
+    /// `DEV.hooks` member: none installs a hook.
+    #[test]
+    fn review7_reads_install_nothing() {
+        for (code, premises) in [
+            (
+                r#"import { useHead } from "@solidjs/web"; export function App() { useHead({ tag: "title", props: {}, children: "Home" }); }"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { createReaction } from "solid-js"; const track = createReaction(() => log()); track(() => n());"#,
+                Premises::NONE,
+            ),
+            // Solid's compiled output of `<input value={v()} checked={c()} />`.
+            (
+                r#"import { heldRead, template, effect, setProperty } from "@solidjs/web"; effect(() => { const held = heldRead(); setProperty(el, "value", v(), held); });"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { heldRead } from "solid-js/internal"; heldRead();"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { setTrustedTypesPolicy } from "@solidjs/web"; if (window.trustedTypes) setTrustedTypesPolicy(trustedTypes.createPolicy("app", { createHTML: (s) => s }));"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { setContext, createContext } from "solid-js"; const K = createContext(1); setContext(K, 2);"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; if (OBSERVE) OBSERVE.records.subscribe("create", (e) => console.log(e.kind));"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; if (OBSERVE) connectCallRecords(OBSERVE.records); const on = OBSERVE ? 1 : 0; typeof OBSERVE; !OBSERVE;"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; if (DEV) DEV.hooks.onStoreNodeUpdate && DEV.hooks.onStoreNodeUpdate(s, k, v, p);"#,
+                Premises::NONE,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; DEV?.hooks.onOwner?.(o);"#,
+                Premises::NONE,
+            ),
+            // Still a hook: written, the hooks object or `OBSERVE` handed on, the diagnostics
+            // channel past a test.
+            (
+                r#"import { DEV } from "solid-js"; DEV.hooks.onRead = f;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; if (DEV) DEV.hooks.onRead && (DEV.hooks.onRead = f);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; const h = DEV.hooks; h.onRead = f;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; Object.assign(DEV.hooks, { onRead: f });"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; DEV.hooks["onRead"] = f;"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; if (OBSERVE) OBSERVE.diagnostics.subscribe(f);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; connect(OBSERVE);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; connect(OBSERVE.diagnostics);"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { installServerComponents } from "@solidjs/web/frames/client"; installServerComponents();"#,
+                Premises::ALL,
+            ),
+            (
+                r#"import { setDeferredHydration } from "@solidjs/web/frames/client"; setDeferredHydration(true);"#,
+                Premises::ALL,
+            ),
+        ] {
+            assert_eq!(read(code).hook, premises, "{code}");
         }
     }
 }

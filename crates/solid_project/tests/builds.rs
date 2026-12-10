@@ -3321,6 +3321,189 @@ hydrate(() => <C />, document.getElementById('root'));",
     assert_eq!(owned_on_page(&page(""), &[c, main]), none);
 }
 
+/// Review 7 of lane B, FN-3: a root call inside a function the module body runs (called by
+/// name, an async boot after `await`, a load listener, a timer) starts a chain where that
+/// function never runs in a cleanup or a ref callback; the real entries' shapes (synkopa
+/// `ui/src/main.tsx`, varro `src/webview/index.tsx`, grabient `apps/web/src/client.tsx`) copied
+/// here. Runtime twins: the review's `h/cases/boot` (the guard fires).
+#[test]
+fn owned_components_review7_boot_functions() {
+    let c = (
+        "/app/src/c.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); console.log('C wrote'); return <p>{v()}</p>; }",
+    );
+    let main_of = |main: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ createRoot, onCleanup }} from 'solid-js';
+import {{ C }} from './c.jsx';
+{main}"
+            )
+            .into_boxed_str(),
+        )
+    };
+    let owned_c = vec![("/app/src/c.jsx".to_owned(), "function C".to_owned())];
+    let none: Vec<(String, String)> = Vec::new();
+    let only_c = |mut owned: Vec<(String, String)>| {
+        owned.retain(|(path, _)| path == "/app/src/c.jsx");
+        owned
+    };
+    // Runs C under a root (the review's twins: the guard fires).
+    for main in [
+        "async function boot() {\n  await Promise.resolve();\n  render(() => <C />, document.getElementById('root'));\n}\nboot();",
+        "function main() { render(() => <C />, document.getElementById('root')); }\nmain();",
+        "const main = () => render(() => <C />, document.getElementById('root'));\nmain();",
+        "window.addEventListener('load', () => render(() => <C />, document.getElementById('root')));",
+        "addEventListener('DOMContentLoaded', () => { render(() => <C />, document.body); });",
+        "function boot() { render(() => <C />, document.body); }\nwindow.addEventListener('load', boot, { once: true });",
+        "function boot() { render(() => <C />, document.body); }\nsetTimeout(boot);",
+        "function boot() { render(() => <C />, document.body); }\nqueueMicrotask(boot);",
+        "requestAnimationFrame(() => render(() => <C />, document.body));",
+        "async function start() { render(() => <C />, document.body); }\nvoid start();",
+        "async function boot() { await 0; render(() => <C />, document.body); }\nboot().catch((e) => console.error(e));",
+        "function mount() { render(() => <C />, document.body); }\nfunction boot() { mount(); }\nboot();",
+        "function boot() { createRoot(() => <C />); }\nboot();",
+        // synkopa `ui/src/main.tsx`: an async boot, several awaits, the root cleared first.
+        "const be = { getState: async () => ({}), on: async () => {} };
+async function boot() {
+  const [state] = await Promise.all([be.getState()]);
+  await be.on('state', () => {});
+  const root = document.getElementById('root');
+  root.replaceChildren();
+  render(() => <C />, root);
+  const ready = Promise.resolve();
+}
+boot().catch(e => {
+  document.body.textContent = String(e);
+});",
+        // varro `src/webview/index.tsx`: exported bootstrap functions called down from the
+        // module body, the render in a `try`, a cleanup returned.
+        "export function bootstrap(root) {
+  let dispose;
+  let failed = false;
+  const fail = (error) => { if (failed) return; failed = true; console.error(error); };
+  try {
+    root.replaceChildren();
+    dispose = render(() => <C />, root);
+  } catch (error) {
+    fail(error);
+  }
+  return () => { dispose?.(); };
+}
+export function bootstrapWebview(root) {
+  if (root) return bootstrap(root);
+  console.error('Webview root element not found');
+  return undefined;
+}
+export function startWebview(root) {
+  const cleanup = bootstrapWebview(root);
+  window.__cleanup = cleanup;
+}
+startWebview(document.getElementById('root'));",
+    ] {
+        assert_eq!(
+            only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
+            owned_c,
+            "{main}"
+        );
+    }
+    // Never runs, or may run in a cleanup or a ref callback: no chain.
+    for main in [
+        // Never called.
+        "export function main() { render(() => <C />, document.body); }",
+        "function main() { render(() => <C />, document.body); }",
+        // Called after a statement that always throws, or in its dead zone.
+        "function main() { render(() => <C />, document.body); }\nthrow new Error('stop');\nmain();",
+        "main();\nconst main = () => render(() => <C />, document.body);",
+        // Also run in a cleanup, or passed on.
+        "function main() { render(() => <C />, document.body); }\nmain();\ncreateRoot(() => { onCleanup(main); });",
+        "function main() { render(() => <C />, document.body); }\nmain();\nglobalThis.later = main;",
+        // The root itself in a cleanup or a ref callback.
+        "function boot() { onCleanup(() => render(() => <C />, document.body)); }\nboot();",
+        "function boot() { render(() => <div ref={(el) => render(() => <C />, el)} />, document.body); }\nboot();",
+        // A function no reached call of the module body runs.
+        "function mount() { render(() => <C />, document.body); }\nfunction boot() { mount(); }",
+        // A registration inside a function is not read (a known limit).
+        "function boot() { setTimeout(() => render(() => <C />, document.body)); }\nboot();",
+    ] {
+        assert_eq!(
+            only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
+            none,
+            "{main}"
+        );
+    }
+    // An importer that runs the exported boot function in a cleanup: no chain; one that runs
+    // it from a listener (the event loop, never a cleanup): a chain.
+    let with_other = |other: &'static str| {
+        only_c(owned(&[
+            c,
+            (
+                "/app/src/main.jsx",
+                main_of(
+                    "import './other.jsx';\nexport function main() { render(() => <C />, document.body); }\nmain();",
+                ),
+            ),
+            ("/app/src/other.jsx", other),
+        ]))
+    };
+    assert_eq!(
+        with_other(
+            "// @ts-nocheck
+import { createRoot, onCleanup } from 'solid-js';
+import { main } from './main.jsx';
+createRoot(() => { onCleanup(() => main()); });"
+        ),
+        none
+    );
+    assert_eq!(
+        with_other(
+            "// @ts-nocheck
+import * as M from './main.jsx';
+M.main();"
+        ),
+        none
+    );
+    assert_eq!(
+        with_other(
+            "// @ts-nocheck
+import { main } from './main.jsx';
+document.addEventListener('click', () => main());"
+        ),
+        owned_c
+    );
+    // grabient `apps/web/src/client.tsx`: `hydrate` in an async start after awaits, where the
+    // page defines `_$HY` first.
+    let bootstrap = r#"window._$HY||(e=>{let t=e=>e&&e.hasAttribute&&(e.hasAttribute("_hk")?e:t(e.host&&e.host.nodeType?e.host:e.parentNode));["click","input"].forEach((o=>document.addEventListener(o,(o=>{if(!e.events)return;let n=o.composedPath&&o.composedPath()[0]||o.target,s=t(n);s&&!e.completed.has(s)&&e.events.push([s,o,n])}))))})(_$HY={events:[],completed:new WeakSet,r:new Proxy({},{set:(r,k,v)=>(v instanceof Promise&&v.catch(()=>{}),r[k]=v,!0)}),fe(){}});"#;
+    let page = format!(
+        r#"<!doctype html><html><head><script>{bootstrap}</script></head><body><script type="module" src="/src/main.jsx"></script></body></html>"#
+    );
+    let start = (
+        "/app/src/main.jsx",
+        "// @ts-nocheck
+import { hydrate } from '@solidjs/web';
+import { C } from './c.jsx';
+async function start() {
+  const lang = document.documentElement.lang;
+  try {
+    const response = await fetch('/catalog/' + lang);
+    if (response.ok) await response.json();
+  } catch {
+    // English
+  }
+  const router = await Promise.resolve({});
+  hydrate(() => <C router={router} />, document, { onError: console.error });
+  setTimeout(() => {});
+}
+void start();",
+    );
+    assert_eq!(only_c(owned_on_page(&page, &[c, start])), owned_c);
+}
+
 /// Review 5 of lane B, R5-F2 and R5-F3: a module only a `lazy` wrapper loads is a client
 /// build's module where the owned walk proves the wrapper rendered from a root (its
 /// `import()` runs as it renders); an anonymous `export default` component is owned as a

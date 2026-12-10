@@ -4577,6 +4577,132 @@ fn the_program_fact_over_every_route() {
     }
 }
 
+/// Review 7 of lane B, FN-1 and FN-2: what installs nothing holds the premise and the rule
+/// reports (twins `tw/h-usehead`, `h-reaction`, `h-heldlib`, `h-observe-if`, `h-setctx`,
+/// `mod-dev`); and the reasons that refute a premise are listed before the notes of what was
+/// assumed ordinary, so the cause is never cut.
+#[test]
+fn ordinary_hook_names_hold_the_premise_review7() {
+    const PROVEN: &str = "write holds, warn holds, read holds";
+    let app = |head: &str| {
+        format!(
+            "{head}\nimport {{ createSignal, createMemo }} from 'solid-js';\nconst [count] = createSignal(0);\nconst [, set] = createSignal(0);\nexport const total = createMemo(() => set(count() + 1));\nexport const App = () => <p>{{total()}}</p>;\n"
+        )
+    };
+    let lib_json = r#"{ "name": "ui-lib", "version": "1.0.0", "type": "module", "exports": "./dist/index.js" }"#;
+    // Each hook use in a sibling module the app imports (the program fact), and in the app's
+    // own code where no module-level call precedes the write (the module's own reading).
+    let sibling = |code: &str| {
+        vec![
+            ("src/App.jsx", app("import './extra.jsx';")),
+            ("src/extra.jsx", code.to_owned()),
+        ]
+    };
+    let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
+        (
+            "useHead",
+            sibling("import { useHead } from '@solidjs/web';\nuseHead({ tag: 'title', props: {}, children: 'Home' });\n"),
+        ),
+        (
+            "useHead in the app's own component",
+            vec![(
+                "src/App.jsx",
+                app("import { useHead } from '@solidjs/web';\nexport function Head() { useHead({ tag: 'title', props: {}, children: 'Home' }); return null; }"),
+            )],
+        ),
+        (
+            "createReaction",
+            sibling("import { createReaction } from 'solid-js';\nconst track = createReaction(() => console.log('x'));\ntrack(() => 1);\n"),
+        ),
+        (
+            "createReaction in the app's own function",
+            vec![(
+                "src/App.jsx",
+                app("import { createReaction } from 'solid-js';\nexport const watch = (f) => createReaction(() => console.log('x'))(f);"),
+            )],
+        ),
+        (
+            "a compiled component library's heldRead",
+            vec![
+                ("src/App.jsx", app("import 'ui-lib';")),
+                ("node_modules/ui-lib/package.json", lib_json.to_owned()),
+                (
+                    "node_modules/ui-lib/dist/index.js",
+                    "import { effect, setProperty, heldRead } from '@solidjs/web';\nexport function Field(props) { const el = document.createElement('input'); effect(() => { const held = heldRead(); return [props.value, props.checked, held]; }, (v) => { setProperty(el, 'value', v[0]); }); return el; }\n".to_owned(),
+                ),
+            ],
+        ),
+        (
+            "OBSERVE in a test, its records handed on",
+            sibling("import { OBSERVE } from 'solid-js';\nconst connect = (records) => records.subscribe('create', (e) => console.log(e.kind));\nif (OBSERVE) connect(OBSERVE.records);\n"),
+        ),
+        (
+            "OBSERVE in the app's own test",
+            vec![(
+                "src/App.jsx",
+                app("import { OBSERVE } from 'solid-js';\nexport const on = () => (OBSERVE ? OBSERVE.records.observed('create') : false);"),
+            )],
+        ),
+        (
+            "an installed DEV hook called",
+            sibling("import { DEV } from 'solid-js';\nif (DEV) DEV.hooks.onOwner && DEV.hooks.onOwner(null);\n"),
+        ),
+        (
+            "setTrustedTypesPolicy and setContext",
+            sibling("import { setTrustedTypesPolicy } from '@solidjs/web';\nimport { setContext } from 'solid-js';\nif (window.trustedTypes) setTrustedTypesPolicy(trustedTypes.createPolicy('app', { createHTML: (s) => s }));\nexport const put = (k, v) => setContext(k, v);\n"),
+        ),
+        (
+            "a project export named DEV",
+            vec![
+                ("src/env.js", "export const DEV = import.meta.env.DEV;\n".to_owned()),
+                ("src/App.jsx", app("import { DEV } from './env.js';\nif (DEV) {}")),
+            ],
+        ),
+        (
+            "a project export named useHead",
+            vec![
+                ("src/head.js", "export function useHead(o) { document.title = o.title; }\n".to_owned()),
+                ("src/App.jsx", app("import { useHead } from './head.js';\nexport const title = (t) => useHead({ title: t });")),
+            ],
+        ),
+    ];
+    for (index, (what, files)) in cases.iter().enumerate() {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let dir = program_project(&format!("program-review7-{index}"), &files);
+        assert_eq!(
+            program_answer(&dir),
+            (vec![PROVEN.to_owned()], true),
+            "{what}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // The refuting reason first, past fifty notes.
+    let missing: String = (0..50)
+        .map(|n| format!("import 'missing-{n}';\n"))
+        .collect();
+    let app_missing = app(&format!("{missing}import './hook.js';"));
+    let dir = program_project(
+        "program-review7-order",
+        &[
+            ("src/App.jsx", &app_missing),
+            (
+                "src/hook.js",
+                "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => {});\n",
+            ),
+        ],
+    );
+    let (answer, reported) = program_answer(&dir);
+    assert!(
+        answer[0].contains("write refuted")
+            && answer[1] == "src/hook.js: may reach a Solid hook"
+            && answer[2].starts_with("assumed ordinary: ")
+            && answer.last().is_some_and(|line| line.starts_with("… and ")),
+        "{answer:#?}"
+    );
+    assert!(!reported);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The watch follows the program fact: a dependency installed that subscribes `OBSERVE` takes
 /// the proof (and the reports resting on it) away; removed, both come back.
 #[test]
