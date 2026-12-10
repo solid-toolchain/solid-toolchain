@@ -1155,7 +1155,10 @@ pub(crate) fn resolved(
     generates: bool,
 ) -> Vec<Diagnostic> {
     let mut all = definite.to_vec();
-    if pending.is_empty() {
+    // A `.tsrx` file's repeats are dropped from the definite reports too: a case the project
+    // host settles (`Project::recheck_cross`) lands among them once per copy the lowering made
+    // (a `@switch` discriminant read in each `@case`).
+    if pending.is_empty() && !generates {
         return all;
     }
     all.extend(pending.iter().flat_map(|case| {

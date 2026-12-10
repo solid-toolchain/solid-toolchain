@@ -639,7 +639,19 @@ fn the_store_equals_the_separate_entry_points_on_every_tsrx_input() {
             .filter(|diagnostic| diagnostic.code != "solid/no-accessor-as-prop")
             .cloned()
             .collect();
-        assert_eq!(local, separate_local(&checks, path, text), "{path}");
+        // Less what the file leaves to the project host's props questions (PR2 X1), settled
+        // with the cross-module results: reported there, not lost.
+        let deferred = p.props_deferred(file);
+        let reported = p.diagnostics(file);
+        for diagnostic in &deferred {
+            assert!(
+                reported.contains(&diagnostic),
+                "{path}: {diagnostic:?} lost"
+            );
+        }
+        let mut expected = separate_local(&checks, path, text);
+        expected.retain(|diagnostic| !deferred.contains(diagnostic));
+        assert_eq!(local, expected, "{path}");
 
         let transform = tsrx_transform(&checks, path);
         let expected =
