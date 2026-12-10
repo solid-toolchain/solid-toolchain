@@ -468,8 +468,16 @@ fn flatten(
                 let Some(name) = static_key(&property.key) else {
                     return false;
                 };
+                // Sets the prototype: `null` gives no keys; any other may give keys the runtime
+                // reads (review 12 G2).
                 if name == "__proto__" && !property.shorthand {
-                    continue;
+                    if matches!(
+                        crate::rules::unwrap_ts(&property.value),
+                        Expression::NullLiteral(_)
+                    ) {
+                        continue;
+                    }
+                    return false;
                 }
                 keys.push((
                     name.to_owned(),
@@ -479,6 +487,11 @@ fn flatten(
                 ));
             }
             ObjectPropertyKind::MethodProperty(method) => {
+                // An accessor's value is not read (a setter alone gives `undefined`: review 12
+                // G1).
+                if method.kind != oxc_ast::ast::ObjectMethodKind::Method {
+                    return false;
+                }
                 let Some(name) = static_key(&method.key) else {
                     return false;
                 };
@@ -586,6 +599,10 @@ pub struct Writers<'e, 'a> {
     spread: bool,
     /// The last writer the model cannot name (it may write any sink).
     unknown: Option<Key>,
+    /// Per delegated listener slot, the last `undefined` the model cannot place (review 12 G1).
+    unknown_listeners: FxHashMap<String, Key>,
+    /// Per delegated listener slot, the keys written to it and their places.
+    listener_keys: FxHashMap<String, Vec<(String, Key)>>,
     /// The last forced property not proven to reflect a named attribute ([`prop_reflects`])
     /// that may write any attribute ([`prop_may_write`]: content, a non-HTML element's).
     unknown_attribute: Option<Key>,
@@ -669,6 +686,8 @@ impl<'e, 'a> Writers<'e, 'a> {
             attributes: FxHashMap::default(),
             listeners: FxHashMap::default(),
             unknown: None,
+            unknown_listeners: FxHashMap::default(),
+            listener_keys: FxHashMap::default(),
             unknown_attribute: None,
             maybe: FxHashMap::default(),
             spellings: FxHashMap::default(),
@@ -821,6 +840,29 @@ impl<'e, 'a> Writers<'e, 'a> {
             match binding(name) {
                 Binding::Listener { event } => {
                     let slot = self.slot(name, &event);
+                    // A delegated slot any spelling writes: `undefined` under a key not written
+                    // before changes nothing (`assignProp` removes only its own key's previous
+                    // handler), so only `null`, or `undefined` after the same key, clears it; an
+                    // `undefined` that may be either is a writer the model cannot name (review
+                    // 12 G1).
+                    if slot.starts_with("$$") {
+                        let own_before = self.listener_keys.get(&slot).is_some_and(|keys| {
+                            keys.iter().any(|(known, at)| known == name && *at < key)
+                        });
+                        self.listener_keys
+                            .entry(slot.clone())
+                            .or_default()
+                            .push((name.to_owned(), key));
+                        let null = matches!(written, Written::Expression(value)
+                            if matches!(crate::rules::unwrap_ts(value), Expression::NullLiteral(_)));
+                        if written.nullish() && !null && !own_before {
+                            let entry = self.unknown_listeners.entry(slot).or_insert(key);
+                            if key > *entry {
+                                *entry = key;
+                            }
+                            return;
+                        }
+                    }
                     (&mut self.listeners, slot)
                 }
                 Binding::Attribute => {
@@ -899,7 +941,14 @@ impl<'e, 'a> Writers<'e, 'a> {
                 .unknown
                 .max(self.unknown_attribute)
                 .max(self.maybe.get(&name.to_ascii_lowercase()).copied()),
-            Sink::Listener(_) => self.unknown,
+            Sink::Listener(name) => match binding(name) {
+                Binding::Listener { event } => self.unknown.max(
+                    self.unknown_listeners
+                        .get(&self.slot(name, &event))
+                        .copied(),
+                ),
+                Binding::Attribute => self.unknown,
+            },
         };
         // Another spelling on an element whose namespace is not proven: the same attribute or
         // another, written where it stands (no code of its own, so never after it is placed).
@@ -996,9 +1045,16 @@ fn keys<'e, 'a>(
                 let Some(name) = static_key(&property.key) else {
                     return false;
                 };
+                // Sets the prototype: `null` gives no keys; any other may give keys the runtime
+                // reads (review 12 G2).
                 if name == "__proto__" && !property.shorthand {
-                    // Sets the prototype: its keys are inherited, never spread.
-                    continue;
+                    if matches!(
+                        crate::rules::unwrap_ts(&property.value),
+                        Expression::NullLiteral(_)
+                    ) {
+                        continue;
+                    }
+                    return false;
                 }
                 found.push((
                     name.to_owned(),
@@ -1007,6 +1063,11 @@ fn keys<'e, 'a>(
                 ));
             }
             ObjectPropertyKind::MethodProperty(method) => {
+                // An accessor's value is not read (a setter alone gives `undefined`: review 12
+                // G1).
+                if method.kind != oxc_ast::ast::ObjectMethodKind::Method {
+                    return false;
+                }
                 let Some(name) = static_key(&method.key) else {
                     return false;
                 };

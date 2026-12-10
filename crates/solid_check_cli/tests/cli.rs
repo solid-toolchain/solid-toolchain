@@ -5639,10 +5639,15 @@ fn review_7_probes() {
 /// markup (B1, B2); a `javascript:` URL in JSX, a spread or the page is code that may write any
 /// attribute (B4). The `r11-…` probes are review 11's: a key repeated in one object literal
 /// keeps its first place with its last value (F1); a string spelling a `javascript:` URL
-/// anywhere is page code (F2), but an inert one as a URL's whole value (N1).
+/// anywhere is page code (F2), but an inert one as a URL's whole value (N1). The `r12-…`
+/// probes are review 12's: the scheme starting a JS string is code whatever follows (A1); an
+/// inert value is exempt only as a JSX attribute's or a literal spread key's (A2); a template's
+/// escapes and a JSX string's references are decoded; an `undefined` or an accessor under a
+/// new key of a delegated slot is no proof (G1); a non-`null` `__proto__` makes a spread
+/// unknown (G2).
 #[test]
 fn review_8_probes() {
-    const NOT_BASE: [&str; 36] = [
+    const NOT_BASE: [&str; 44] = [
         "a3n-event-null-spread",
         "d1-nesting-input",
         "d2c-adds-control",
@@ -5688,9 +5693,20 @@ fn review_8_probes() {
         "r11-r6n-deleg-later-null",
         "r11-r8c-nested-later-dom",
         "r11-u2-unk-later",
+        // Review 12: a nested or `const` key that moves the last writer (a correct drop); the
+        // new reports an inert link, a sanitizer's search string, a markup-escaped `&`, or a
+        // literal spread do not withhold.
+        "r12-c0-void0-control",
+        "r12-e3-entity-expr",
+        "r12-k0-control",
+        "r12-k2-sanitizer",
+        "r12-k2c-sanitizer-regex",
+        "r12-m1-nested-mid-unk",
+        "r12-m2-const-mid-unk",
+        "r12-pp1c-spread-control-dom",
     ];
     // New reports the fixes keep: the gates are not vacuous.
-    const CONTROLS: [&str; 15] = [
+    const CONTROLS: [&str; 21] = [
         "d1-nesting-input",
         "d2c-adds-control",
         "lead-accessor-control",
@@ -5706,6 +5722,12 @@ fn review_8_probes() {
         "r11-r5-dup-static-around-unk",
         "r11-r5d-dup-static-around-dom",
         "r11-u2-unk-later",
+        "r12-c0-void0-control",
+        "r12-e3-entity-expr",
+        "r12-k0-control",
+        "r12-k2-sanitizer",
+        "r12-k2c-sanitizer-regex",
+        "r12-pp1c-spread-control-dom",
     ];
     let probes: serde_json::Value = serde_json::from_str(include_str!("review8.json")).unwrap();
     let rules = [
