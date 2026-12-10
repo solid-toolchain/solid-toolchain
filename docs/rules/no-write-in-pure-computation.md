@@ -698,5 +698,5 @@ twins `pure_writes::eslint_headline_cases_throw_review7`: the memo runs at once,
 signal read, is evaluated, then the setter throws `REACTIVE_WRITE_IN_OWNED_SCOPE`; a store's
 guard throws before it calls the updater). On the evaluation corpus the whole project's write
 premise holds in 18 of 23 projects (14 of 15 apps, `smail` now; 4 of 8 libraries); in the five
-refuted, the CLI prints how many files hold it per realm (`solid-flow` 13, `solid-devtools` 70,
-`solid-primitives` 168, `solid-router` 1, `solid-start` 217).
+refuted, the CLI prints how many files hold it per realm (`solid-flow` 0, `solid-devtools` 6,
+`solid-primitives` 20, `solid-router` 0, `solid-start` 205: a library's modules are one realm).
