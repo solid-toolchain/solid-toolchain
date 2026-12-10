@@ -653,8 +653,17 @@ enum Kind {
     /// An HTML page: its text is watched when it holds a script.
     Page,
     /// A CI service's config ([`ci_file`]): the files its jobs' commands hand their tools are
-    /// read as a `package.json` script's ([`crate::foreign_config::ci_read`], review 7 B2).
+    /// read as a `package.json` script's ([`crate::foreign_config::ci_read`], review 7 B2); its
+    /// text is watched (review 8 B2').
     Ci,
+    /// A shell script a command runs (`sh scripts/test.sh`): read as commands
+    /// ([`crate::foreign_config::script_read`], review 8 Q1); its text is watched.
+    Script,
+    /// A Makefile a `make` run reads: its recipes are read as commands
+    /// ([`crate::foreign_config::Makefile`], review 8 Q1); its text is watched.
+    Make,
+    /// A module a page loads, read for the HTML it may insert ([`Part::inserts`], review 8 B8).
+    Entry,
 }
 
 /// What one file the walk reads from disk adds to the world.
@@ -700,6 +709,21 @@ struct Part {
     /// the root ([`crate::foreign_config::CiRead`]).
     directories: Vec<String>,
     includes: Vec<String>,
+    /// The shell scripts and `make` runs its commands name, as written from where
+    /// [`Part::named`]'s are ([`crate::foreign_config::Commands::scripts`], `makes`).
+    scripts_run: Vec<String>,
+    makes: Vec<crate::foreign_config::Make>,
+    /// A Makefile's rules ([`Kind::Make`]).
+    makefile: Option<Arc<crate::foreign_config::Makefile>>,
+    /// A page (or a module it loads) whose text spells a dynamic `import` once decoded
+    /// ([`spells_import`]): a module the page loads that inserts HTML opens the world (review 8
+    /// B8).
+    page_imports: bool,
+    /// A module a page loads ([`Kind::Entry`]) that runs the scripts of the HTML it writes
+    /// (`document.write`, `createContextualFragment`); or that inserts HTML (the `innerHTML`
+    /// family), whose handlers run what the markup spells ([`html_sinks`]).
+    writes_html: bool,
+    inserts_html: bool,
 }
 
 /// A module the graph holds summaries only (no checks), read from disk.
@@ -788,7 +812,7 @@ impl Disk {
                         listing.files.contains_key(path)
                             || (Listing::kind(path).is_none()
                                 && !Listing::opens(path, Some(root))
-                                && markup_page(path) == Some(false))
+                                && markup_sniff(path) == Some(false))
                     }
                     // Gone: nothing listed was there.
                     None => {
@@ -878,7 +902,12 @@ impl Module {
 /// walk decides by reading it, review 7 B1).
 pub fn reads_on_disk(path: &str) -> bool {
     let path = Path::new(path);
-    Listing::kind(path).is_some()
+    // A shell script a command may run (review 8 Q1).
+    let script = path
+        .extension()
+        .is_some_and(|extension| extension == "sh" || extension == "bash" || extension == "zsh");
+    script
+        || Listing::kind(path).is_some()
         || Listing::opens(path, None)
         || path
             .extension()
@@ -946,7 +975,9 @@ impl Listing {
                     | "pug" | "jade" | "haml" | "slim"
                 )
             })
-            || (Listing::kind(path).is_none() && unread_config(below, name))
+            || (Listing::kind(path).is_none()
+                && (unread_config(below, name)
+                    || unrecognised_ci(path, &name.to_ascii_lowercase())))
     }
 
     /// One walk of the directories under `root` (but `node_modules` and `.git`), reading
@@ -1021,7 +1052,9 @@ impl Listing {
             solid_kernel::work::counted(|| {
                 loop {
                     let directory = {
-                        let mut queue = queue.lock().unwrap();
+                        let mut queue = queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         loop {
                             if queue.open || (queue.directories.is_empty() && queue.reading == 0) {
                                 more.notify_all();
@@ -1031,12 +1064,29 @@ impl Listing {
                                 queue.reading += 1;
                                 break directory;
                             }
-                            queue = more.wait(queue).unwrap();
+                            queue = more
+                                .wait(queue)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                     };
-                    let read = Listing::directory(root, canonical, &directory);
-                    let mut queue = queue.lock().unwrap();
+                    // A panic stops every thread (none waits for a directory that never comes) and
+                    // goes on to the caller.
+                    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Listing::directory(root, canonical, &directory)
+                    }));
+                    let mut queue = queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     queue.reading -= 1;
+                    let read = match read {
+                        Ok(read) => read,
+                        Err(panic) => {
+                            queue.open = true;
+                            more.notify_all();
+                            drop(queue);
+                            std::panic::resume_unwind(panic);
+                        }
+                    };
                     match read {
                         Some((found, directories)) => {
                             queue.directories.extend(directories);
@@ -1065,12 +1115,18 @@ impl Listing {
                 let here = work();
                 here + workers
                     .into_iter()
-                    .map(|worker| worker.join().expect("a worker panicked"))
+                    .map(|worker| {
+                        worker
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
                     .sum::<u64>()
             })
         };
         solid_kernel::work::add(units as usize);
-        let queue = queue.into_inner().unwrap();
+        let queue = queue
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (!queue.open).then_some(queue.found)
     }
 
@@ -1127,42 +1183,107 @@ impl Listing {
 }
 
 /// Whether the file at `path` is a CI service's config, by its name: GitLab's, Travis's, Azure
-/// Pipelines', Bitbucket's, Drone's, Woodpecker's, AppVeyor's, CircleCI's, Buildkite's, a GitHub
-/// workflow or a GitHub action's metadata (`.github/…/action.yml`). Its jobs run the repository's
-/// tools, and may hand them a config (review 7 B2).
+/// Pipelines', Bitbucket's, Drone's, Woodpecker's, AppVeyor's, Cirrus's, Codemagic's, Cloud
+/// Build's, CodeBuild's, Bitrise's, Gitpod's tasks, a Jenkinsfile (`Jenkinsfile`,
+/// `Jenkinsfile.*`, `*.jenkinsfile`), and any YAML file under a directory CI services read
+/// ([`CI_DIRECTORIES`]: GitHub's, Gitea's and Forgejo's `workflows` and actions, CircleCI's,
+/// Buildkite's, Tekton's, …). Its jobs run the repository's tools, and may hand them a config
+/// (review 7 B2, review 8 B3).
 fn ci_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
-    let parent = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
+    let lower = name.to_ascii_lowercase();
+    let yaml = lower.ends_with(".yml") || lower.ends_with(".yaml");
     matches!(
-        name,
+        lower.as_str(),
         ".gitlab-ci.yml"
+            | ".gitlab-ci.yaml"
             | ".travis.yml"
             | "azure-pipelines.yml"
             | "azure-pipelines.yaml"
             | "bitbucket-pipelines.yml"
             | ".drone.yml"
+            | ".drone.yaml"
             | ".woodpecker.yml"
             | ".woodpecker.yaml"
             | "appveyor.yml"
             | ".appveyor.yml"
-    ) || (yaml
-        && matches!(parent, Some("workflows" | ".woodpecker"))
-        && (parent == Some(".woodpecker")
-            || path
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == ".github")))
-        || (yaml && parent == Some(".circleci") && name.starts_with("config."))
-        || (yaml && parent == Some(".buildkite") && name.starts_with("pipeline"))
-        || (matches!(name, "action.yml" | "action.yaml")
-            && path.components().any(|part| part.as_os_str() == ".github"))
+            | ".cirrus.yml"
+            | "codemagic.yaml"
+            | "codemagic.yml"
+            | "cloudbuild.yaml"
+            | "cloudbuild.yml"
+            | "buildspec.yml"
+            | "buildspec.yaml"
+            | "bitrise.yml"
+            | ".gitpod.yml"
+            | "wercker.yml"
+            | ".semaphore.yml"
+    ) || jenkinsfile(&lower)
+        || (yaml && in_ci_directory(path))
+}
+
+/// The directories whose YAML files CI services read as jobs: workflows (GitHub's, Gitea's,
+/// Forgejo's, any `workflows`), actions' metadata, and the services' own directories.
+const CI_DIRECTORIES: [&str; 18] = [
+    "workflows",
+    ".github",
+    ".gitea",
+    ".forgejo",
+    ".gitlab",
+    ".circleci",
+    ".buildkite",
+    ".woodpecker",
+    ".drone",
+    ".tekton",
+    "tekton",
+    ".semaphore",
+    ".azure-pipelines",
+    ".azuredevops",
+    ".pipelines",
+    "pipelines",
+    ".ci",
+    ".harness",
+];
+
+/// Whether `path` is under a directory CI services read ([`CI_DIRECTORIES`]).
+fn in_ci_directory(path: &Path) -> bool {
+    path.parent().is_some_and(|directory| {
+        directory.components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|part| CI_DIRECTORIES.contains(&part.to_ascii_lowercase().as_str()))
+        })
+    })
+}
+
+/// Whether a file named `lower` (lowercase) is Jenkins' pipeline: `Jenkinsfile`,
+/// `Jenkinsfile.<variant>`, `<variant>.jenkinsfile`.
+fn jenkinsfile(lower: &str) -> bool {
+    lower == "jenkinsfile" || lower.starts_with("jenkinsfile.") || lower.ends_with(".jenkinsfile")
+}
+
+/// Whether a file the walk does not read (at `path`, named `lower`, lowercase) looks like a CI
+/// service's config it does not recognise ([`ci_file`]): a Groovy file (Jenkins' shared
+/// pipelines), a file whose name speaks of Jenkins or a pipeline, or one in a `workflows`
+/// directory that is no YAML. Its jobs may hand a tool a config: the world is open (review 8
+/// B3).
+fn unrecognised_ci(path: &Path, lower: &str) -> bool {
+    let extension = lower
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension);
+    if INERT_EXTENSIONS.contains(&extension) {
+        return false;
+    }
+    extension == "groovy"
+        || extension == "gvy"
+        || lower.contains("jenkins")
+        || lower.contains("pipeline")
+        || path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|directory| directory.eq_ignore_ascii_case("workflows"))
 }
 
 /// The extensions of the files the walk reads as pages ([`Kind::Page`]): HTML, and the
@@ -1241,6 +1362,38 @@ fn markup_page(path: &Path) -> Option<bool> {
                 .any(|window| window.eq_ignore_ascii_case(b"babel"))
                 && holds_markup(&bytes)),
     )
+}
+
+/// [`markup_page`] for a file edited in place (a change event, which a writer such as a test
+/// coverage report may send many times): its first 8 KiB decide, unless they hold markup (a
+/// tag or a comment: an HTML page shows one early), when the whole text is read. A text with
+/// no markup in its first 8 KiB whose `<script` tag comes later is out of what an edit
+/// re-reads (the next cold walk reads it).
+fn markup_sniff(path: &Path) -> Option<bool> {
+    use std::io::Read;
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if markup_exempt(&name) {
+        return Some(false);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(8192)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.contains(&0) {
+        return Some(false);
+    }
+    if bytes.len() < 8192 || !holds_markup(&bytes) {
+        return Some(
+            holds_script_tag(&bytes)
+                || (bytes
+                    .windows(5)
+                    .any(|window| window.eq_ignore_ascii_case(b"babel"))
+                    && holds_markup(&bytes)),
+        );
+    }
+    markup_page(path)
 }
 
 /// Whether a file named `lower` (lowercase) is never a page by its text ([`markup_page`]): its
@@ -1322,14 +1475,16 @@ impl Part {
                         .presets
                         .extend(crate::foreign_config::manifest_presets(&text));
                 }
-                // A config handed inline is not read.
-                if commands.inline {
+                // A config handed inline is not read; one whose path is not known is not found.
+                if commands.inline || commands.unknown {
                     return None;
                 }
                 Some(Part {
                     named: commands.configs,
                     named_tsconfigs: commands.tsconfigs,
                     presets: commands.presets,
+                    scripts_run: unwritten(commands.scripts, &commands.written),
+                    makes: commands.makes,
                     aliases: crate::foreign_config::manifest_aliases(name, &text),
                     extends: if typescript {
                         crate::foreign_config::tsconfig_extends(&text)
@@ -1351,15 +1506,48 @@ impl Part {
             }
             Kind::Ci => {
                 let read = crate::foreign_config::ci_read(&text)?;
-                if read.commands.inline {
+                if read.commands.inline || read.commands.unknown {
                     return None;
                 }
                 Some(Part {
                     named: read.commands.configs,
                     named_tsconfigs: read.commands.tsconfigs,
                     presets: read.commands.presets,
+                    scripts_run: unwritten(read.commands.scripts, &read.commands.written),
+                    makes: read.commands.makes,
                     directories: read.directories,
                     includes: read.includes,
+                    // What its jobs hand a tool inline may name the module (review 8 B2').
+                    watched: Some(Arc::new(Index::of(&text))),
+                    ..Part::default()
+                })
+            }
+            Kind::Script => {
+                let commands = crate::foreign_config::script_read(&text)?;
+                if commands.inline || commands.unknown {
+                    return None;
+                }
+                Some(Part {
+                    named: commands.configs,
+                    named_tsconfigs: commands.tsconfigs,
+                    presets: commands.presets,
+                    scripts_run: unwritten(commands.scripts, &commands.written),
+                    makes: commands.makes,
+                    watched: Some(Arc::new(Index::of(&text))),
+                    ..Part::default()
+                })
+            }
+            Kind::Make => Some(Part {
+                makefile: Some(Arc::new(crate::foreign_config::Makefile::read(&text)?)),
+                watched: Some(Arc::new(Index::of(&text))),
+                ..Part::default()
+            }),
+            Kind::Entry => {
+                let (writes_html, inserts_html) = html_sinks(&text);
+                Some(Part {
+                    writes_html,
+                    inserts_html,
+                    page_imports: inserts_html && spells_import(&text),
                     ..Part::default()
                 })
             }
@@ -1409,6 +1597,16 @@ impl Part {
         part.watched = Some(Arc::new(Index::of(&text)));
         Some(part)
     }
+}
+
+/// The scripts a text's commands run (`scripts`) but the ones its commands write
+/// (`written`: `cat > run.sh <<EOF`): the text written is the text's own, read with it.
+fn unwritten(scripts: Vec<String>, written: &[String]) -> Vec<String> {
+    let cleaned = |path: &str| clean(Path::new(path));
+    scripts
+        .into_iter()
+        .filter(|script| !written.iter().any(|path| cleaned(path) == cleaned(script)))
+        .collect()
 }
 
 /// The [`Index`] of a JSON text the walk watches (a manifest, a TypeScript config, a table a
@@ -1483,8 +1681,8 @@ fn unread_config(below: Option<&Path>, name: &str) -> bool {
 
 /// The extensions of files no tool reads as a configuration that may move a module: images,
 /// fonts, media, documents, stylesheets, archives, source maps, lockfiles, logs, shaders,
-/// shell scripts (a build command outside `package.json` is an accepted premise), markup data
-/// and other languages' sources.
+/// shell scripts (read where a command the walk reads runs one, review 8 Q1), markup data and
+/// other languages' sources.
 const INERT_EXTENSIONS: [&str; 74] = [
     "png",
     "jpg",
@@ -1833,6 +2031,8 @@ impl World {
         let mut drivers: FxHashSet<FileId> = FxHashSet::default();
         let mut entries: FxHashSet<PathBuf> = FxHashSet::default();
         let mut targets = Targets::default();
+        // The modules each page loads, and whether the page spells a dynamic import.
+        let mut page_modules: Vec<(PathBuf, bool)> = Vec::new();
         // What each listed file is read as: none for a graph file (its facts are read below),
         // a config for a bundler's driver.
         let read_as = |path: &Path, kind: Kind| -> Option<(Kind, Option<FileId>)> {
@@ -1893,7 +2093,12 @@ impl World {
             own.extend(part.package.iter().cloned());
             let directory = path.parent().unwrap_or(root);
             for script in &part.scripts {
-                entries.extend(page_entries(directory, root, script));
+                let loaded = page_entries(directory, root, script);
+                if kind == Kind::Page {
+                    page_modules
+                        .extend(loaded.iter().map(|path| (path.clone(), part.page_imports)));
+                }
+                entries.extend(loaded);
             }
             targets.take(&part, path, kind, root);
             if kind == Kind::Code && !part.driver {
@@ -1908,6 +2113,23 @@ impl World {
                 configs.push((path.clone(), part));
             } else if !part.extends.is_empty() {
                 typescript.push((path.clone(), part));
+            }
+        }
+        // A module a page loads that writes HTML whose scripts run, or inserts HTML while the
+        // page or the module spells a dynamic import once decoded (a data block's handler):
+        // the markup's code is not read, so the world is open, as for the page's own script
+        // (review 8 B8).
+        page_modules.sort_unstable();
+        page_modules.dedup();
+        for (path, page_imports) in &page_modules {
+            solid_kernel::work::tick();
+            if !path.is_file() {
+                continue;
+            }
+            let module = disk.part(path, Kind::Entry, texts)?;
+            if module.writes_html || (module.inserts_html && (*page_imports || module.page_imports))
+            {
+                return None;
             }
         }
         // Each YAML file a CI config includes is read as one (GitLab's `include: local:`, review 7
@@ -1929,34 +2151,117 @@ impl World {
             gathered.add(&part);
             targets.take(&part, &path, Kind::Ci, root);
         }
+        // Each shell script and Makefile a command runs (`sh scripts/test.sh`, `make test`) is
+        // read as commands, run where its caller's run, at any depth: a script or a makefile
+        // found nowhere, or a target with no rule, opens the world (review 8 Q1).
+        let mut followed: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
+        while !targets.scripts.is_empty() || !targets.makes.is_empty() {
+            solid_kernel::work::tick();
+            if let Some((bases, written)) = targets.scripts.pop() {
+                let mut found = false;
+                for base in &bases {
+                    let path = clean(&base.join(&written));
+                    disk.probed.insert(path.clone());
+                    if !path.is_file() {
+                        continue;
+                    }
+                    found = true;
+                    if !followed.insert((path.clone(), Vec::new())) {
+                        continue;
+                    }
+                    let part = disk.part(&path, Kind::Script, texts)?;
+                    gathered.add(&part);
+                    targets.take_from(&part, std::slice::from_ref(base));
+                }
+                if !found {
+                    return None;
+                }
+            } else if let Some((bases, make)) = targets.makes.pop() {
+                let mut found = false;
+                for base in &bases {
+                    let directory = clean(&base.join(&make.directory));
+                    let names: Vec<&str> = match &make.file {
+                        Some(file) => vec![file.as_str()],
+                        None => vec!["GNUmakefile", "makefile", "Makefile"],
+                    };
+                    let Some(path) =
+                        names
+                            .iter()
+                            .map(|name| clean(&directory.join(name)))
+                            .find(|path| {
+                                disk.probed.insert(path.clone());
+                                path.is_file()
+                            })
+                    else {
+                        continue;
+                    };
+                    found = true;
+                    if !followed.insert((path.clone(), make.targets.clone())) {
+                        continue;
+                    }
+                    let part = disk.part(&path, Kind::Make, texts)?;
+                    gathered.add(&part);
+                    let recipes = part.makefile.as_ref()?.recipes(&make.targets)?;
+                    // Each recipe line runs in its own shell, in the run's directory.
+                    for line in recipes {
+                        let mut commands = crate::foreign_config::Commands::default();
+                        crate::foreign_config::command_targets(&line, &mut commands);
+                        if commands.inline || commands.unknown {
+                            return None;
+                        }
+                        let read = Part {
+                            named: commands.configs,
+                            named_tsconfigs: commands.tsconfigs,
+                            presets: commands.presets,
+                            scripts_run: unwritten(commands.scripts, &commands.written),
+                            makes: commands.makes,
+                            ..Part::default()
+                        };
+                        targets.take_from(&read, std::slice::from_ref(&directory));
+                    }
+                }
+                if !found {
+                    return None;
+                }
+            }
+        }
         // Each file a manifest's script or a CI job hands a tool as its config is a config the
         // walk reads in full, whatever its name (an explicit `--config release.config.mjs`
         // overrides the inert tools' names, review 4); a directory (Storybook's `-c`) holds
-        // configs the walk does not read. Each path asked about is a dependency, there or not (a
-        // preload created or deleted moves the walk, review 4).
+        // configs the walk does not read; one found from no directory it may be written from
+        // may be any file (a path the walk worked out wrong): the world is open (review 8). Each
+        // path asked about is a dependency, there or not (a preload created or deleted moves
+        // the walk, review 4).
         let named = std::mem::take(&mut targets.named);
-        for path in &named {
-            solid_kernel::work::tick();
-            disk.probed.insert(path.clone());
-            if path.is_dir() {
+        for candidates in &named {
+            let mut found = false;
+            for path in candidates {
+                solid_kernel::work::tick();
+                disk.probed.insert(path.clone());
+                if path.is_dir() {
+                    return None;
+                }
+                if !path.is_file() {
+                    continue;
+                }
+                found = true;
+                if listing.files.get(path) != Some(&Kind::Config) {
+                    return None;
+                }
+                // A config of an inert tool's name was read by its name only: read it in full.
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(crate::foreign_config::inert)
+                {
+                    let part = disk.part(path, Kind::Selected, texts)?;
+                    gathered.add(&part);
+                    targets.take(&part, path, Kind::Selected, root);
+                    configs.push((path.clone(), part));
+                }
+            }
+            if !found {
                 return None;
-            }
-            if !path.is_file() {
-                continue;
-            }
-            if listing.files.get(path) != Some(&Kind::Config) {
-                return None;
-            }
-            // A config of an inert tool's name was read by its name only: read it in full.
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(crate::foreign_config::inert)
-            {
-                let part = disk.part(path, Kind::Selected, texts)?;
-                gathered.add(&part);
-                targets.take(&part, path, Kind::Selected, root);
-                configs.push((path.clone(), part));
             }
         }
         // Every file a config imports, at any depth, is read as a config: a `mergeConfig` base,
@@ -1983,28 +2288,39 @@ impl World {
         // Each TypeScript config a config or a command hands a tool (Playwright's `tsconfig`,
         // `tsc -p`): read as one, unless read already as a manifest (a directory names its
         // `tsconfig.json`). One outside the repository may map anything (review 7 N2).
-        for path in std::mem::take(&mut targets.tsconfigs) {
-            solid_kernel::work::tick();
-            disk.probed.insert(path.clone());
-            let path = if path.is_dir() {
-                let path = path.join("tsconfig.json");
+        // One found from no directory it may be written from opens the world (review 8).
+        for candidates in std::mem::take(&mut targets.tsconfigs) {
+            let mut found = false;
+            for path in candidates {
+                solid_kernel::work::tick();
                 disk.probed.insert(path.clone());
-                path
-            } else {
-                path
-            };
-            if !path.is_file() || listing.files.get(&path) == Some(&Kind::Manifest) {
-                continue;
+                let path = if path.is_dir() {
+                    let path = path.join("tsconfig.json");
+                    disk.probed.insert(path.clone());
+                    path
+                } else {
+                    path
+                };
+                if !path.is_file() {
+                    continue;
+                }
+                found = true;
+                if listing.files.get(&path) == Some(&Kind::Manifest) {
+                    continue;
+                }
+                if !path.starts_with(root) {
+                    return None;
+                }
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                let part = disk.part(&path, Kind::Extends, texts)?;
+                gathered.add(&part);
+                typescript.push((path, part));
             }
-            if !path.starts_with(root) {
+            if !found {
                 return None;
             }
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            let part = disk.part(&path, Kind::Extends, texts)?;
-            gathered.add(&part);
-            typescript.push((path, part));
         }
         // Each TypeScript config's `extends` chain: its `paths` are aliases, its text watched.
         while let Some((from, part)) = typescript.pop() {
@@ -2388,14 +2704,19 @@ fn page_entries(directory: &Path, root: &Path, src: &str) -> Vec<PathBuf> {
 /// The files the parts read name for the walk to read next ([`Targets::take`]).
 #[derive(Default)]
 struct Targets {
-    /// [`Part::named`], from where each was written.
-    named: Vec<PathBuf>,
-    /// [`Part::named_tsconfigs`] and [`Part::tsconfigs`].
-    tsconfigs: Vec<PathBuf>,
+    /// [`Part::named`]: each one's paths from every directory it may be written from (one must
+    /// be found, review 8).
+    named: Vec<Vec<PathBuf>>,
+    /// [`Part::named_tsconfigs`] and [`Part::tsconfigs`], so too.
+    tsconfigs: Vec<Vec<PathBuf>>,
     /// [`Part::presets`], with the directory of the file naming each.
     presets: Vec<(PathBuf, String)>,
     /// [`Part::includes`].
     includes: Vec<PathBuf>,
+    /// [`Part::scripts_run`]: the directories its commands run from, and the script as written.
+    scripts: Vec<(Vec<PathBuf>, String)>,
+    /// [`Part::makes`]: the directories the `make` runs from, and the run.
+    makes: Vec<(Vec<PathBuf>, crate::foreign_config::Make)>,
 }
 
 impl Targets {
@@ -2414,30 +2735,44 @@ impl Targets {
         } else {
             vec![directory.to_path_buf()]
         };
-        for base in &bases {
-            self.named
-                .extend(part.named.iter().map(|written| clean(&base.join(written))));
-            self.tsconfigs.extend(
-                part.named_tsconfigs
-                    .iter()
-                    .map(|written| clean(&base.join(written))),
-            );
-        }
+        self.take_from(part, &bases);
         self.tsconfigs.extend(
             part.tsconfigs
                 .iter()
-                .map(|written| clean(&directory.join(written))),
-        );
-        self.presets.extend(
-            part.presets
-                .iter()
-                .map(|preset| (directory.to_path_buf(), preset.clone())),
+                .map(|written| vec![clean(&directory.join(written))]),
         );
         self.includes.extend(
             part.includes
                 .iter()
                 .map(|written| clean(&root.join(written))),
         );
+    }
+
+    /// What `part`'s commands name, written from each of `bases` (a script's commands run
+    /// where its caller's do).
+    fn take_from(&mut self, part: &Part, bases: &[PathBuf]) {
+        let from = |written: &String| -> Vec<PathBuf> {
+            bases
+                .iter()
+                .map(|base| clean(&base.join(written)))
+                .collect()
+        };
+        self.named.extend(part.named.iter().map(from));
+        self.tsconfigs.extend(part.named_tsconfigs.iter().map(from));
+        if let Some(first) = bases.first() {
+            self.presets.extend(
+                part.presets
+                    .iter()
+                    .map(|preset| (first.clone(), preset.clone())),
+            );
+        }
+        self.scripts.extend(
+            part.scripts_run
+                .iter()
+                .map(|written| (bases.to_vec(), written.clone())),
+        );
+        self.makes
+            .extend(part.makes.iter().map(|make| (bases.to_vec(), make.clone())));
     }
 }
 
@@ -2870,10 +3205,17 @@ fn page_part(text: &str) -> Option<Part> {
         }
     }
     markup.push_str(&text[from.min(text.len())..]);
-    // As the browser reads an attribute: `import&#40;` is `import(` (review 7 N4).
-    if markup_imports(&decode_references(&markup)) {
+    // As the browser reads an attribute: `import&#40;` is `import(` (review 7 N4), and a
+    // `javascript:` URL's `import%28` too (review 8 B9).
+    let decoded = decode_references(&markup);
+    if markup_imports(&decoded)
+        || (decoded.contains('%') && markup_imports(&percent_decode(&decoded)))
+    {
         return None;
     }
+    // A module the page loads that inserts HTML runs the handlers it holds: when the page
+    // spells a dynamic import (a data block's markup), the world is open (review 8 B8).
+    part.page_imports = spells_import(text);
     if scripts {
         part.watched = Some(Arc::new(Index::with_strings(text, &strings)));
     }
@@ -2900,13 +3242,18 @@ fn markup_imports(markup: &str) -> bool {
 /// (a marketing page's counters) runs nothing that loads a module, under the ordinary-JS
 /// premise (no keyword built from pieces, no `eval`).
 fn inserts_html(body: &str, page: &str) -> bool {
-    if ["document.write", "createContextualFragment"]
+    let (writes, inserts) = html_sinks(body);
+    writes || (inserts && spells_import(page))
+}
+
+/// Whether code (`body`) writes HTML whose scripts run (`document.write`,
+/// `createContextualFragment`), and whether it inserts HTML whose handlers run (`innerHTML`,
+/// `outerHTML`, `insertAdjacentHTML`, `DOMParser`, `setHTMLUnsafe`, `parseHTMLUnsafe`).
+fn html_sinks(body: &str) -> (bool, bool) {
+    let writes = ["document.write", "createContextualFragment"]
         .iter()
-        .any(|sink| body.contains(sink))
-    {
-        return true;
-    }
-    [
+        .any(|sink| body.contains(sink));
+    let inserts = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
@@ -2915,8 +3262,39 @@ fn inserts_html(body: &str, page: &str) -> bool {
         "parseHTMLUnsafe",
     ]
     .iter()
-    .any(|sink| body.contains(sink))
-        && markup_imports(&decode_references(&decode_escapes(page)))
+    .any(|sink| body.contains(sink));
+    (writes, inserts)
+}
+
+/// Whether `text` spells a dynamic `import` ([`markup_imports`]) once its JavaScript escapes
+/// (`\u0028`, `\x28`), its HTML references (`&#40;`) and then its percent-encoding (`%28`, as
+/// a `javascript:` URL is decoded, review 8 B9) are decoded.
+fn spells_import(text: &str) -> bool {
+    let decoded = decode_references(&decode_escapes(text)).into_owned();
+    markup_imports(&decoded) || (decoded.contains('%') && markup_imports(&percent_decode(&decoded)))
+}
+
+/// `text` with its percent-encoding decoded (`%28` is `(`), as a `javascript:` URL is before it
+/// runs; an invalid UTF-8 sequence becomes U+FFFD.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        solid_kernel::work::tick();
+        if bytes[at] == b'%'
+            && let Some(hex) = bytes.get(at + 1..at + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            at += 3;
+            continue;
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `text` with its JavaScript escapes decoded (`\u0028`, `\u{28}`, `\x28`), as `JSON.parse` or

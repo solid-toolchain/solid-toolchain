@@ -2307,15 +2307,16 @@ fn a_deferred_import_naming_a_project_file_is_an_importer() {
 }
 
 /// Review 4, blocker 8 (pr2-a): a file a `package.json` script hands a runtime as a preload
-/// (`node --require ./preload.data`) is asked about on disk, there or not: creating it (no
-/// config the walk reads: the world opens) brings `Row`'s report back, deleting it settles it
-/// again. Each direction starts from a fresh server, whose first answer is the disk's.
+/// (`node --require ./preload.config.mjs`) is asked about on disk, there or not: deleting it
+/// (a named file found nowhere opens the world, review 8) brings `Row`'s report back, creating
+/// it (a config the walk reads) settles it again. Each direction starts from a fresh server,
+/// whose first answer is the disk's.
 #[test]
 fn a_named_preload_created_or_deleted_settles_again() {
     const RULE: &str = "solid/reactivity";
     let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
     let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
-    let manifest = r#"{ "name": "app", "private": true, "scripts": { "test": "node --require ./preload.data --test" } }"#;
+    let manifest = r#"{ "name": "app", "private": true, "scripts": { "test": "node --require ./preload.config.mjs --test" } }"#;
     for (present, typ) in [(false, 1), (true, 3)] {
         let mut files = vec![
             (".git/HEAD", "ref: refs/heads/main\n"),
@@ -2324,7 +2325,7 @@ fn a_named_preload_created_or_deleted_settles_again() {
             ("src/App.jsx", app),
         ];
         if present {
-            files.push(("preload.data", "globalThis.preloaded = true;\n"));
+            files.push(("preload.config.mjs", "export default {};\n"));
         }
         let project = Project::new("props-preload", &files);
         let mut client = Client::start(&project.root, json!({}), &[]);
@@ -2341,14 +2342,14 @@ fn a_named_preload_created_or_deleted_settles_again() {
         let published = client.take_published();
         assert_eq!(
             reported(&published),
-            Some(present),
+            Some(!present),
             "{present}: {published:#?}"
         );
-        let preload = project.path("preload.data");
+        let preload = project.path("preload.config.mjs");
         if present {
             std::fs::remove_file(&preload).unwrap();
         } else {
-            project.write("preload.data", "globalThis.preloaded = true;\n");
+            project.write("preload.config.mjs", "export default {};\n");
         }
         client.notify(
             "workspace/didChangeWatchedFiles",
@@ -2357,7 +2358,7 @@ fn a_named_preload_created_or_deleted_settles_again() {
         let published = client.take_published();
         assert_eq!(
             reported(&published),
-            Some(!present),
+            Some(present),
             "{present}: {published:#?}"
         );
         client.shutdown();

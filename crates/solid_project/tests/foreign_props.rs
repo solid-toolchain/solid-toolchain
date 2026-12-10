@@ -3608,3 +3608,425 @@ fn a_page_found_by_its_text_edited_on_disk_moves_the_answer() {
     project.disk_changed(&[ci.as_str()]);
     assert_eq!(reports(&project), 1, "the CI config's edit is read");
 }
+
+/// Review 8: callers the repository's own toolchain shows keep the report: options inline in a
+/// CI command and the CI text itself (B2'), CI services by any name (B3), quoted and variable
+/// values (B4, B5), a container's command (B6), the directory a command moves to (B7), a page's
+/// module inserting HTML (B8), a percent-encoded `javascript:` URL (B9), and the shell scripts
+/// and Makefile recipes a command runs (Q1). A named file found nowhere opens the world.
+#[test]
+fn review_8_repo_visible_callers_keep_the_report() {
+    let mapper = r#"{ "rootDir": "..", "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#;
+    let options = ("ci/options.json", mapper);
+    let tools = ("tools/ci.json", mapper);
+    let plain_jest = (
+        "jest.config.mjs",
+        "export default { testEnvironment: 'jsdom' };\n",
+    );
+    let tools_jest = (
+        "tools/jest.config.mjs",
+        "export default { testEnvironment: 'jsdom' };\n",
+    );
+    let manifest =
+        |extra: &str| format!(r#"{{ "name": "app", "private": true, "type": "module"{extra} }}"#);
+    let scripts = |test: &str| {
+        manifest(&format!(
+            r#", "scripts": {{ "test": {} }}"#,
+            serde_json::Value::String(test.to_owned())
+        ))
+    };
+    let gitlab = |line: &str| format!("unit:\n  script:\n    - {line}\n");
+    let workflow = |line: &str| {
+        format!(
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {line}\n"
+        )
+    };
+    // B2'
+    let cli_mapper = r#"npx jest --moduleNameMapper='{"^ui$":"<rootDir>/src/Row.tsx"}'"#;
+    let cli_config = r#"npx jest --config='{"rootDir":".","transform":{},"moduleNameMapper":{"^ui$":"<rootDir>/src/Row.tsx"}}'"#;
+    let gitlab_cli_mapper = gitlab(cli_mapper);
+    let workflow_cli_mapper = workflow(cli_mapper);
+    let gitlab_cli_config = gitlab(cli_config);
+    let workflow_cli_config = workflow(cli_config);
+    // A flag the walk does not model, naming the module: the CI text is watched.
+    let gitlab_named = gitlab("npx jest --setupFiles ./src/Row.tsx");
+    let gitlab_plain = gitlab("npx jest");
+    // B3
+    let jenkins = "pipeline {\n  agent any\n  stages {\n    stage('Test') {\n      steps {\n        sh 'npx jest --config ci/options.json'\n      }\n    }\n  }\n}\n";
+    let jenkins_plain = "pipeline {\n  stages {\n    stage('Test') {\n      steps {\n        sh 'npm ci'\n      }\n    }\n  }\n}\n";
+    let workflow_config = workflow("npx jest --config ci/options.json");
+    // B4
+    let single = scripts("jest --config='ci/options.json'");
+    let double = scripts("jest --config=\"ci/options.json\"");
+    let gitlab_single = gitlab("npx jest --config='ci/options.json'");
+    let workflow_escaped = workflow(r#""npx jest --config \"ci/options.json\"""#);
+    // B5
+    let workflow_env = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env:\n      JEST_CONFIG: ci/options.json\n    steps:\n      - run: npx jest --config \"$JEST_CONFIG\"\n";
+    let gitlab_variables = "variables:\n  JEST_CONFIG: ci/options.json\nunit:\n  script:\n    - npx jest --config \"$JEST_CONFIG\"\n";
+    let workflow_matrix = "on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        dir: [tools]\n    defaults:\n      run:\n        working-directory: ${{ matrix.dir }}\n    steps:\n      - run: npx jest --config ci.json\n";
+    let gitlab_cd_variable = "variables:\n  APP_DIR: tools\nunit:\n  script:\n    - cd \"$APP_DIR\"\n    - npx jest --config ci.json\n";
+    // B6
+    let workflow_docker = workflow(
+        "docker run --rm -v \"$PWD:/app\" -w /app node:22 npx jest --config ci/options.json",
+    );
+    let gitlab_docker = gitlab(
+        "docker run --rm -v \"$CI_PROJECT_DIR:/app\" -w /app node:22 npx jest --config ci/options.json",
+    );
+    let workflow_docker_plain = workflow("docker build -t app .");
+    let workflow_shell_env = workflow("env CI=1 sh -c 'npx jest --config ci/options.json'");
+    // B7
+    let cd_script = scripts("cd tools && jest --config ci.json");
+    let pnpm_dir = scripts("pnpm -C tools exec jest --config ci.json");
+    let workflow_yarn_cwd = workflow("yarn --cwd tools jest --config ci.json");
+    let cd_plain = scripts("cd tools && jest --config jest.config.mjs");
+    let missing = scripts("jest --config nowhere.json");
+    let missing_tsconfig = scripts("tsc -p nowhere.json");
+    let playwright_project = scripts("playwright test --project chromium");
+    let preload_package = scripts("node -r dotenv/config scripts/x.mjs");
+    // B8
+    let template = "<script type=\"application/json\" id=\"tpl\">{\"html\": \"<button onclick=\\\"Promise.all([import('/src/'+'R'+'ow.tsx'), import('solid-js')])\\\">go</button>\"}</script>";
+    let page_boot = format!(
+        "<div id=\"app\"></div>\n{template}\n<script type=\"module\" src=\"/src/boot.js\"></script>\n"
+    );
+    let boot_inserts = "const { html } = JSON.parse(document.getElementById('tpl').textContent);\ndocument.body.insertAdjacentHTML('beforeend', html);\n";
+    let boot_plain = "console.log(document.getElementById('tpl').textContent.length);\n";
+    let page_boot_plain =
+        "<div id=\"app\"></div>\n<script type=\"module\" src=\"/src/boot.js\"></script>\n";
+    let boot_literal = "document.body.innerHTML = '<p>' + Number(1) + '</p>';\n";
+    let boot_writes = "document.write(atob('PHNjcmlwdD4='));\n";
+    // B9
+    let percent = "<div id=\"app\"></div>\n<a href=\"javascript:Promise.all([import%28'/src/'+'R'+'ow.tsx'%29, import%28'solid-js'%29])\">go</a>\n";
+    let percent_plain = "<div id=\"app\"></div>\n<a href=\"javascript:go%28%29\">go</a>\n";
+    // Q1
+    let run_config = "#!/bin/sh\nset -e\nnpx jest --config ci/options.json\n";
+    let run_plain = "#!/bin/sh\nnpx jest\n";
+    let makefile = "test:\n\tnpx jest --config ci/options.json\n";
+    let workflow_make = workflow("make test");
+    let workflow_subshell = workflow(
+        "(cd \"$RUNNER_TEMP\" && shasum -a 256 -c -) && npx jest --config jest.config.mjs",
+    );
+    let sh_script = scripts("sh scripts/test.sh");
+    let bash_script = scripts("bash ./scripts/test.sh");
+    let path_script = scripts("./scripts/test.sh --ci");
+    let none_script = scripts("sh scripts/none.sh");
+    let makefile_prerequisite =
+        ".PHONY: test unit\ntest: unit\nunit:\n\t@npx jest --config ci/options.json\n";
+    let makefile_plain = "test:\n\tnpx jest\n";
+    let makefile_build = "build:\n\techo build\n";
+    let mut wrong = Vec::new();
+    let cases: Vec<Case<'_>> = vec![
+        // B2'
+        (
+            "r8-gitlab-cli-mapper",
+            vec![(".gitlab-ci.yml", &gitlab_cli_mapper)],
+            1,
+        ),
+        (
+            "r8-workflow-cli-mapper",
+            vec![(".github/workflows/ci.yml", &workflow_cli_mapper)],
+            1,
+        ),
+        (
+            "r8-gitlab-cli-config",
+            vec![(".gitlab-ci.yml", &gitlab_cli_config)],
+            1,
+        ),
+        (
+            "r8-workflow-cli-config",
+            vec![(".github/workflows/ci.yml", &workflow_cli_config)],
+            1,
+        ),
+        (
+            "r8-gitlab-named",
+            vec![(".gitlab-ci.yml", &gitlab_named)],
+            1,
+        ),
+        (
+            "r8-gitlab-plain",
+            vec![(".gitlab-ci.yml", &gitlab_plain)],
+            0,
+        ),
+        // B3
+        ("r8-jenkinsfile", vec![("Jenkinsfile", jenkins), options], 1),
+        (
+            "r8-jenkinsfile-plain",
+            vec![("Jenkinsfile", jenkins_plain)],
+            0,
+        ),
+        (
+            "r8-gitea",
+            vec![(".gitea/workflows/ci.yml", &workflow_config), options],
+            1,
+        ),
+        (
+            "r8-forgejo",
+            vec![(".forgejo/workflows/ci.yaml", &workflow_config), options],
+            1,
+        ),
+        (
+            "r8-github",
+            vec![(".github/workflows/ci.yml", &workflow_config), options],
+            1,
+        ),
+        (
+            "r8-groovy",
+            vec![("ci/jenkins/build.groovy", "node { sh 'npm test' }\n")],
+            1,
+        ),
+        // B4
+        (
+            "r8-quoted-single",
+            vec![("package.json", &single), options],
+            1,
+        ),
+        (
+            "r8-quoted-double",
+            vec![("package.json", &double), options],
+            1,
+        ),
+        (
+            "r8-gitlab-quoted",
+            vec![(".gitlab-ci.yml", &gitlab_single), options],
+            1,
+        ),
+        (
+            "r8-workflow-escaped",
+            vec![(".github/workflows/ci.yml", &workflow_escaped), options],
+            1,
+        ),
+        // B5
+        (
+            "r8-workflow-env",
+            vec![(".github/workflows/ci.yml", workflow_env), options],
+            1,
+        ),
+        (
+            "r8-gitlab-variables",
+            vec![(".gitlab-ci.yml", gitlab_variables), options],
+            1,
+        ),
+        (
+            "r8-workflow-matrix",
+            vec![(".github/workflows/ci.yml", workflow_matrix), tools],
+            1,
+        ),
+        (
+            "r8-gitlab-cd-variable",
+            vec![(".gitlab-ci.yml", gitlab_cd_variable), tools],
+            1,
+        ),
+        // B6
+        (
+            "r8-workflow-docker",
+            vec![(".github/workflows/ci.yml", &workflow_docker), options],
+            1,
+        ),
+        (
+            "r8-gitlab-docker",
+            vec![(".gitlab-ci.yml", &gitlab_docker), options],
+            1,
+        ),
+        (
+            "r8-workflow-docker-plain",
+            vec![(".github/workflows/ci.yml", &workflow_docker_plain)],
+            0,
+        ),
+        (
+            "r8-workflow-shell-env",
+            vec![(".github/workflows/ci.yml", &workflow_shell_env), options],
+            1,
+        ),
+        // B7
+        ("r8-cd-script", vec![("package.json", &cd_script), tools], 1),
+        ("r8-pnpm-dir", vec![("package.json", &pnpm_dir), tools], 1),
+        (
+            "r8-yarn-cwd",
+            vec![(".github/workflows/ci.yml", &workflow_yarn_cwd), tools],
+            1,
+        ),
+        (
+            "r8-cd-plain",
+            vec![("package.json", &cd_plain), tools_jest],
+            0,
+        ),
+        ("r8-missing-config", vec![("package.json", &missing)], 1),
+        (
+            "r8-missing-tsconfig",
+            vec![("package.json", &missing_tsconfig)],
+            1,
+        ),
+        (
+            "r8-playwright-project",
+            vec![("package.json", &playwright_project)],
+            0,
+        ),
+        (
+            "r8-preload-package",
+            vec![("package.json", &preload_package)],
+            0,
+        ),
+        // B8
+        (
+            "r8-boot-inserts",
+            vec![("other.html", &page_boot), ("src/boot.js", boot_inserts)],
+            1,
+        ),
+        (
+            "r8-boot-writes",
+            vec![
+                ("other.html", page_boot_plain),
+                ("src/boot.js", boot_writes),
+            ],
+            1,
+        ),
+        (
+            "r8-boot-plain",
+            vec![("other.html", &page_boot), ("src/boot.js", boot_plain)],
+            0,
+        ),
+        (
+            "r8-boot-literal",
+            vec![
+                ("other.html", page_boot_plain),
+                ("src/boot.js", boot_literal),
+            ],
+            0,
+        ),
+        // B9
+        ("r8-percent", vec![("other.html", percent)], 1),
+        ("r8-percent-plain", vec![("other.html", percent_plain)], 0),
+        // Q1
+        (
+            "r8-sh-script",
+            vec![
+                ("package.json", &sh_script),
+                ("scripts/test.sh", run_config),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r8-bash-script",
+            vec![
+                ("package.json", &bash_script),
+                ("scripts/test.sh", run_config),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r8-path-script",
+            vec![
+                ("package.json", &path_script),
+                ("scripts/test.sh", run_config),
+                options,
+            ],
+            1,
+        ),
+        ("r8-missing-script", vec![("package.json", &none_script)], 1),
+        (
+            "r8-script-plain",
+            vec![
+                ("package.json", &sh_script),
+                ("scripts/test.sh", run_plain),
+                plain_jest,
+            ],
+            0,
+        ),
+        (
+            "r8-make",
+            vec![
+                (".github/workflows/ci.yml", &workflow_make),
+                ("Makefile", makefile),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r8-make-prerequisite",
+            vec![
+                (".github/workflows/ci.yml", &workflow_make),
+                ("Makefile", makefile_prerequisite),
+                options,
+            ],
+            1,
+        ),
+        (
+            "r8-make-no-rule",
+            vec![
+                (".github/workflows/ci.yml", &workflow_make),
+                ("Makefile", makefile_build),
+            ],
+            1,
+        ),
+        // Corpus lessons: a `cd` in a subshell moves nothing after it; an action's reference and
+        // a description's prose are no commands; a script the job writes is its own text.
+        (
+            "r8-subshell-cd",
+            vec![(".github/workflows/ci.yml", &workflow_subshell), plain_jest],
+            0,
+        ),
+        (
+            "r8-uses-description",
+            vec![(
+                ".github/actions/build/action.yml",
+                "name: Build\ndescription: >\n  Builds the app (docs/build.md). With a key\n  it signs.\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/setup\n",
+            )],
+            0,
+        ),
+        (
+            "r8-written-script",
+            vec![(
+                ".github/workflows/ci.yml",
+                "jobs:\n  smoke:\n    steps:\n      - run: |\n          cat > run.sh <<EOF\n          echo ok\n          EOF\n          xvfb-run -a bash run.sh | tee run.log\n",
+            )],
+            0,
+        ),
+        (
+            "r8-make-plain",
+            vec![
+                (".github/workflows/ci.yml", &workflow_make),
+                ("Makefile", makefile_plain),
+            ],
+            0,
+        ),
+    ];
+    for (test, files, expected) in cases {
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 8 Q1: a shell script a `package.json` script runs, edited in place, moves the answer
+/// (a host forwards its edit: `reads_on_disk`).
+#[test]
+fn a_shell_script_a_command_runs_edited_on_disk_moves_the_answer() {
+    let manifest = r#"{ "name": "app", "private": true, "type": "module", "scripts": { "test": "sh scripts/test.sh" } }"#;
+    let fixture = Fixture::new(
+        "r8-watch",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("package.json", manifest),
+            ("scripts/test.sh", "npx jest\n"),
+            (
+                "ci/options.json",
+                r#"{ "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#,
+            ),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    let reports = |project: &Project<Relative>| fixture.reported(project, "src/Row.tsx").len();
+    assert_eq!(reports(&project), 0);
+    let script = fixture.path("scripts/test.sh");
+    assert!(solid_project::reads_on_disk(&script));
+    fixture.write("scripts/test.sh", "npx jest --config ci/options.json\n");
+    project.disk_changed(&[script.as_str()]);
+    assert_eq!(reports(&project), 1, "the script's edit is read");
+    fixture.write("scripts/test.sh", "npx jest\n");
+    project.disk_changed(&[script.as_str()]);
+    assert_eq!(reports(&project), 0, "the edit back is read");
+}

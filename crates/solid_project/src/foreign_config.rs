@@ -109,7 +109,7 @@ const INERT_PREFIXES: [&str; 19] = [
 /// ([`command_targets`]): app shells (Tauri's, Capacitor's: their files are inert by name too),
 /// deploy hosts, and the system, Rust, container, version-control, archive and signing tools a
 /// CI job runs (`cargo -p`, `tar -c`, `security find-certificate -c`). Not a shell: `bash -c
-/// '…'` runs a command, whose words are read as the command's.
+/// '…'` runs a command, read as one; a container's command is read too ([`CONTAINERS`]).
 const OTHER_PROGRAMS: [&str; 39] = [
     "tauri",
     "@tauri-apps/cli",
@@ -1842,22 +1842,51 @@ pub(crate) fn manifest_presets(text: &str) -> Vec<String> {
     out
 }
 
-/// What commands (a `package.json`'s scripts, a CI job's) hand their tools by path or by name
-/// ([`command_targets`]), as written.
+/// What commands (a `package.json`'s scripts, a CI job's, a shell script's, a Makefile
+/// recipe's) hand their tools by path or by name ([`command_targets`]), as written from the
+/// directory they run in (a literal `cd X`, `pnpm -C X`, `yarn --cwd X`, `npm --prefix X` or
+/// `make -C X` before the path is part of what is written).
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct Commands {
     /// The files handed a tool as its config (`--config X`, `--config=X`, `-c X`,
     /// `--config-dir`, Jest's `--preset ./x.json` and `--projects x.json`) or a runtime as code
-    /// to run first (`--require`, `-r`, `--import`, `--loader`, `--experimental-loader`): each
-    /// must be a config the walk reads.
+    /// to run first (`--require`, `-r`, `--import`, `--loader`, `--experimental-loader`, a path):
+    /// each must be a config the walk reads, and one found nowhere opens the world (review 8).
     pub(crate) configs: Vec<String>,
-    /// The files or directories handed a tool as its TypeScript config (`--project`, `--tsconfig`,
-    /// a TypeScript compiler's `-p`, ts-node's `-P`): each is read as one.
+    /// The files or directories handed a tool as its TypeScript config (`--tsconfig`, a
+    /// TypeScript compiler's or ts-node's `--project`, `-p`, ts-node's `-P`; another tool's
+    /// `--project` naming a `.json` file or a path): each is read as one.
     pub(crate) tsconfigs: Vec<String>,
     /// Jest presets named by a package's name (`--preset team-jest`) ([`ConfigRead::presets`]).
     pub(crate) presets: Vec<String>,
-    /// A config handed inline (`--config '{"rootDir": …}'`): not read, so the world is open.
+    /// The shell scripts its commands run (`sh scripts/test.sh`, `bash x.sh`, `./x.sh`,
+    /// `source x.sh`): each is read as commands too (review 8 Q1), and one found nowhere opens
+    /// the world.
+    pub(crate) scripts: Vec<String>,
+    /// The `make` runs of its commands: each target's recipe (and its prerequisites') is read
+    /// as commands too (review 8 Q1).
+    pub(crate) makes: Vec<Make>,
+    /// The directories its commands change to (`cd X`, literal), as written.
+    pub(crate) directories: Vec<String>,
+    /// The files its commands write (`cat > run.sh <<EOF`, `tee x.sh`), as written: a script
+    /// one of them runs is the text written there, which the walk reads where it is written.
+    pub(crate) written: Vec<String>,
+    /// A config handed inline (`--config '{"rootDir": …}'`), or a resolution option of Jest's
+    /// given on its command line (`--moduleNameMapper`, `--modulePaths`, `--moduleDirectories`,
+    /// `--resolver`, `--transform`): not read, so the world is open.
     pub(crate) inline: bool,
+    /// A file named where the walk cannot work out its path (a shell or CI variable in it or in
+    /// the directory it is written from, a `cd` to one): the world is open (review 8 B5).
+    pub(crate) unknown: bool,
+}
+
+/// One `make` run ([`Commands::makes`]): its directory (`-C`) and makefile (`-f`), as written,
+/// and the targets it is asked for (none: the default goal).
+#[derive(Default, Debug, PartialEq, Eq, Clone)]
+pub(crate) struct Make {
+    pub(crate) directory: String,
+    pub(crate) file: Option<String>,
+    pub(crate) targets: Vec<String>,
 }
 
 /// The files a `package.json`'s scripts hand their tools ([`command_targets`] of each script).
@@ -1878,113 +1907,823 @@ pub(crate) fn manifest_named_configs(text: &str) -> Commands {
     commands
 }
 
-/// What the commands of `script` (split at `&`, `|`, `;`) hand their tools ([`Commands`]), as
-/// written. A command whose program is a tool whose configs are never read ([`INERT_PREFIXES`])
-/// is passed over. A value that names nothing (empty, a flag, a shell or CI variable) is no
-/// target.
-pub(crate) fn command_targets(script: &str, out: &mut Commands) {
-    for command in script.split(['&', '|', ';']) {
-        let words: Vec<&str> = command
-            .split_whitespace()
-            .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-            .collect();
-        // The command's program: past variable assignments, runners (`npx`, `pnpm exec`,
-        // `cross-env`) and their flags (`npx --yes`), a package's version (`@tauri-apps/cli@2`)
-        // aside; a scoped package by its full name, a path by its last segment.
-        let program = words
-            .iter()
-            .find(|word| {
-                !word.contains('=')
-                    && !word.starts_with('-')
-                    && !matches!(
-                        **word,
-                        "npx"
-                            | "pnpm"
-                            | "yarn"
-                            | "npm"
-                            | "bunx"
-                            | "exec"
-                            | "dlx"
-                            | "run"
-                            | "cross-env"
-                            | "env"
-                    )
-            })
-            .map(|word| {
-                let unversioned = match word.char_indices().skip(1).find(|&(_, c)| c == '@') {
-                    Some((at, _)) => &word[..at],
-                    None => word,
-                };
-                if unversioned.starts_with('@') {
-                    unversioned
-                } else {
-                    unversioned.rsplit('/').next().unwrap_or(unversioned)
+/// One word of a shell command once the shell has removed its quotes and escapes; `dynamic`
+/// when an expansion (`$X`, `${X}`, `$(…)`, a backquote; GitHub's `${{ … }}`) is part of it,
+/// so the shell, not the text, decides what it is.
+#[derive(Debug, Clone, Default)]
+struct Word {
+    text: String,
+    dynamic: bool,
+}
+
+/// `text` read as a POSIX shell reads it: commands (split at `;`, `&`, `|`, a newline, `(`
+/// and `)` outside quotes) of words (split at white space outside quotes), quotes and
+/// backslashes removed, `#` comments out, each with the depth of the subshells (`( … )`) it
+/// runs in. An unclosed quote runs to the end.
+fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
+    let mut commands: Vec<(Vec<Word>, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut words: Vec<Word> = Vec::new();
+    let mut word = Word::default();
+    let mut started = false;
+    let mut chars = text.chars().peekable();
+    fn end_word(words: &mut Vec<Word>, word: &mut Word, started: &mut bool) {
+        if *started {
+            words.push(std::mem::take(word));
+        }
+        *started = false;
+    }
+    while let Some(c) = chars.next() {
+        solid_kernel::work::tick();
+        match c {
+            '\'' => {
+                started = true;
+                for next in chars.by_ref() {
+                    if next == '\'' {
+                        break;
+                    }
+                    word.text.push(next);
                 }
-            });
-        // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`), or a program's that
-        // builds no JavaScript module ([`OTHER_PROGRAMS`]: Tauri's shell, Cargo, Docker, a shell
-        // or archive tool). Only the program counts: a file named after one (`vite --config
-        // release.config.mjs`) is read in full (review 4).
-        if program.is_some_and(|program| {
-            INERT_PREFIXES.contains(&program) || OTHER_PROGRAMS.contains(&program)
-        }) {
-            continue;
+            }
+            '"' => {
+                started = true;
+                while let Some(next) = chars.next() {
+                    match next {
+                        '"' => break,
+                        '\\' => match chars.peek() {
+                            Some('"' | '\\' | '$' | '`') => word.text.extend(chars.next()),
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            _ => word.text.push('\\'),
+                        },
+                        '$' | '`' => {
+                            word.dynamic = true;
+                            word.text.push(next);
+                        }
+                        _ => word.text.push(next),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(next) => {
+                    started = true;
+                    word.text.push(next);
+                }
+            },
+            '$' => {
+                started = true;
+                word.dynamic = true;
+                word.text.push(c);
+                // `$(…)`, `${…}` (and `${{ … }}`): one expansion, whatever it holds.
+                if let Some(&open @ ('(' | '{')) = chars.peek() {
+                    let close = if open == '(' { ')' } else { '}' };
+                    let mut depth = 0usize;
+                    for next in chars.by_ref() {
+                        word.text.push(next);
+                        if next == open {
+                            depth += 1;
+                        } else if next == close {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            '`' => {
+                started = true;
+                word.dynamic = true;
+                word.text.push(c);
+                for next in chars.by_ref() {
+                    word.text.push(next);
+                    if next == '`' {
+                        break;
+                    }
+                }
+            }
+            '#' if !started => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                end_word(&mut words, &mut word, &mut started);
+                if !words.is_empty() {
+                    commands.push((std::mem::take(&mut words), depth));
+                }
+            }
+            '\n' | ';' | '&' | '|' | '(' | ')' => {
+                end_word(&mut words, &mut word, &mut started);
+                if !words.is_empty() {
+                    commands.push((std::mem::take(&mut words), depth));
+                }
+                if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            c if c.is_whitespace() => end_word(&mut words, &mut word, &mut started),
+            _ => {
+                started = true;
+                word.text.push(c);
+            }
         }
-        // A runtime's preload flags; a TypeScript compiler's project flag.
-        let runtime = matches!(
-            program,
-            Some("node" | "tsx" | "ts-node" | "bun" | "vite-node" | "nodemon")
-        );
-        let compiler = matches!(
-            program,
-            Some("tsc" | "vue-tsc" | "tsc-alias" | "tsc-watch" | "ttsc" | "tspc" | "tsgo")
-        );
-        #[derive(Clone, Copy)]
-        enum Flag {
-            Config,
-            Preset,
-            Projects,
-            Tsconfig,
+    }
+    end_word(&mut words, &mut word, &mut started);
+    if !words.is_empty() {
+        commands.push((words, depth));
+    }
+    commands
+}
+
+/// The commands of `text` ([`shell_commands`]) read in turn from `cwd`: a `cd` in a subshell
+/// (`(cd x && …)`) moves no command after it.
+fn read_commands(text: &str, cwd: &mut Cwd, out: &mut Commands, depth: usize) {
+    let mut stack: Vec<Cwd> = vec![cwd.clone()];
+    for (words, nested) in shell_commands(text) {
+        stack.truncate(nested + 1);
+        while stack.len() < nested + 1 {
+            let top = stack.last().cloned().unwrap_or(Cwd::Known(String::new()));
+            stack.push(top);
         }
-        let flag = |word: &str| match word {
-            "--config" | "-c" | "--config-dir" => Some(Flag::Config),
-            "--require" | "-r" | "--import" | "--loader" | "--experimental-loader" if runtime => {
-                Some(Flag::Config)
+        if let Some(here) = stack.last_mut() {
+            command_words(&words, here, out, depth);
+        }
+    }
+    *cwd = stack.swap_remove(0);
+}
+
+/// The directory commands run in, as written from where they start: known (`""` there), or
+/// not (a `cd` to a variable's value).
+#[derive(Clone, Debug)]
+enum Cwd {
+    Known(String),
+    Unknown,
+}
+
+impl Cwd {
+    /// `written` (a path a command names) as written from where the commands start; `None`
+    /// when that is not known.
+    fn join(&self, written: &str) -> Option<String> {
+        match self {
+            Cwd::Unknown => None,
+            Cwd::Known(directory) if directory.is_empty() || written.starts_with('/') => {
+                Some(written.to_owned())
             }
-            "--preset" => Some(Flag::Preset),
-            "--projects" => Some(Flag::Projects),
-            "--project" | "--tsconfig" => Some(Flag::Tsconfig),
-            "-p" if compiler => Some(Flag::Tsconfig),
-            "-P" if program == Some("ts-node") => Some(Flag::Tsconfig),
-            _ => None,
-        };
-        let mut take = |flag: Flag, value: &str| {
-            if value.is_empty() || value.starts_with('-') || value.contains('$') {
-                return;
-            }
-            match flag {
-                Flag::Config if value == "{" || value.starts_with("{\"") => out.inline = true,
-                Flag::Config | Flag::Projects => out.configs.push(value.to_owned()),
-                Flag::Preset if preset_is_path(value) => out.configs.push(value.to_owned()),
-                Flag::Preset => out.presets.push(value.to_owned()),
-                Flag::Tsconfig => out.tsconfigs.push(value.to_owned()),
-            }
-        };
-        let mut words = words.into_iter();
-        while let Some(word) = words.next() {
-            if let Some(found) = flag(word) {
-                take(found, words.next().unwrap_or(""));
-            } else if let Some((name, value)) = word.split_once('=')
-                && let Some(found) = flag(name)
+            Cwd::Known(directory) => Some(format!("{directory}/{written}")),
+        }
+    }
+
+    /// The directory a word (`cd`'s, `-C`'s) names, from here.
+    fn moved(&self, word: Option<&Word>) -> Cwd {
+        match word {
+            Some(word)
+                if !word.dynamic
+                    && !word.text.is_empty()
+                    && word.text != "-"
+                    && !word.text.starts_with('~') =>
             {
-                take(found, value);
+                self.join(&word.text).map_or(Cwd::Unknown, Cwd::Known)
             }
+            _ => Cwd::Unknown,
         }
     }
 }
 
-/// What a CI service's config (`.gitlab-ci.yml`, `.travis.yml`, a GitHub workflow or action, …:
-/// `foreign_props::ci_file`) hands the tools its jobs run ([`ci_read`]).
+/// What the commands of `script` (a shell's text: split at `&`, `|`, `;`, newlines) hand
+/// their tools ([`Commands`]), as written. A command whose program is a tool whose configs are
+/// never read ([`INERT_PREFIXES`]) is passed over; one whose program builds no JavaScript
+/// ([`OTHER_PROGRAMS`]: `docker run`, `ssh`) is read from the first JavaScript tool or shell it
+/// runs (`docker run … node:22 npx jest --config x`, review 8 B6). A shell's `-c` command, a
+/// runner's quoted commands (`concurrently "jest -c x"`) are read as commands; a shell script
+/// and a `make` run are named to be read in turn.
+pub(crate) fn command_targets(script: &str, out: &mut Commands) {
+    read_commands(script, &mut Cwd::Known(String::new()), out, 0);
+}
+
+/// The programs that start a JavaScript tool's command inside another program's
+/// ([`OTHER_PROGRAMS`]: a container's, a remote shell's): its runners, runtimes, shells and
+/// the JavaScript tools that take a config.
+const NESTED_STARTS: &[&str] = &[
+    "npx",
+    "pnpm",
+    "yarn",
+    "npm",
+    "bunx",
+    "bun",
+    "node",
+    "deno",
+    "tsx",
+    "ts-node",
+    "vite-node",
+    "nodemon",
+    "env",
+    "cross-env",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "make",
+    "jest",
+    "vitest",
+    "vite",
+    "playwright",
+    "webpack",
+    "webpack-cli",
+    "rspack",
+    "rsbuild",
+    "rollup",
+    "rolldown",
+    "esbuild",
+    "tsup",
+    "tsdown",
+    "tsc",
+    "vue-tsc",
+    "storybook",
+    "cypress",
+    "parcel",
+];
+
+/// The programs of [`OTHER_PROGRAMS`] that run a command of the repository's in a container:
+/// the words after the image are a command ([`NESTED_STARTS`]).
+const CONTAINERS: [&str; 4] = ["docker", "podman", "kubectl", "nerdctl"];
+
+/// A word's program name: a package's version (`@tauri-apps/cli@2`) aside; a scoped package by
+/// its full name, a path by its last segment.
+fn program_name(word: &str) -> &str {
+    let unversioned = match word.char_indices().skip(1).find(|&(_, c)| c == '@') {
+        Some((at, _)) => &word[..at],
+        None => word,
+    };
+    if unversioned.starts_with('@') {
+        unversioned
+    } else {
+        unversioned.rsplit('/').next().unwrap_or(unversioned)
+    }
+}
+
+/// Whether `word` (a command's program) names a shell script the command runs by its path
+/// (`./x.sh`, `scripts/test.sh`, `./scripts/ci`): not a package's binary.
+fn script_path(word: &str) -> bool {
+    if word.contains("node_modules") || word.contains("://") {
+        return false;
+    }
+    let name = word.rsplit('/').next().unwrap_or(word);
+    name.ends_with(".sh")
+        || name.ends_with(".bash")
+        || name.ends_with(".zsh")
+        || ((word.starts_with("./") || word.starts_with("../")) && !name.contains('.'))
+}
+
+/// One command's words ([`command_targets`]), run from `cwd` (moved by a `cd`); `depth` bounds
+/// the commands read inside others.
+fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize) {
+    if words.is_empty() || depth > 8 {
+        return;
+    }
+    // The files a redirection or `tee` writes.
+    let mut tee = false;
+    for (index, word) in words.iter().enumerate() {
+        let target = if word.text.ends_with('>')
+            && word.text.trim_start_matches(['1', '2', '&']).len() <= 2
+        {
+            words.get(index + 1)
+        } else if tee && !word.text.starts_with('-') {
+            Some(word)
+        } else {
+            None
+        };
+        tee |= word.text == "tee";
+        if let Some(target) = target
+            && !target.dynamic
+            && let Some(written) = cwd.join(&target.text)
+        {
+            out.written.push(written);
+        }
+        if let Some(glued) = word
+            .text
+            .strip_prefix(">>")
+            .or_else(|| word.text.strip_prefix('>'))
+            && !glued.is_empty()
+            && !word.dynamic
+            && let Some(written) = cwd.join(glued)
+        {
+            out.written.push(written);
+        }
+    }
+    // Runners (`npx`, `pnpm exec`, `cross-env`), their flags (and the values of the ones that
+    // take one: `pnpm -C tools`, `npx -p pkg`) and variable assignments come before the
+    // program; a runner's directory flag moves where this command runs.
+    let mut here = cwd.clone();
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let text = word.text.as_str();
+        let assignment = text.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if assignment
+            || matches!(
+                text,
+                "npx"
+                    | "pnpm"
+                    | "yarn"
+                    | "npm"
+                    | "bunx"
+                    | "exec"
+                    | "dlx"
+                    | "run"
+                    | "run-script"
+                    | "cross-env"
+                    | "env"
+                    | "time"
+                    | "nice"
+                    | "nohup"
+                    | "sudo"
+                    | "xvfb-run"
+                    | "--"
+            )
+        {
+            at += 1;
+        } else if let Some(flag) = text.strip_prefix('-') {
+            let (name, value) = match flag.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (flag, None),
+            };
+            let takes = matches!(
+                name,
+                "C" | "-dir"
+                    | "-cwd"
+                    | "-prefix"
+                    | "-filter"
+                    | "F"
+                    | "-package"
+                    | "p"
+                    | "-workspace"
+                    | "w"
+            );
+            if matches!(name, "C" | "-dir" | "-cwd" | "-prefix") {
+                here = match value {
+                    Some(value) => here.moved(Some(&Word {
+                        text: value.to_owned(),
+                        dynamic: word.dynamic,
+                    })),
+                    None => here.moved(words.get(at + 1)),
+                };
+            }
+            at += if takes && value.is_none() { 2 } else { 1 };
+        } else {
+            break;
+        }
+    }
+    let Some(first) = words.get(at) else {
+        return;
+    };
+    let program = program_name(&first.text);
+    let rest = &words[at + 1..];
+    match program {
+        "cd" => {
+            *cwd = here.moved(rest.first());
+            if let Cwd::Known(directory) = &*cwd
+                && !directory.is_empty()
+            {
+                out.directories.push(directory.clone());
+            }
+            return;
+        }
+        "pushd" => {
+            *cwd = here.moved(rest.first());
+            return;
+        }
+        // A shell: its `-c` command, read as a command (in a subshell); or the script it runs,
+        // or (a Jenkinsfile's `sh 'npx jest …'`) a command written as its one argument.
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "source" | "." => {
+            let mut command = false;
+            let mut skip = false;
+            for word in rest {
+                if std::mem::take(&mut skip) {
+                    continue;
+                }
+                if !command && (word.text.starts_with('-') || word.text.starts_with('+')) {
+                    if word.text.starts_with("--") {
+                        continue;
+                    }
+                    // `-o pipefail`: the option's name is the next word.
+                    skip = word.text.ends_with('o');
+                    command |= word.text.starts_with('-') && word.text.contains('c');
+                    continue;
+                }
+                if word.text.starts_with(['<', '>']) {
+                    return;
+                }
+                if command || word.text.contains(char::is_whitespace) {
+                    read_commands(&word.text, &mut here.clone(), out, depth + 1);
+                } else if word.dynamic {
+                    out.unknown = true;
+                } else {
+                    match here.join(&word.text) {
+                        Some(path) => out.scripts.push(path),
+                        None => out.unknown = true,
+                    }
+                }
+                return;
+            }
+            return;
+        }
+        "make" | "gmake" | "$(MAKE)" | "${MAKE}" => {
+            let mut make = Make::default();
+            let mut directory = here.clone();
+            let mut index = 0;
+            while let Some(word) = rest.get(index) {
+                index += 1;
+                let text = word.text.as_str();
+                let (flag, value) = match text.split_once('=') {
+                    Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+                    _ => (text, None),
+                };
+                match flag {
+                    "-C" | "--directory" => {
+                        let value = match value {
+                            Some(value) => Some(Word {
+                                text: value.to_owned(),
+                                dynamic: word.dynamic,
+                            }),
+                            None => {
+                                index += 1;
+                                rest.get(index - 1).cloned()
+                            }
+                        };
+                        directory = directory.moved(value.as_ref());
+                    }
+                    "-f" | "--file" | "--makefile" => {
+                        let value = match value {
+                            Some(value) => Some(Word {
+                                text: value.to_owned(),
+                                dynamic: word.dynamic,
+                            }),
+                            None => {
+                                index += 1;
+                                rest.get(index - 1).cloned()
+                            }
+                        };
+                        match value {
+                            Some(value) if !value.dynamic => make.file = Some(value.text),
+                            _ => out.unknown = true,
+                        }
+                    }
+                    // A count after `-j`, `-l` (optional); a file after `-o`, `-W`, `-I`.
+                    "-j" | "-l" => {
+                        if rest
+                            .get(index)
+                            .is_some_and(|next| next.text.parse::<f64>().is_ok())
+                        {
+                            index += 1;
+                        }
+                    }
+                    "-o" | "-W" | "-I" => index += 1,
+                    _ if text.starts_with('-') || text.contains('=') => {}
+                    _ if word.dynamic => out.unknown = true,
+                    _ => make.targets.push(text.to_owned()),
+                }
+            }
+            match directory {
+                Cwd::Known(directory) => {
+                    make.directory = directory;
+                    out.makes.push(make);
+                }
+                Cwd::Unknown => out.unknown = true,
+            }
+            return;
+        }
+        // Runners of other commands, each given quoted: every argument holding a space is one.
+        "concurrently" | "start-server-and-test" | "start-test" | "server-test" => {
+            for word in rest.iter().filter(|word| word.text.contains(' ')) {
+                read_commands(&word.text, &mut here.clone(), out, depth + 1);
+            }
+            return;
+        }
+        // Runners of the package's scripts by name: each script is read as the manifest's.
+        "npm-run-all" | "npm-run-all2" | "run-p" | "run-s" => return,
+        _ => {}
+    }
+    if first.dynamic {
+        // A program a variable names: what it is, and so its flags, are not known.
+        if rest.iter().any(|word| {
+            word.text.starts_with("--config")
+                || word.text == "-c"
+                || word.text.starts_with("--preset")
+                || word.text.starts_with("--project")
+                || word.text.starts_with("--tsconfig")
+        }) {
+            out.unknown = true;
+        }
+        return;
+    }
+    // A command given as one word (`npx -c 'jest -c x'`): read as one.
+    if first.text.contains(char::is_whitespace) {
+        read_commands(&first.text, &mut here.clone(), out, depth + 1);
+        return;
+    }
+    if script_path(&first.text) {
+        match here.join(&first.text) {
+            Some(path) => out.scripts.push(path),
+            None => out.unknown = true,
+        }
+        return;
+    }
+    // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`). Only the program counts:
+    // a file named after one (`vite --config release.config.mjs`) is read in full (review 4).
+    if INERT_PREFIXES.contains(&program) {
+        return;
+    }
+    // A program that builds no JavaScript module ([`OTHER_PROGRAMS`]): its own flags are not
+    // a config's, but a JavaScript tool a container runs is read (`docker run … node:22 npx
+    // jest -c x`, review 8 B6).
+    if OTHER_PROGRAMS.contains(&program) {
+        if CONTAINERS.contains(&program)
+            && let Some(start) = rest
+                .iter()
+                .position(|word| !word.dynamic && NESTED_STARTS.contains(&program_name(&word.text)))
+        {
+            let mut inner = here.clone();
+            command_words(&rest[start..], &mut inner, out, depth + 1);
+        }
+        return;
+    }
+    // A runtime's preload flags; a TypeScript compiler's project flag.
+    let runtime = matches!(
+        program,
+        "node" | "tsx" | "ts-node" | "bun" | "vite-node" | "nodemon"
+    );
+    let compiler = matches!(
+        program,
+        "tsc"
+            | "vue-tsc"
+            | "tsc-alias"
+            | "tsc-watch"
+            | "ttsc"
+            | "tspc"
+            | "tsgo"
+            | "ts-node"
+            | "tsx"
+    );
+    #[derive(Clone, Copy, PartialEq)]
+    enum Flag {
+        Config,
+        Preload,
+        Preset,
+        Projects,
+        Tsconfig,
+        Project,
+        Resolution,
+    }
+    let flag = |word: &str| match word {
+        // Node's `-c` checks a script's syntax.
+        "--config" | "-c" | "--config-dir" if program != "node" => Some(Flag::Config),
+        "--require" | "-r" | "--import" | "--loader" | "--experimental-loader" if runtime => {
+            Some(Flag::Preload)
+        }
+        "--preset" => Some(Flag::Preset),
+        "--projects" => Some(Flag::Projects),
+        "--tsconfig" => Some(Flag::Tsconfig),
+        "--project" => Some(Flag::Project),
+        "-p" if compiler => Some(Flag::Tsconfig),
+        "-P" if program == "ts-node" => Some(Flag::Tsconfig),
+        "--moduleNameMapper"
+        | "--modulePaths"
+        | "--moduleDirectories"
+        | "--resolver"
+        | "--transform" => Some(Flag::Resolution),
+        _ => None,
+    };
+    let mut take = |flag: Flag, value: Option<&Word>| {
+        if flag == Flag::Resolution {
+            out.inline = true;
+            return;
+        }
+        let Some(value) = value else {
+            return;
+        };
+        let text = value.text.as_str();
+        if text.is_empty() || text.starts_with('-') {
+            return;
+        }
+        let path_like = text.starts_with('.') || text.starts_with('/') || text.contains('/');
+        match flag {
+            // A package (`-r dotenv/config`, `--import tsx`): an installed package's code.
+            Flag::Preload
+                if !value.dynamic
+                    && !text.starts_with('.')
+                    && !text.starts_with('/')
+                    && !CODE_SUFFIXES.iter().any(|suffix| text.ends_with(suffix)) =>
+            {
+                return;
+            }
+            // Another tool's project by its name (`playwright test --project chromium`).
+            Flag::Project
+                if !value.dynamic
+                    && !compiler
+                    && !path_like
+                    && !text.ends_with(".json")
+                    && text != "." =>
+            {
+                return;
+            }
+            Flag::Config if text.starts_with('{') => {
+                out.inline = true;
+                return;
+            }
+            Flag::Preset if !value.dynamic && !preset_is_path(text) => {
+                out.presets.push(text.to_owned());
+                return;
+            }
+            _ => {}
+        }
+        let written = if value.dynamic { None } else { here.join(text) };
+        let Some(written) = written else {
+            out.unknown = true;
+            return;
+        };
+        match flag {
+            Flag::Tsconfig | Flag::Project => out.tsconfigs.push(written),
+            _ => out.configs.push(written),
+        }
+    };
+    let mut index = 0;
+    while let Some(word) = words.get(index) {
+        index += 1;
+        if let Some(found) = flag(&word.text) {
+            if found == Flag::Resolution {
+                take(found, None);
+                continue;
+            }
+            take(found, words.get(index));
+            index += 1;
+        } else if let Some((name, value)) = word.text.split_once('=')
+            && let Some(found) = flag(name)
+        {
+            take(
+                found,
+                Some(&Word {
+                    text: value.to_owned(),
+                    dynamic: word.dynamic,
+                }),
+            );
+        }
+    }
+}
+
+/// The suffixes of code files a runtime may preload.
+const CODE_SUFFIXES: [&str; 8] = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"];
+
+/// What a shell script (`text`) the repository's commands run hands its tools ([`Commands`]),
+/// as written from where it runs (its caller's directory); `None` (open) when it mentions
+/// Babel (detected, never modelled).
+pub(crate) fn script_read(text: &str) -> Option<Commands> {
+    if mentions_babel(text) {
+        return None;
+    }
+    let mut commands = Commands::default();
+    command_targets(text, &mut commands);
+    Some(commands)
+}
+
+/// A Makefile's rules, read for the recipes a `make` run executes ([`Makefile::recipes`]).
+#[derive(Default, Debug)]
+pub(crate) struct Makefile {
+    /// Each rule: its targets, prerequisites and recipe lines, in order.
+    rules: Vec<(Vec<String>, Vec<String>, Vec<String>)>,
+}
+
+impl Makefile {
+    /// A Makefile's `text` read (lines continued by `\`): a line `targets: prerequisites` (no
+    /// variable assignment) starts a rule, a line starting with a tab (or the part after a `;`
+    /// on the rule's line) is a line of its recipe. `None` (open) when it mentions Babel.
+    pub(crate) fn read(text: &str) -> Option<Makefile> {
+        if mentions_babel(text) {
+            return None;
+        }
+        let mut makefile = Makefile::default();
+        let mut joined = String::new();
+        let mut lines: Vec<String> = Vec::new();
+        for line in text.lines() {
+            solid_kernel::work::tick();
+            match line.strip_suffix('\\') {
+                Some(continued) => {
+                    joined.push_str(continued);
+                    joined.push(' ');
+                }
+                None => {
+                    joined.push_str(line);
+                    lines.push(std::mem::take(&mut joined));
+                }
+            }
+        }
+        if !joined.is_empty() {
+            lines.push(joined);
+        }
+        for line in lines {
+            solid_kernel::work::tick();
+            if let Some(recipe) = line.strip_prefix('\t') {
+                if let Some(rule) = makefile.rules.last_mut() {
+                    rule.2.push(recipe.to_owned());
+                }
+                continue;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((targets, rest)) = trimmed.split_once(':') else {
+                continue;
+            };
+            if targets.contains('=') || rest.starts_with('=') || rest.starts_with(":=") {
+                continue;
+            }
+            let rest = rest.strip_prefix(':').unwrap_or(rest);
+            let (prerequisites, recipe) = match rest.split_once(';') {
+                Some((prerequisites, recipe)) => (prerequisites, Some(recipe)),
+                None => (rest, None),
+            };
+            makefile.rules.push((
+                targets.split_whitespace().map(str::to_owned).collect(),
+                prerequisites
+                    .split_whitespace()
+                    .filter(|word| *word != "|")
+                    .map(str::to_owned)
+                    .collect(),
+                recipe.into_iter().map(str::to_owned).collect(),
+            ));
+        }
+        Some(makefile)
+    }
+
+    /// The recipe lines a run asking for `targets` executes (none asked: the first rule's
+    /// target not starting with `.` and holding no `%`), each target's prerequisites' first,
+    /// once; `None` (open) when an asked target has no rule (a pattern rule's, an included
+    /// file's, a variable's).
+    pub(crate) fn recipes(&self, targets: &[String]) -> Option<Vec<String>> {
+        let goal;
+        let targets = if targets.is_empty() {
+            goal = self
+                .rules
+                .iter()
+                .flat_map(|(targets, _, _)| targets)
+                .find(|target| !target.starts_with('.') && !target.contains('%'))?
+                .clone();
+            std::slice::from_ref(&goal)
+        } else {
+            targets
+        };
+        let mut out = Vec::new();
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
+        let mut stack: Vec<(&str, bool)> = targets
+            .iter()
+            .rev()
+            .map(|target| (target.as_str(), true))
+            .collect();
+        while let Some((target, asked)) = stack.pop() {
+            solid_kernel::work::tick();
+            if !seen.insert(target) {
+                continue;
+            }
+            let rules: Vec<_> = self
+                .rules
+                .iter()
+                .filter(|(targets, _, _)| targets.iter().any(|name| name == target))
+                .collect();
+            if rules.is_empty() {
+                // A prerequisite with no rule is a file; an asked target with none is made by a
+                // rule the walk does not read.
+                if asked {
+                    return None;
+                }
+                continue;
+            }
+            for (_, prerequisites, recipe) in rules {
+                out.extend(recipe.iter().map(|line| {
+                    line.trim_start()
+                        .trim_start_matches(['@', '-', '+'])
+                        .to_owned()
+                }));
+                stack.extend(
+                    prerequisites
+                        .iter()
+                        .rev()
+                        .map(|prerequisite| (prerequisite.as_str(), false)),
+                );
+            }
+        }
+        Some(out)
+    }
+}
+
+/// What a CI service's config (`.gitlab-ci.yml`, `.travis.yml`, a GitHub, Gitea or Forgejo
+/// workflow or action, a Jenkinsfile, …: `foreign_props::ci_file`) hands the tools its jobs run
+/// ([`ci_read`]).
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct CiRead {
     /// What its commands hand their tools, as written (from the repository's root, or a
@@ -1999,16 +2738,50 @@ pub(crate) struct CiRead {
     pub(crate) includes: Vec<String>,
 }
 
+/// A YAML scalar as written on one line (`rest`): a double-quoted one with its escapes decoded,
+/// a single-quoted one with `''` as `'`; a plain one as written.
+fn yaml_scalar(rest: &str) -> std::borrow::Cow<'_, str> {
+    if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+        let inner = &rest[1..rest.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        return std::borrow::Cow::Owned(out);
+    }
+    if rest.len() >= 2 && rest.starts_with('\'') && rest.ends_with('\'') {
+        return std::borrow::Cow::Owned(rest[1..rest.len() - 1].replace("''", "'"));
+    }
+    std::borrow::Cow::Borrowed(rest)
+}
+
 /// A CI config (`text`) read line by line, as YAML scalars (a job's `script:` item, a `run: |`
-/// block's line, a quoted string): every command line is read as a `package.json` script is
-/// ([`command_targets`]), a line ending in `\` or in a flag that takes a value continued by the
-/// next. `None` (open) when it mentions Babel (detected, never modelled) or includes files by a
-/// glob (`include: 'ci/*.yml'`), which the walk does not expand.
+/// block's line, a quoted string) or a Jenkinsfile's lines (`sh 'npx jest …'`): every command
+/// line is read as a `package.json` script is ([`command_targets`]), a line ending in `\` or in
+/// a flag that takes a value continued by the next. `None` (open) when it mentions Babel
+/// (detected, never modelled) or includes files by a glob (`include: 'ci/*.yml'`), which the
+/// walk does not expand. A job directory the walk cannot work out (`working-directory: ${{
+/// matrix.dir }}`, `cd "$APP_DIR"`) makes every file its commands name unknown (review 8 B5).
 pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
     if mentions_babel(text) {
         return None;
     }
     let mut read = CiRead::default();
+    let mut unknown_directory = false;
+    let mut last_named = false;
+    // The indentation of a key that never holds a command whose value is a block below it
+    // (`description: >`): the lines indented further are its text.
+    let mut prose: Option<usize> = None;
     // The key of the last line holding a key and no value (a block's), and its indentation: a
     // list item under `include:` is an include.
     let mut block: (usize, String) = (0, String::new());
@@ -2016,6 +2789,12 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
     for line in text.lines() {
         solid_kernel::work::tick();
         let indent = line.len() - line.trim_start().len();
+        if let Some(at) = prose {
+            if line.trim().is_empty() || indent > at {
+                continue;
+            }
+            prose = None;
+        }
         let mut rest = line.trim();
         let item = rest.starts_with("- ") || rest == "-";
         if item {
@@ -2043,9 +2822,8 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
             && rest[1..]
                 .chars()
                 .all(|c| matches!(c, '-' | '+') || c.is_ascii_digit());
-        let value = if block_scalar { "" } else { rest }
-            .trim_matches(|c| c == '"' || c == '\'')
-            .trim();
+        let scalar = yaml_scalar(if block_scalar { "" } else { rest });
+        let value = scalar.trim();
         let included = matches!(key, "local" | "include" | "import")
             || (item && key.is_empty() && indent > block.0 && block.1 == "include");
         if (value.ends_with(".yml") || value.ends_with(".yaml")) && !value.contains("://") {
@@ -2057,7 +2835,22 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
             }
         }
         if matches!(key, "working-directory" | "working_directory") && !value.is_empty() {
-            read.directories.push(value.to_owned());
+            if value.contains('$') {
+                // A step's key may come after its `run:`: the step's command (the last one
+                // read) counts as after it.
+                unknown_directory = true;
+                read.commands.unknown |= last_named;
+            } else {
+                read.directories.push(value.to_owned());
+            }
+        }
+        // A key that never holds a command (an action's reference, a name, a path, a
+        // condition): its value is no command line.
+        if NOT_COMMANDS.contains(&key) && pending.is_empty() {
+            if block_scalar {
+                prose = Some(indent);
+            }
+            continue;
         }
         // The command line, joined with the ones it continues.
         if !pending.is_empty() {
@@ -2087,22 +2880,77 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
             continue;
         }
         let command = std::mem::take(&mut pending);
-        command_targets(&command, &mut read.commands);
-        for part in command.split(['&', '|', ';']) {
-            let mut words = part.split_whitespace();
-            if words.next() == Some("cd")
-                && let Some(directory) = words.next()
-            {
-                let directory = directory.trim_matches(|c| c == '"' || c == '\'');
-                if !directory.is_empty() && !directory.starts_with('-') && !directory.contains('$')
-                {
-                    read.directories.push(directory.to_owned());
-                }
-            }
-        }
+        last_named = ci_command(&command, &mut read, &mut unknown_directory);
     }
-    command_targets(&pending, &mut read.commands);
+    let command = std::mem::take(&mut pending);
+    ci_command(&command, &mut read, &mut unknown_directory);
     Some(read)
+}
+
+/// The keys of a CI config whose values are never a command line: an action's or an image's
+/// reference (`uses: ./.github/actions/x` names an action, not a script), names, paths,
+/// conditions, triggers, versions.
+const NOT_COMMANDS: [&str; 31] = [
+    "uses",
+    "summary",
+    "image",
+    "name",
+    "id",
+    "path",
+    "paths",
+    "paths-ignore",
+    "if",
+    "runs-on",
+    "description",
+    "title",
+    "key",
+    "restore-keys",
+    "url",
+    "environment",
+    "branches",
+    "branches-ignore",
+    "tags",
+    "types",
+    "cron",
+    "shell",
+    "timeout-minutes",
+    "node-version",
+    "node-version-file",
+    "cache",
+    "cache-dependency-path",
+    "group",
+    "label",
+    "labels",
+    "version",
+];
+
+/// How many files `commands` name ([`Commands::configs`], `tsconfigs`, `scripts`, `makes`).
+fn named_count(commands: &Commands) -> usize {
+    commands.configs.len()
+        + commands.tsconfigs.len()
+        + commands.scripts.len()
+        + commands.makes.len()
+}
+
+/// One CI command line read into `read` ([`ci_read`]): the directories its `cd`s change to are
+/// directories a later line's paths may be written from; a `cd` to an unknown directory makes
+/// them unknown.
+fn ci_command(command: &str, read: &mut CiRead, unknown_directory: &mut bool) -> bool {
+    let before = read.commands.directories.len();
+    let named = named_count(&read.commands);
+    let mut cwd = Cwd::Known(String::new());
+    read_commands(command, &mut cwd, &mut read.commands, 0);
+    let names = named_count(&read.commands) > named;
+    // A file named after a job moved to a directory the walk cannot work out may be anywhere.
+    if *unknown_directory && names {
+        read.commands.unknown = true;
+    }
+    if matches!(cwd, Cwd::Unknown) {
+        *unknown_directory = true;
+    }
+    read.directories
+        .extend(read.commands.directories.drain(before..));
+    names
 }
 
 /// The alias keys and path patterns a manifest declares: `compilerOptions.paths` (a
