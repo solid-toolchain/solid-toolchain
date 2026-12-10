@@ -599,10 +599,12 @@ pub struct Writers<'e, 'a> {
     spread: bool,
     /// The last writer the model cannot name (it may write any sink).
     unknown: Option<Key>,
-    /// Per delegated listener slot, the last `undefined` the model cannot place (review 12 G1).
+    /// Per delegated listener slot, the last `const` nullish value the model cannot place
+    /// (review 12 G1).
     unknown_listeners: FxHashMap<String, Key>,
-    /// Per delegated listener slot, the keys written to it and their places.
-    listener_keys: FxHashMap<String, Vec<(String, Key)>>,
+    /// Per delegated listener slot (`$$click`), each key written to it: the slot's last writer
+    /// is decided in [`Writers::last`] (review 13 G1').
+    delegated: FxHashMap<String, Vec<(String, Key, At, Written<'e, 'a>)>>,
     /// The last forced property not proven to reflect a named attribute ([`prop_reflects`])
     /// that may write any attribute ([`prop_may_write`]: content, a non-HTML element's).
     unknown_attribute: Option<Key>,
@@ -687,7 +689,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             listeners: FxHashMap::default(),
             unknown: None,
             unknown_listeners: FxHashMap::default(),
-            listener_keys: FxHashMap::default(),
+            delegated: FxHashMap::default(),
             unknown_attribute: None,
             maybe: FxHashMap::default(),
             spellings: FxHashMap::default(),
@@ -840,28 +842,24 @@ impl<'e, 'a> Writers<'e, 'a> {
             match binding(name) {
                 Binding::Listener { event } => {
                     let slot = self.slot(name, &event);
-                    // A delegated slot any spelling writes: `undefined` under a key not written
-                    // before changes nothing (`assignProp` removes only its own key's previous
-                    // handler), so only `null`, or `undefined` after the same key, clears it; an
-                    // `undefined` that may be either is a writer the model cannot name (review
-                    // 12 G1).
+                    // A delegated slot any spelling writes: kept per key ([`Writers::delegated`]).
+                    // A `const` object's nullish value may be `null` (clears the slot) or
+                    // `undefined` (writes nothing): a writer the model cannot name (review 12 G1).
                     if slot.starts_with("$$") {
-                        let own_before = self.listener_keys.get(&slot).is_some_and(|keys| {
-                            keys.iter().any(|(known, at)| known == name && *at < key)
-                        });
-                        self.listener_keys
-                            .entry(slot.clone())
-                            .or_default()
-                            .push((name.to_owned(), key));
-                        let null = matches!(written, Written::Expression(value)
-                            if matches!(crate::rules::unwrap_ts(value), Expression::NullLiteral(_)));
-                        if written.nullish() && !null && !own_before {
+                        if matches!(written, Written::Held { nullish: true }) {
                             let entry = self.unknown_listeners.entry(slot).or_insert(key);
                             if key > *entry {
                                 *entry = key;
                             }
-                            return;
+                        } else {
+                            self.delegated.entry(slot).or_default().push((
+                                name.to_owned(),
+                                key,
+                                own,
+                                written,
+                            ));
                         }
+                        return;
                     }
                     (&mut self.listeners, slot)
                 }
@@ -923,9 +921,15 @@ impl<'e, 'a> Writers<'e, 'a> {
     /// The last writer of `sink`.
     pub fn last(&self, sink: Sink<'_>) -> Last<'e, 'a> {
         let best = match sink {
-            Sink::Attribute(name) => self.attributes.get(&self.folded(name)),
+            Sink::Attribute(name) => self.attributes.get(&self.folded(name)).copied(),
             Sink::Listener(name) => match binding(name) {
-                Binding::Listener { event } => self.listeners.get(&self.slot(name, &event)),
+                Binding::Listener { event } => {
+                    let slot = self.slot(name, &event);
+                    match self.delegated.get(&slot) {
+                        Some(writes) => delegated_last(writes),
+                        None => self.listeners.get(&slot).copied(),
+                    }
+                }
                 Binding::Attribute => None,
             },
         };
@@ -966,7 +970,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             })
         };
         let after =
-            |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _, _)| key > *best));
+            |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _, _)| key > best));
         // Another spelling after it in the compiler's order (the client's last, where the
         // element may be HTML: a foreign one keeps the case). Where printed markup may stand,
         // also one before it in the source (the tokenizer folds every name and the parser
@@ -976,14 +980,45 @@ impl<'e, 'a> Writers<'e, 'a> {
             && after(others().map(|(_, key, _)| *key).max()))
             || (self.markup.printed
                 && others().any(|(spelling, _, first)| {
-                    spelling.starts_with("prop:") || best.is_none_or(|((_, at), _, _)| first < at)
+                    spelling.starts_with("prop:") || best.is_none_or(|((_, at), _, _)| *first < at)
                 }));
         Last {
             unknown_after: outside || after(unknown) || spelling_unknown,
             unknown_any: unknown.is_some(),
-            known: best.map(|(_, own, written)| (*own, *written)),
+            known: best.map(|(_, own, written)| (own, written)),
         }
     }
+}
+
+/// A delegated slot's last writer (review 13 G1'): the props merge first, so a key's later
+/// value supersedes its earlier one (never written); on the first run `assignProp` writes
+/// nothing for `undefined`, and a binding of another key stays; `null` clears the slot. So the
+/// last of the keys whose final value is not `undefined`, else the last `undefined` (nothing
+/// is bound).
+fn delegated_last<'e, 'a>(
+    writes: &[(String, Key, At, Written<'e, 'a>)],
+) -> Option<(Key, At, Written<'e, 'a>)> {
+    let last_of = |name: &str| {
+        writes
+            .iter()
+            .filter(|(other, _, _, _)| other == name)
+            .map(|(_, key, _, _)| *key)
+            .max()
+    };
+    let finals = writes
+        .iter()
+        .filter(|(name, key, _, _)| last_of(name) == Some(*key));
+    let undefined = |written: &Written<'_, '_>| {
+        written.nullish()
+            && !matches!(written, Written::Expression(value)
+                if matches!(crate::rules::unwrap_ts(value), Expression::NullLiteral(_)))
+    };
+    finals
+        .clone()
+        .filter(|(_, _, _, written)| !undefined(written))
+        .max_by_key(|(_, key, _, _)| *key)
+        .or_else(|| finals.max_by_key(|(_, key, _, _)| *key))
+        .map(|(_, key, own, written)| (*key, *own, *written))
 }
 
 /// Each key a spread's `value` writes, in order, into `found`; `false` where it may write a

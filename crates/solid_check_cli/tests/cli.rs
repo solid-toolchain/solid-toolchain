@@ -5644,10 +5644,13 @@ fn review_7_probes() {
 /// inert value is exempt only as a JSX attribute's or a literal spread key's (A2); a template's
 /// escapes and a JSX string's references are decoded; an `undefined` or an accessor under a
 /// new key of a delegated slot is no proof (G1); a non-`null` `__proto__` makes a spread
-/// unknown (G2).
+/// unknown (G2). The `r13-…` probes are review 13's: a search method's argument is exempt only
+/// as the bare scheme (S1); an inert URL handed to a component may be joined to code (A2'); a
+/// native element's JSX string is its whole value (F2r'); a delegated slot keeps another key's
+/// binding past an `undefined`, which supersedes only its own key (G1').
 #[test]
 fn review_8_probes() {
-    const NOT_BASE: [&str; 44] = [
+    const NOT_BASE: [&str; 53] = [
         "a3n-event-null-spread",
         "d1-nesting-input",
         "d2c-adds-control",
@@ -5704,9 +5707,20 @@ fn review_8_probes() {
         "r12-m1-nested-mid-unk",
         "r12-m2-const-mid-unk",
         "r12-pp1c-spread-control-dom",
+        // Review 13: `null` across keys clears a delegated slot; the gains a search for the bare
+        // scheme, prose holding the word, and an escaped `&` do not withhold.
+        "r13-a6-aria-ctl",
+        "r13-e7-amp-double-svgset",
+        "r13-g1n-cross-null-dom",
+        "r13-g1n-cross-null-unk",
+        "r13-g3-static-cross-undef-dom",
+        "r13-k3-page-meta-prose",
+        "r13-k4-jsx-title-prose",
+        "r13-s4-method-scheme-only-ref",
+        "r13-s5-string-replace-control",
     ];
     // New reports the fixes keep: the gates are not vacuous.
-    const CONTROLS: [&str; 21] = [
+    const CONTROLS: [&str; 27] = [
         "d1-nesting-input",
         "d2c-adds-control",
         "lead-accessor-control",
@@ -5728,6 +5742,12 @@ fn review_8_probes() {
         "r12-k2-sanitizer",
         "r12-k2c-sanitizer-regex",
         "r12-pp1c-spread-control-dom",
+        "r13-a6-aria-ctl",
+        "r13-e7-amp-double-svgset",
+        "r13-k3-page-meta-prose",
+        "r13-k4-jsx-title-prose",
+        "r13-s4-method-scheme-only-ref",
+        "r13-s5-string-replace-control",
     ];
     let probes: serde_json::Value = serde_json::from_str(include_str!("review8.json")).unwrap();
     let rules = [

@@ -930,6 +930,8 @@ struct ModuleWalk<'s> {
     /// The string literals (by span start) that are a URL attribute's whole value and an inert
     /// `javascript:` URL ([`inert_script_url`]): not code ([`spells_script_url`]).
     inert_urls: rustc_hash::FxHashSet<u32>,
+    /// The attributes visited are a native element's ([`ModuleWalk::visit_jsx_opening_element`]).
+    native: bool,
 }
 
 impl<'s> ModuleWalk<'s> {
@@ -949,6 +951,7 @@ impl<'s> ModuleWalk<'s> {
             lets: Vec::new(),
             handlers: Vec::new(),
             inert_urls: rustc_hash::FxHashSet::default(),
+            native: false,
         }
     }
 
@@ -1325,8 +1328,9 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     /// (`{...{ href: "javascript:;" }}`): Solid writes it as the URL, no code (review 11 N1).
     /// Not any object's: its value may be read and joined to code (review 12 A2).
     fn visit_jsx_spread_attribute(&mut self, spread: &oxc_ast::ast::JSXSpreadAttribute<'a>) {
-        if let Expression::ObjectExpression(object) =
-            spread.argument.without_parentheses().get_inner_expression()
+        if self.native
+            && let Expression::ObjectExpression(object) =
+                spread.argument.without_parentheses().get_inner_expression()
         {
             for property in &object.properties {
                 if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property
@@ -1455,7 +1459,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        // `url.startsWith("javascript:")`: a string searched for, never a URL (review 12).
+        // `url.startsWith("javascript:")`: a string searched for, never code (review 12).
         if let Some(member) = call.callee.without_parentheses().as_member_expression()
             && member.static_property_name().is_some_and(|name| {
                 matches!(
@@ -1474,6 +1478,9 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 .first()
                 .and_then(|argument| argument.as_expression())
                 .map(|argument| argument.without_parentheses().get_inner_expression())
+            // Only an inert URL (`"javascript:"`): a method of that name may be anyone's, and
+            // hand its argument to a link (review 13 S1).
+            && inert_script_url(&literal.value.display().to_string())
         {
             self.inert_urls.insert(literal.span.start);
         }
@@ -1757,7 +1764,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 self.dom();
             }
         }
+        // Its attributes are a native element's, written as they stand: a component may join
+        // one to code (review 13 A2').
+        let native = std::mem::replace(
+            &mut self.native,
+            matches!(
+                element.name,
+                oxc_ast::ast::JSXElementName::Identifier(_)
+                    | oxc_ast::ast::JSXElementName::NamespacedName(_)
+            ),
+        );
         oxc_ast_visit::walk::walk_jsx_opening_element(self, element);
+        self.native = native;
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
@@ -1810,23 +1828,21 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         // ([`ModuleWalk::visit_string_literal`]).
         // A JSX string's character references are decoded where Solid writes it (review 12):
         // read decoded, in any attribute (an SVG `<set to>`).
+        // On a native element the string is the attribute's whole value (review 13 F2r'): code
+        // where it starts with the scheme ([`starts_script_url`]); a component's prop is any
+        // string ([`ModuleWalk::visit_string_literal`]).
         match &attribute.value {
-            Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) => {
+            Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) if self.native => {
                 let text = literal.value.display().to_string();
-                let decoded = decode_references(&text);
-                if url_attribute(local) {
-                    if inert_script_url(&decoded) {
-                        self.inert_urls.insert(literal.span.start);
-                    } else if script_url(&text) {
-                        self.dom();
-                    }
-                }
-                if !inert_script_url(&decoded) && spells_script_url(&format!("={decoded}")) {
+                if attribute_runs_code(local, &text) {
                     self.dom();
                 }
+                self.inert_urls.insert(literal.span.start);
             }
+            Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(_)) => {}
             _ => {
-                if url_attribute(local)
+                if self.native
+                    && url_attribute(local)
                     && let Some(value) = value
                 {
                     self.inert_url(value);
@@ -2105,12 +2121,26 @@ pub fn markup_runs_code(text: &str) -> bool {
 }
 
 /// Whether markup's attribute `name="value"` may run a `javascript:` URL: its value, its
-/// character references decoded, spells one not inert ([`spells_script_url`]), or a URL's
+/// character references decoded, starts with one not inert ([`starts_script_url`]), or a URL's
 /// references may spell the scheme ([`script_url`]).
 fn attribute_runs_code(name: &str, value: &str) -> bool {
     let decoded = decode_references(value);
     !inert_script_url(&decoded)
-        && (spells_script_url(&decoded) || (url_attribute(name) && script_url(value)))
+        && (starts_script_url(&decoded) || (url_attribute(name) && script_url(value)))
+}
+
+/// Whether an attribute's whole `value` (its references decoded) is a `javascript:` URL as the
+/// URL parser reads it: leading spaces and C0 controls dropped, tabs and newlines removed, the
+/// scheme in any case (an SVG `<set to>`, a link's `href`). Text that only holds the word
+/// (`<meta content="… JavaScript: …">`) is none (review 13).
+pub fn starts_script_url(value: &str) -> bool {
+    let text: String = value
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(11)
+        .collect();
+    text.eq_ignore_ascii_case("javascript:")
 }
 
 /// The bodies a `javascript:` URL runs nothing with (review 11 N1): matched exactly.
@@ -2859,6 +2889,10 @@ mod tests {
         );
         assert_eq!(page_marks("<p title=\"Q&amp;A\">x</p>", &all).0, 0);
         assert_eq!(
+            page_marks("<meta content=\"Needs JavaScript: on\">", &all).0,
+            0
+        );
+        assert_eq!(
             decode_references("&#106;ava&#x73;cript&colon;x"),
             "javascript:x"
         );
@@ -2991,6 +3025,33 @@ mod tests {
             ),
             (
                 "export const safe = (u) => u.replace(\"javascript:\", \"\");",
+                false,
+            ),
+            // Review 13: a search method's argument is exempt only as an inert URL; an inert
+            // URL to a component may be joined to code; a native element's string is its whole
+            // value.
+            (
+                "export const f = (l) => l.replace(\"javascript:x()\");",
+                true,
+            ),
+            (
+                "export const A = () => <Link href=\"javascript:\">x</Link>;",
+                true,
+            ),
+            (
+                "export const A = () => <Link {...{ href: \"javascript:void(0)\" }}>x</Link>;",
+                true,
+            ),
+            (
+                "export const A = () => <svg><set attributeName=\"href\" to=\"&#106;avascript: x()\" /></svg>;",
+                true,
+            ),
+            (
+                "export const A = () => <a href=\"javascript:void(0) >x()\">x</a>;",
+                true,
+            ),
+            (
+                "export const A = () => <meta content=\"Needs JavaScript: on\" />;",
                 false,
             ),
             // Review 11 N2: a JS value's `&` is an ampersand.
