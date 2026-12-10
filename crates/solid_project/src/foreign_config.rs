@@ -9,7 +9,8 @@
 //! - every `plugins` array (at any depth) holds only calls of a plugin modelled as adding no
 //!   import of a project module ([`MODELLED_PLUGINS`]), imported by name from its package and
 //!   given plain data only;
-//! - every `presets` array names only a modelled Babel preset ([`MODELLED_PRESETS`]);
+//! - no `presets` array holds anything, and no key is `babel`: Babel is detected, never
+//!   modelled (owner ruling, 2026-12-10);
 //! - every `alias` is an object with static keys, or an array of objects whose `find` is a
 //!   string;
 //! - no key is `inject` or `moduleNameMapper`.
@@ -47,15 +48,6 @@ const MODELLED_PLUGINS: [&str; 11] = [
     "vite-plugin-pwa",
 ];
 
-/// The Babel presets modelled as adding no import of a project module.
-const MODELLED_PRESETS: [&str; 5] = [
-    "babel-preset-solid",
-    "@babel/preset-env",
-    "@babel/preset-typescript",
-    "solid",
-    "@babel/env",
-];
-
 /// The tools (a config's name before `.config.`) whose `plugins`, `presets` and options never
 /// add an import to a module the app or its tests load: linters, formatters, CSS and asset
 /// tools. Their configs are not read here.
@@ -83,7 +75,7 @@ const INERT_PREFIXES: [&str; 19] = [
 
 /// The packages whose import makes a code file a bundler's driver: its `plugins`, aliases and
 /// options are read as a config's.
-const BUNDLERS: [&str; 19] = [
+const BUNDLERS: &[&str] = &[
     "vite",
     "vitest/config",
     "vitest/node",
@@ -103,11 +95,18 @@ const BUNDLERS: [&str; 19] = [
     "electron-vite",
     "@playwright/experimental-ct-solid",
     "@storybook/builder-vite",
+    "webpack-dev-server",
+    "@rspack/cli",
+    "@rspack/dev-server",
+    "esbuild-wasm",
+    "parcel",
+    "@parcel/core",
+    "@web/dev-server",
 ];
 
 /// Whether the config file named `name` (code named `*.config.*`) is a tool's whose config is
 /// never read ([`INERT_PREFIXES`]).
-fn inert(name: &str) -> bool {
+pub(crate) fn inert(name: &str) -> bool {
     let prefix = name.split(".config.").next().unwrap_or(name);
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
     INERT_PREFIXES.contains(&prefix)
@@ -351,23 +350,26 @@ impl<'a> Visit<'a> for Keys<'_> {
         match key {
             Some("plugins") => match it.value.without_parentheses() {
                 Expression::ArrayExpression(plugins) => {
-                    if !plugins.elements.iter().all(|element| self.modelled(element)) {
+                    if !plugins
+                        .elements
+                        .iter()
+                        .all(|element| self.modelled(element))
+                    {
                         self.open = true;
                     }
                 }
                 _ => self.open = true,
             },
-            Some("presets") => match it.value.without_parentheses() {
-                Expression::ArrayExpression(presets) => {
-                    if !presets.elements.iter().all(|element| {
-                        matches!(element, ArrayExpressionElement::StringLiteral(preset)
-                            if preset.value.as_str().is_some_and(|preset| MODELLED_PRESETS.contains(&preset)))
-                    }) {
-                        self.open = true;
-                    }
+            // Babel's presets, or a Babel config handed to a plugin (`babel: { … }`): Babel is
+            // detected, never modelled.
+            Some("presets") => {
+                if !matches!(it.value.without_parentheses(),
+                    Expression::ArrayExpression(presets) if presets.elements.is_empty())
+                {
+                    self.open = true;
                 }
-                _ => self.open = true,
-            },
+            }
+            Some("babel") => self.open = true,
             Some("inject" | "moduleNameMapper") => self.open = true,
             Some("alias") if !alias_clear(&it.value) => self.open = true,
             _ => {}
@@ -376,55 +378,22 @@ impl<'a> Visit<'a> for Keys<'_> {
     }
 }
 
-/// Whether a JSON config the walk reads (`name`, `text`: a `.babelrc`, `babel.config.json`, a
-/// `package.json`'s `babel` and `jest` fields) opens the world: it names a Babel plugin, a
-/// preset not modelled, or a `moduleNameMapper`; or, a Babel config, does not parse.
+/// Whether a manifest the walk reads (`name`, `text`) opens the world: a `package.json` naming
+/// a Babel config (a `babel` field: Babel is detected, never modelled) or Jest's
+/// `moduleNameMapper`. Babel's own config files open it by their names
+/// (`foreign_props::Listing::opens`).
 pub(crate) fn manifest_opens(name: &str, text: &str) -> bool {
-    let babel = name == ".babelrc" || name.starts_with(".babelrc.") || name.starts_with("babel.");
-    if name == "package.json" {
-        if text.contains("moduleNameMapper") {
-            return true;
-        }
-        if !text.contains("\"babel\"") {
-            return false;
-        }
-        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
-            return true;
-        };
-        return manifest.get("babel").is_some_and(babel_opens);
-    }
-    if !babel {
+    if name != "package.json" {
         return false;
     }
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(config) => babel_opens(&config),
-        Err(_) => true,
+    if text.contains("moduleNameMapper") {
+        return true;
     }
-}
-
-/// Whether a Babel config's value names a plugin or a preset not modelled, at any depth (`env`,
-/// `overrides`).
-fn babel_opens(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(map) => map.iter().any(|(key, item)| match key.as_str() {
-            "plugins" => !matches!(item, serde_json::Value::Array(items) if items.is_empty()),
-            "presets" => match item {
-                serde_json::Value::Array(presets) => !presets.iter().all(|preset| {
-                    let name = match preset {
-                        serde_json::Value::Array(pair) => pair.first(),
-                        preset => Some(preset),
-                    };
-                    name.and_then(serde_json::Value::as_str)
-                        .is_some_and(|name| MODELLED_PRESETS.contains(&name))
-                }),
-                _ => true,
-            },
-            "moduleNameMapper" => true,
-            _ => babel_opens(item),
-        }),
-        serde_json::Value::Array(items) => items.iter().any(babel_opens),
-        _ => false,
+    if !text.contains("\"babel\"") {
+        return false;
     }
+    serde_json::from_str::<serde_json::Value>(text)
+        .map_or(true, |manifest| manifest.get("babel").is_some())
 }
 
 /// The alias keys and path patterns a manifest declares: `compilerOptions.paths` (a
@@ -445,6 +414,29 @@ pub(crate) fn manifest_aliases(name: &str, text: &str) -> Vec<String> {
     map.and_then(serde_json::Value::as_object)
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default()
+}
+
+/// What a `tsconfig*.json` or `jsconfig*.json` (`text`) extends, as written (a string or an
+/// array of them): each is read too, its `paths` keys aliases ([`manifest_aliases`]).
+pub(crate) fn tsconfig_extends(text: &str) -> Vec<String> {
+    let Some(value) = parse_jsonc(text) else {
+        return Vec::new();
+    };
+    match value.get("extends") {
+        Some(serde_json::Value::String(extended)) => vec![extended.clone()],
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a code file importing `specifier` drives a bundler ([`BUNDLERS`]): its aliases are
+/// read and its text watched as a config's, and so are the files it imports.
+pub(crate) fn is_bundler(specifier: &str) -> bool {
+    BUNDLERS.contains(&specifier)
 }
 
 /// JSON with comments and trailing commas (TypeScript's configs, `deno.jsonc`), parsed.

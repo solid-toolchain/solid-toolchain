@@ -1083,13 +1083,446 @@ export default { plugins: [solid(), AutoImport({ dirs: ['./src/components'], dts
             "eslint.config.js",
             "import solid from 'eslint-plugin-solid';\nexport default [{ plugins: { solid } }];\n",
         ),
+    ] {
+        assert_eq!(reports_with(test, &[(name, text)]), 0, "{test}");
+    }
+}
+
+/// Review 2 C, and the owner's ruling (2026-12-10): Babel is detected, never modelled. Any
+/// Babel config opens the world, whatever it holds: `.babelrc*` (`.js`, `.cjs`, `.mjs`
+/// included: their names are read before the code extensions), `babel.config.*`, a
+/// `package.json` `babel` field, a `presets` array or a `babel` option in a bundler's config.
+#[test]
+fn any_babel_config_opens_the_world() {
+    let resolver = "module.exports = { presets: ['babel-preset-solid'],
+  plugins: [['module-resolver', { alias: { ui: './src/Row.tsx' } }]] };
+";
+    for (test, name, text) in [
+        ("babelrc-js", ".babelrc.js", resolver),
+        ("babelrc-cjs", ".babelrc.cjs", resolver),
+        (
+            "babelrc-mjs",
+            ".babelrc.mjs",
+            "export default { presets: ['babel-preset-solid'] };\n",
+        ),
+        ("babelrc-empty", ".babelrc", "{}"),
+        ("babelrc-json-empty", ".babelrc.json", "{}"),
         (
             "babel-presets",
             ".babelrc",
             r#"{ "presets": ["babel-preset-solid", ["@babel/preset-env", {}]] }"#,
         ),
+        ("babel-config-json", "babel.config.json", "{}"),
+        (
+            "babel-config-js",
+            "babel.config.js",
+            "module.exports = { presets: ['babel-preset-solid'] };\n",
+        ),
+        (
+            "babel-config-nested",
+            "packages/ui/.babelrc.js",
+            "module.exports = {};\n",
+        ),
+        (
+            "babel-field-empty",
+            "package.json",
+            r#"{ "name": "app", "private": true, "babel": {} }"#,
+        ),
+        (
+            "plugin-babel-option",
+            "vite.config.ts",
+            "import solid from 'vite-plugin-solid';\nexport default { plugins: [solid({ babel: {} })] };\n",
+        ),
+        (
+            "config-presets",
+            "vite.config.ts",
+            "export default { presets: ['babel-preset-solid'] };\n",
+        ),
     ] {
-        assert_eq!(reports_with(test, &[(name, text)]), 0, "{test}");
+        assert_eq!(reports_with(test, &[(name, text)]), 1, "{test}");
+    }
+    // A Babel config's name in a link opens it too.
+    let fixture = Fixture::new(
+        "babel-link",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("config/babel.js", "module.exports = {};\n"),
+        ],
+    );
+    std::os::unix::fs::symlink(
+        fixture.root.join("config/babel.js"),
+        fixture.root.join(".babelrc.js"),
+    )
+    .unwrap();
+    let project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+}
+
+/// The base `Row`, `App`, and `Other`, which renders `Row` imported as `ui` with a changing
+/// label: a true report wherever `ui` may name `Row`.
+const UI_OTHER: &str = "import { createSignal } from 'solid-js';
+import { Row } from 'ui';
+export const [n, setN] = createSignal(0);
+export function Other() { return <Row label={n()} />; }
+";
+
+/// Review 2 B: a bundler's config read only by its name missed a config split into modules
+/// (`mergeConfig` of a base), a symbolic link named as a config, and a script driving the
+/// bundler. Each now has its aliases read and its text watched (a true report stands); the
+/// controls, whose alias names another file, keep the world closed.
+#[test]
+fn every_config_a_bundler_reads_is_read() {
+    let merged = "import { mergeConfig } from 'vite';
+import solid from 'vite-plugin-solid';
+import base from './vite.base.js';
+export default mergeConfig(base, { plugins: [solid()] });
+";
+    let base = |target: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nexport default defineConfig({{ resolve: {{ alias: {{ ui: '{target}' }} }} }});\n"
+        )
+    };
+    let driver = |require: bool, target: &str| {
+        let import = if require {
+            "const { createServer } = require('vite');\nconst solid = require('vite-plugin-solid');"
+        } else {
+            "import { createServer } from 'vite';\nimport solid from 'vite-plugin-solid';"
+        };
+        let plugins = if require { "" } else { "plugins: [solid()], " };
+        format!(
+            "{import}\nawait createServer({{ configFile: false, {plugins}resolve: {{ alias: {{ ui: '{target}' }} }} }});\n"
+        )
+    };
+    for (target, expected) in [("/src/Row.tsx", 1), ("/lib/other.ts", 0)] {
+        let split = base(target);
+        // The base held by the project, or only on disk.
+        assert_eq!(
+            reports_with(
+                &format!("merge-{expected}"),
+                &[
+                    ("vite.config.js", merged),
+                    ("vite.base.js", &split),
+                    ("src/Other.tsx", UI_OTHER),
+                ],
+            ),
+            expected,
+            "merge {target}"
+        );
+        let mut all = vec![
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("vite.config.js", merged),
+            ("vite.base.js", split.as_str()),
+            ("src/Other.tsx", UI_OTHER),
+        ];
+        let fixture = Fixture::new(&format!("merge-disk-{expected}"), &all);
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "merge on disk {target}"
+        );
+        // A base two imports away, imported with TypeScript's `.js` for its `.ts`, neither
+        // naming the bundler (read only as what a config imports).
+        let middle = "export { default } from './config/base.js';\n";
+        let plain = format!("export default {{ resolve: {{ alias: {{ ui: '{target}' }} }} }};\n");
+        all.retain(|(path, _)| *path != "vite.base.js");
+        all.push(("vite.base.js", middle));
+        all.push(("config/base.ts", plain.as_str()));
+        let fixture = Fixture::new(&format!("merge-deep-{expected}"), &all);
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "merge two away {target}"
+        );
+        // A script driving the bundler, held or on disk, by `import` or `require`.
+        for require in [false, true] {
+            let script = driver(require, target);
+            assert_eq!(
+                reports_with(
+                    &format!("driver-{require}-{expected}"),
+                    &[("scripts/dev.mjs", &script), ("src/Other.tsx", UI_OTHER)],
+                ),
+                expected,
+                "driver held {require} {target}"
+            );
+            let fixture = Fixture::new(
+                &format!("driver-disk-{require}-{expected}"),
+                &[
+                    ("src/Row.tsx", ROW),
+                    ("src/App.tsx", APP),
+                    ("scripts/dev.mjs", &script),
+                    ("src/Other.tsx", UI_OTHER),
+                ],
+            );
+            let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
+            assert_eq!(
+                fixture.reported(&project, "src/Row.tsx").len(),
+                expected,
+                "driver on disk {require} {target}"
+            );
+        }
+    }
+    // A config's alias targets in JSON (a spread of it would open the world: its keys are
+    // not known); the control names another file.
+    let table = "import { defineConfig } from 'vite';\nimport aliases from './aliases.json';\nexport default defineConfig({ resolve: { alias: { ui: aliases.ui } } });\n";
+    for (target, expected) in [("/src/Row.tsx", 1), ("/lib/other.ts", 0)] {
+        let json = format!(r#"{{ "ui": "{target}" }}"#);
+        let fixture = Fixture::new(
+            &format!("alias-json-{expected}"),
+            &[
+                ("src/Row.tsx", ROW),
+                ("src/App.tsx", APP),
+                ("vite.config.ts", table),
+                ("aliases.json", &json),
+                ("src/Other.tsx", UI_OTHER),
+            ],
+        );
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "alias json {target}"
+        );
+    }
+    // A config (only on disk) importing what the walk cannot place; the control, a package.
+    for (test, specifier, expected) in [
+        ("subpath", "#config/base", 1),
+        ("missing", "./vite.base.js", 1),
+        ("own-package", "app/vite.base.js", 1),
+        ("package", "some-preset/vite", 0),
+    ] {
+        let config = format!(
+            "import {{ mergeConfig }} from 'vite';\nimport base from '{specifier}';\nexport default mergeConfig(base, {{}});\n"
+        );
+        let fixture = Fixture::new(
+            test,
+            &[
+                ("src/Row.tsx", ROW),
+                ("src/App.tsx", APP),
+                ("vite.config.ts", &config),
+            ],
+        );
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "{test}"
+        );
+    }
+    // A link named as a config (or a manifest): its target is not read as one.
+    for (test, name) in [
+        ("config-link", "vite.config.js"),
+        ("tsconfig-link", "tsconfig.json"),
+    ] {
+        let fixture = Fixture::new(
+            test,
+            &[
+                ("src/Row.tsx", ROW),
+                ("src/App.tsx", APP),
+                (
+                    "config/shared.js",
+                    "export default { resolve: { alias: { ui: '/src/Row.tsx' } } };\n",
+                ),
+                ("src/Other.tsx", UI_OTHER),
+            ],
+        );
+        std::os::unix::fs::symlink(
+            fixture.root.join("config/shared.js"),
+            fixture.root.join(name),
+        )
+        .unwrap();
+        let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
+        assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1, "{test}");
+    }
+    // The same file, no link, imported by nothing: no bundler reads it.
+    assert_eq!(
+        reports_with(
+            "config-unlinked",
+            &[
+                (
+                    "config/shared.js",
+                    "export default { resolve: { alias: { ui: '/src/Row.tsx' } } };\n",
+                ),
+                ("src/Other.tsx", UI_OTHER),
+            ],
+        ),
+        0
+    );
+}
+
+/// Review 2 A: a TypeScript config another extends holds `paths` too: each config of the
+/// chain has its text watched and its `paths` keys read as aliases.
+#[test]
+fn a_typescript_config_s_extends_chain_is_read() {
+    let tsconfig =
+        r#"{ "extends": "./config/paths.json", "compilerOptions": { "allowJs": true } }"#;
+    // Naming the module: a true report stands.
+    assert_eq!(
+        reports_with(
+            "extends-names",
+            &[
+                ("tsconfig.json", tsconfig),
+                (
+                    "config/paths.json",
+                    r#"{ "compilerOptions": { "paths": { "ui": ["../src/Row.tsx"] } } }"#,
+                ),
+                ("src/Other.tsx", UI_OTHER),
+            ],
+        ),
+        1
+    );
+    // Two levels, an array, a name without `.json`.
+    assert_eq!(
+        reports_with(
+            "extends-deep",
+            &[
+                ("tsconfig.json", r#"{ "extends": ["./config/base"] }"#),
+                ("config/base.json", r#"{ "extends": "./paths.json" }"#),
+                (
+                    "config/paths.json",
+                    r#"{ "compilerOptions": { "paths": { "ui": ["../src/Row.tsx"] } } }"#,
+                ),
+                ("src/Other.tsx", UI_OTHER),
+            ],
+        ),
+        1
+    );
+    // A specifier only an extended `paths` key explains: the world stays closed.
+    let other = "import { cn } from '~/lib/utils';\nexport const Other = () => cn();\n";
+    let paths = r#"{ "compilerOptions": { "paths": { "~/*": ["../lib/*"] } } }"#;
+    assert_eq!(
+        reports_with(
+            "extends-explains",
+            &[
+                ("tsconfig.json", tsconfig),
+                ("config/paths.json", paths),
+                ("src/Other.tsx", other),
+            ],
+        ),
+        0
+    );
+    assert_eq!(
+        reports_with(
+            "extends-unread",
+            &[("config/paths.json", paths), ("src/Other.tsx", other)],
+        ),
+        1
+    );
+}
+
+/// Relative imports; the bare specifiers `answers` names deferred (as a lazy resolver defers
+/// them), worked out to the file it gives.
+struct Deferring {
+    answers: Vec<(String, String)>,
+}
+
+impl solid_project::Resolver for Deferring {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        if self.answers.iter().any(|(asked, _)| asked == specifier) {
+            return solid_project::Resolution::Deferred;
+        }
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn resolve_now(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        match self.answers.iter().find(|(asked, _)| asked == specifier) {
+            Some((_, answer)) => solid_project::Resolution::File(answer.clone()),
+            None => RelativeResolver::default().resolve(importer, specifier, files),
+        }
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+}
+
+/// Review 2 A: a deferred bare import may name a project file (tsconfig `paths`, `baseUrl`,
+/// a self-reference). The world is open while one is left; the host's next `take_demand`
+/// works them out (loading nothing), and the answer is asked again with the edge in the graph.
+#[test]
+fn a_deferred_import_is_worked_out_before_answering() {
+    let constant =
+        "import { Row } from 'ui';\nexport function Other() { return <Row label=\"b\" />; }\n";
+    let package = "import { Row } from './Row';
+import { run } from 'tool';
+run();
+export const Other = () => <Row label=\"b\" />;
+";
+    for (test, other, answers, expected) in [
+        (
+            "deferred-changing",
+            UI_OTHER,
+            vec![("ui", "src/Row.tsx")],
+            1,
+        ),
+        (
+            "deferred-constant",
+            constant,
+            vec![("ui", "src/Row.tsx")],
+            0,
+        ),
+        (
+            "deferred-package",
+            package,
+            vec![("tool", "node_modules/tool/index.js")],
+            0,
+        ),
+    ] {
+        let fixture = Fixture::new(
+            test,
+            &[
+                ("src/Row.tsx", ROW),
+                ("src/App.tsx", APP),
+                ("src/Other.tsx", other),
+                (
+                    "node_modules/tool/index.js",
+                    "export const run = () => 0;\n",
+                ),
+            ],
+        );
+        let mut project = Project::with_checks(
+            Deferring {
+                answers: answers
+                    .iter()
+                    .map(|(asked, answer)| ((*asked).to_owned(), fixture.path(answer)))
+                    .collect(),
+            },
+            Checks::default(),
+        );
+        let held: Vec<(String, String)> = ["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]
+            .iter()
+            .map(|relative| {
+                let text = std::fs::read_to_string(fixture.root.join(relative)).unwrap();
+                (fixture.path(relative), text)
+            })
+            .collect();
+        project.update_many(
+            held.iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        // Left deferred: open, the report stands.
+        assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1, "{test}");
+        let demanded = project.take_demand();
+        // Worked out, nothing loaded for the props fact.
+        assert!(demanded.modules.is_empty(), "{test}: {demanded:?}");
+        assert_eq!(
+            fixture.reported(&project, "src/Row.tsx").len(),
+            expected,
+            "{test}"
+        );
     }
 }
 
@@ -1292,6 +1725,34 @@ export const make = () => {
         picking_reports("helper-exported", &[("src/Other.tsx", exported)]),
         1
     );
+    // Review 2 D: the mock itself exported (a shared fixture): an importer the file never sees
+    // may set its implementation. Every export form; the unexported twin is free.
+    for (test, declaration, expected) in [
+        ("export-const", "export const f = vi.fn();", 1),
+        ("export-let", "export let f = vi.fn();", 1),
+        ("export-var", "export var f = vi.fn();", 1),
+        ("export-list", "const f = vi.fn();\nexport { f };", 1),
+        (
+            "export-renamed",
+            "const f = vi.fn();\nexport { f as g };",
+            1,
+        ),
+        ("export-default", "const f = vi.fn();\nexport default f;", 1),
+        ("not-exported", "const f = vi.fn();", 0),
+    ] {
+        let fixture = format!(
+            "import {{ vi }} from 'vitest';
+import {{ Row }} from './Row';
+{declaration}
+export function Other() {{ return <Row label=\"b\" pick={{f}} />; }}
+"
+        );
+        assert_eq!(
+            picking_reports(test, &[("src/fixtures.tsx", &fixture)]),
+            expected,
+            "{test}"
+        );
+    }
 }
 
 /// Review B8: a generator's call gives an iterator (destructured, its first yield), an async

@@ -4058,3 +4058,63 @@ fn watch_follows_the_dom_attestation() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Review 2 A (pr2-a): the default lazy run defers bare imports, and one may name a project file
+/// (a TypeScript config's `paths`, here in a config `tsconfig.json` extends). The props answer
+/// stands only once they are worked out: a changing site through `ui` keeps `Row`'s report;
+/// with constant sites and only a package's deferred import (the control), the world closes.
+#[test]
+fn a_deferred_import_is_worked_out_before_the_props_answer() {
+    let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
+    let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
+    let through = "import { createSignal } from 'solid-js';\nimport { Row } from 'ui';\nexport const [n, setN] = createSignal(0);\nexport function Other() { return <Row label={n()} />; }\n";
+    let constant = "import { createSignal } from 'solid-js';\nimport { Row } from './Row';\nexport const [n, setN] = createSignal(0);\nexport function Other() { return <Row label=\"b\" />; }\n";
+    for (test, other, paths, expected) in [
+        (
+            "deferred-through",
+            through,
+            r#"{ "compilerOptions": { "paths": { "ui": ["../src/Row.jsx"] } } }"#,
+            true,
+        ),
+        ("deferred-control", constant, "{}", false),
+    ] {
+        let dir =
+            std::env::temp_dir().join(format!("solid-check-cli-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in [
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "name": "app", "private": true }"#),
+            (
+                "tsconfig.json",
+                r#"{ "extends": "./config/paths.json", "compilerOptions": { "allowJs": true, "jsx": "preserve", "jsxImportSource": "solid-js" }, "include": ["src"] }"#,
+            ),
+            ("config/paths.json", paths),
+            (
+                "node_modules/solid-js/package.json",
+                r#"{ "name": "solid-js", "type": "module", "main": "index.js" }"#,
+            ),
+            (
+                "node_modules/solid-js/index.js",
+                "export const createSignal = (v) => [() => v, () => {}];\n",
+            ),
+            ("src/Row.jsx", row),
+            ("src/App.jsx", app),
+            ("src/Other.jsx", other),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        for args in [
+            &["--no-cache"][..],
+            &["--no-cache", "--timings"][..],
+            &[][..],
+            &[][..],
+        ] {
+            let (_, out, _) = run(&dir, args);
+            let reported = out.contains("src/Row.jsx") && out.contains("solid/reactivity");
+            assert_eq!(reported, expected, "{test} {args:?}: {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

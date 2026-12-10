@@ -2156,46 +2156,55 @@ fn a_folder_with_no_repository_is_noted_once() {
 }
 
 /// Review F1 (pr2-a review 1): a file the cross-module props fact reads on disk (a Babel config,
-/// `deno.json`, an import map, an `.htm` page), edited in place, settles the answer again: an
-/// edit that opens the world brings `Row`'s report back without a restart.
+/// `deno.json`, an import map, an `.htm` page, a TypeScript config another extends), created or
+/// edited in place, settles the answer again: a change that opens the world brings `Row`'s
+/// report back without a restart. A Babel config opens it whatever it holds (Babel is
+/// detected, never modelled), so its case creates one.
 #[test]
 fn an_edit_of_a_text_the_props_fact_reads_settles_again() {
     const RULE: &str = "solid/reactivity";
     let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
     let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
-    for (name, before, after) in [
-        (
-            ".babelrc.json",
-            "{}",
-            r#"{ "plugins": [["module-resolver", { "alias": { "rowlib": "./src/Row.jsx" } }]] }"#,
-        ),
-        (".babelrc", "{}", r#"{ "plugins": ["auto-import"] }"#),
+    let extending = r#"{ "extends": "./config/paths.json" }"#;
+    for (name, extra, before, after) in [
+        (".babelrc.json", None, None, "{}"),
+        (".babelrc", None, None, "{}"),
+        (".babelrc.js", None, None, "module.exports = {};\n"),
+        ("babel.config.cjs", None, None, "module.exports = {};\n"),
         (
             "deno.json",
-            "{}",
+            None,
+            Some("{}"),
             r#"{ "imports": { "rowlib": "./src/Row.jsx" } }"#,
         ),
         (
             "import_map.json",
-            "{}",
+            None,
+            Some("{}"),
             r#"{ "imports": { "rowlib": "./src/Row.jsx" } }"#,
         ),
         (
             "page.htm",
-            "<p>hi</p>\n",
+            None,
+            Some("<p>hi</p>\n"),
             "<script type=\"module\">import { Row } from './src/Row.jsx';</script>\n",
         ),
+        (
+            "config/paths.json",
+            Some(("tsconfig.json", extending)),
+            Some("{}"),
+            r#"{ "compilerOptions": { "paths": { "rowlib": ["../src/Row.jsx"] } } }"#,
+        ),
     ] {
-        let project = Project::new(
-            "props-text",
-            &[
-                (".git/HEAD", "ref: refs/heads/main\n"),
-                ("package.json", r#"{ "name": "app", "private": true }"#),
-                (name, before),
-                ("src/Row.jsx", row),
-                ("src/App.jsx", app),
-            ],
-        );
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", r#"{ "name": "app", "private": true }"#),
+            ("src/Row.jsx", row),
+            ("src/App.jsx", app),
+        ];
+        files.extend(extra);
+        files.extend(before.map(|before| (name, before)));
+        let project = Project::new("props-text", &files);
         let mut client = Client::start(&project.root, json!({}), &[]);
         let file = project.path("src/Row.jsx");
         client.open(&file, row);
@@ -2210,12 +2219,89 @@ fn an_edit_of_a_text_the_props_fact_reads_settles_again() {
         let published = client.take_published();
         assert_eq!(reported(&published), Some(false), "{name}: {published:#?}");
         project.write(name, after);
+        let typ = if before.is_some() { 2 } else { 1 };
         client.notify(
             "workspace/didChangeWatchedFiles",
-            json!({ "changes": [{ "uri": uri(&project.path(name)), "type": 2 }] }),
+            json!({ "changes": [{ "uri": uri(&project.path(name)), "type": typ }] }),
         );
         let published = client.take_published();
         assert_eq!(reported(&published), Some(true), "{name}: {published:#?}");
+        client.shutdown();
+    }
+}
+
+/// Review 2 A (pr2-a): the language server's resolver defers bare imports, and one may name a
+/// project file (a TypeScript config's `paths`, here in a config the root's `tsconfig.json`
+/// extends): the props answer stands only once they are worked out. A changing site through
+/// one keeps `Row`'s report. With constant sites and only a package's deferred import (the
+/// control), the world closes once the server works it out; an edit adding another deferred
+/// import is worked out too, and one making a site change brings the report back.
+#[test]
+fn a_deferred_import_naming_a_project_file_is_an_importer() {
+    const RULE: &str = "solid/reactivity";
+    let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
+    let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
+    let through = "import { createSignal } from 'solid-js';\nimport { Row } from 'ui';\nexport const [n, setN] = createSignal(0);\nexport function Other() { return <Row label={n()} />; }\n";
+    let constant = "import { createSignal } from 'solid-js';\nimport { Row } from './Row';\nexport const [n, setN] = createSignal(0);\nexport function Other() { return <Row label=\"b\" />; }\n";
+    let more = "import { createSignal } from 'solid-js';\nimport { createStore } from 'solid-js/store';\nimport { Row } from './Row';\nexport const [n, setN] = createSignal(createStore);\nexport function Other() { return <Row label=\"b\" />; }\n";
+    let changing = "import { createSignal } from 'solid-js';\nimport { Row } from './Row';\nexport const [n, setN] = createSignal(0);\nexport function Other() { return <Row label={n()} />; }\n";
+    for (other, expected) in [(through, true), (constant, false)] {
+        // The mapping's text names `Row` (watched): only the changing case has it.
+        let paths = if expected {
+            r#"{ "compilerOptions": { "paths": { "ui": ["../src/Row.jsx"] } } }"#
+        } else {
+            "{}"
+        };
+        let project = Project::new(
+            "props-deferred",
+            &[
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("package.json", r#"{ "name": "app", "private": true }"#),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./config/paths.json", "compilerOptions": { "allowJs": true, "jsx": "preserve", "jsxImportSource": "solid-js" }, "include": ["src"] }"#,
+                ),
+                ("config/paths.json", paths),
+                (
+                    "node_modules/solid-js/package.json",
+                    r#"{ "name": "solid-js", "type": "module", "exports": { ".": "./index.js", "./store": "./store.js" } }"#,
+                ),
+                (
+                    "node_modules/solid-js/index.js",
+                    "export const createSignal = (v) => [() => v, () => {}];\n",
+                ),
+                (
+                    "node_modules/solid-js/store.js",
+                    "export const createStore = (v) => [v, () => {}];\n",
+                ),
+                ("src/Row.jsx", row),
+                ("src/App.jsx", app),
+                ("src/Other.jsx", other),
+            ],
+        );
+        let mut client = Client::start(&project.root, json!({}), &[]);
+        let file = project.path("src/Row.jsx");
+        client.open(&file, row);
+        client.wait_loaded();
+        let reported = |published: &[(String, Vec<Value>)]| {
+            published
+                .iter()
+                .rev()
+                .find(|(at, _)| *at == uri(&file))
+                .map(|(_, diagnostics)| codes(diagnostics).contains(&RULE.to_owned()))
+        };
+        let published = client.take_published();
+        assert_eq!(reported(&published), Some(expected), "{published:#?}");
+        if !expected {
+            let path = project.path("src/Other.jsx");
+            client.open(&path, constant);
+            client.change(&path, None, more);
+            let published = client.take_published();
+            assert_ne!(reported(&published), Some(true), "{published:#?}");
+            client.change(&path, None, changing);
+            let published = client.take_published();
+            assert_eq!(reported(&published), Some(true), "{published:#?}");
+        }
         client.shutdown();
     }
 }

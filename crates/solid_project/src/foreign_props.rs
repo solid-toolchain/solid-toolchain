@@ -18,18 +18,28 @@
 //!   directory above holds in another repository or a workspace (`.git`, `pnpm-workspace.yaml`,
 //!   `lerna.json`, `nx.json`, `turbo.json`, `rush.json`, a `package.json` or `deno.json` naming
 //!   a workspace), and every file under it but `node_modules` and `.git` is walked on disk. A
-//!   symlink out of the root, or one whose target holds the module, opens it; so does a file
-//!   another compiler reads imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`). A file
+//!   symlink out of the root, or one whose target holds the module, opens it; so does one named
+//!   as a config, a manifest or a page (its target is not read as one), a file another compiler
+//!   reads imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`), and any Babel config
+//!   (`.babelrc*`, `babel.config.*`, a `package.json` `babel` field, a `presets` array or a
+//!   `babel` key in a bundler's config: Babel is detected, never modelled). A file
 //!   the graph does not hold is judged by the literal specifiers it names (code), or by its text
-//!   (a config, `package.json`, `tsconfig*.json`, `.babelrc`, an HTML page with a script, code
-//!   that does not parse or runs strings): neither may name the module's stem (the file name
+//!   (a config, `package.json`, `tsconfig*.json` and every config its `extends` chain names, an
+//!   HTML page with a script, code that does not parse or runs strings): neither may name the
+//!   module's stem (the file name
 //!   without its extension; the directory's name for an `index` file, which `.` and `..` also
 //!   name), case aside, after a path delimiter, a quote, `#`, `~`, `@` or `:` ([`Index`]). In
 //!   the graph's files, a load by a computed name opens the world unless traced to a pattern of
 //!   the last segment that cannot match the module (`import.meta.glob` likewise); an untraced
 //!   one in a browser driver or a config only watches its text; `require.context` and an HMR
 //!   callback (`import.meta.hot.accept` with an argument, `acceptExports`) open it; `eval` and
-//!   `Function` watch the text. An import the resolver left unresolved opens it (a root-relative
+//!   `Function` watch the text. A config is code named `*.config.*`, code naming a bundler's
+//!   package (a driver: `createServer`, `build`), and every file a config imports, at any depth
+//!   (a `mergeConfig` base; one the walk cannot place opens the world): each config's text is
+//!   watched and its aliases read, held by the graph or not. A deferred import of a graph file
+//!   outside `node_modules` (a bare specifier `paths`, `baseUrl` or a self-reference may map to a
+//!   project file) opens it until the host's `Project::take_demand` works it out (loading
+//!   nothing), which asks again. An import the resolver left unresolved opens it (a root-relative
 //!   path, a query, an alias it does not read); one it left outside the project may not name the
 //!   stem or the module's own package, and must be a valid package name (`#…`, `~/…`, `@/…`,
 //!   `virtual:…` open it) unless a declared string alias, `paths` or `imports` key covers it (a
@@ -104,6 +114,9 @@ pub(crate) struct Cache {
     worlds: Mutex<FxHashMap<PathBuf, Option<Arc<World>>>>,
     answers: Mutex<FxHashMap<(FileId, Span, Want), Answer>>,
     disk: Mutex<Disk>,
+    /// The deferred imports a walk found left ([`World::walk`]): worked out by the host's
+    /// next `Project::take_demand`, which asks again.
+    wanted: Mutex<Vec<(FileId, String)>>,
 }
 
 /// What a question asks of the importers' sites at one key (its hash).
@@ -137,6 +150,17 @@ impl Cache {
     pub(crate) fn reset(&mut self) {
         self.worlds.get_mut().unwrap().clear();
         self.answers.get_mut().unwrap().clear();
+    }
+
+    /// The deferred imports the walks found left since the last call.
+    pub(crate) fn take_wanted(&mut self) -> Vec<(FileId, String)> {
+        std::mem::take(self.wanted.get_mut().unwrap())
+    }
+
+    /// The project's texts at `paths` edited (files it holds): what the walk read of them as
+    /// texts is read again ([`Disk::forget`]).
+    pub(crate) fn texts_changed(&mut self, paths: &[&str]) {
+        self.disk.get_mut().unwrap().forget(paths);
     }
 
     /// Files created, edited or removed on disk at `paths` ([`Disk::changed`]), and a
@@ -195,7 +219,11 @@ impl Cache {
                 .entry(root.clone())
                 .or_insert_with(|| {
                     let mut disk = self.disk.lock().unwrap();
-                    World::walk(graph, facts, texts, &root, &mut disk).map(Arc::new)
+                    let mut wanted = Vec::new();
+                    let world = World::walk(graph, facts, texts, &root, &mut disk, &mut wanted)
+                        .map(Arc::new);
+                    self.wanted.lock().unwrap().extend(wanted);
+                    world
                 })
                 .clone()
         };
@@ -516,8 +544,9 @@ impl Index {
 struct Disk {
     /// By repository root; `None`: the listing opens the world.
     listings: FxHashMap<PathBuf, Option<Arc<Listing>>>,
-    /// By path; `None`: the file opens the world.
-    parts: FxHashMap<PathBuf, Option<Arc<Part>>>,
+    /// By path and the kind it was read as (code that drives a bundler is read both ways);
+    /// `None`: the file opens the world.
+    parts: FxHashMap<(PathBuf, Kind), Option<Arc<Part>>>,
     /// By path, with the metadata it was read under; `None`: the module opens the world.
     modules: FxHashMap<PathBuf, (Stamp, Option<Arc<Module>>)>,
     /// The [`Index`] of each graph file's watched text, by its facts (the `Arc` kept, so the
@@ -553,14 +582,19 @@ struct Listing {
 }
 
 /// What a listed file is to the walk ([`World::disk_file`]'s cases).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Kind {
     /// Code the graph may not hold: read when it does not.
     Code,
-    /// A build tool's config (code named `*.config.*`): its text is watched.
+    /// A build tool's config (code named `*.config.*`; read so too: code that drives a
+    /// bundler, and code a config imports): its text is watched, its aliases read.
     Config,
     /// A manifest (`package.json`, `tsconfig*.json`, …): its text is watched.
     Manifest,
+    /// A TypeScript config another extends (any name): its text is watched, its `paths` read.
+    Extends,
+    /// A file a config imports that is no code (JSON): its text is watched.
+    Data,
     /// An HTML page: its text is watched when it holds a script.
     Page,
 }
@@ -578,6 +612,15 @@ struct Part {
     /// or `imports`): what explains a specifier no package can have
     /// ([`crate::foreign_config::alias_covers`]).
     aliases: Vec<String>,
+    /// A config's literal specifiers: the files it imports are read as configs too.
+    imports: Vec<String>,
+    /// A TypeScript config's `extends`, as written: each is read too ([`Kind::Extends`]).
+    extends: Vec<String>,
+    /// Code that names a bundler's package ([`crate::foreign_config::is_bundler`]): read as a
+    /// config too.
+    driver: bool,
+    /// A `package.json`'s `name`: a config importing it imports a project file.
+    package: Option<String>,
 }
 
 /// A module the graph holds summaries only (no checks), read from disk.
@@ -603,9 +646,13 @@ impl Disk {
     /// again. A change below `node_modules` or `.git`, which the walk skips, walks nothing
     /// again; one under no repository walked walks them all again.
     fn changed(&mut self, paths: &[&str]) {
+        {
+            let paths: FxHashSet<&Path> = paths.iter().map(|path| Path::new(*path)).collect();
+            self.parts
+                .retain(|(at, _), _| !paths.contains(at.as_path()));
+        }
         for &path in paths {
             let path = Path::new(path);
-            self.parts.remove(path);
             self.modules.remove(path);
             // A path under no repository walked may name one of them another way (a link to
             // it, `/tmp` for `/private/tmp`): every repository is walked and read again.
@@ -652,15 +699,27 @@ impl Disk {
     /// The part of the file at `path` of `kind`, read once (from the project's text when it
     /// holds one, `texts`).
     fn part(&mut self, path: &Path, kind: Kind, texts: TextOf<'_>) -> Option<Arc<Part>> {
-        if let Some(part) = self.parts.get(path) {
+        let key = (path.to_path_buf(), kind);
+        if let Some(part) = self.parts.get(&key) {
             return part.clone();
         }
         let held = path
             .to_str()
             .and_then(|path| texts(&crate::resolve::normalize_path(path)));
         let part = Part::read(path, kind, held).map(Arc::new);
-        self.parts.insert(path.to_path_buf(), part.clone());
+        self.parts.insert(key, part.clone());
         part
+    }
+
+    /// The project's text at each of `paths` edited (a file it holds): what the walk read of
+    /// them is read again.
+    fn forget(&mut self, paths: &[&str]) {
+        if self.parts.is_empty() {
+            return;
+        }
+        let paths: FxHashSet<&Path> = paths.iter().map(|path| Path::new(*path)).collect();
+        self.parts
+            .retain(|(at, _), _| !paths.contains(at.as_path()));
     }
 
     /// The module the graph holds summaries only at `path`, read once while its metadata
@@ -703,8 +762,15 @@ impl Module {
 /// Whether the cross-module props fact reads the file at `path` from disk when the project
 /// does not hold it (a module, a config, a manifest, a page): a host reports an edit of one in
 /// place to [`crate::Project::disk_changed`].
+/// That includes a file that opens the world by its name (a Babel config), and any JSON file (a
+/// TypeScript config another extends, a table a config imports).
 pub fn reads_on_disk(path: &str) -> bool {
-    Listing::kind(Path::new(path)).is_some()
+    let path = Path::new(path);
+    Listing::kind(path).is_some()
+        || Listing::opens(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension == "json" || extension == "jsonc")
 }
 
 /// Whether the walk reads the file at `path` as a text (a config, a manifest, a page), even
@@ -728,9 +794,6 @@ impl Listing {
         } else if code {
             Some(Kind::Code)
         } else if name == "package.json"
-            || name == "babel.config.json"
-            || name == ".babelrc"
-            || name.starts_with(".babelrc.")
             || name == "deno.json"
             || name == "deno.jsonc"
             || name == "import_map.json"
@@ -745,13 +808,18 @@ impl Listing {
         }
     }
 
-    /// Whether the file at `path` is one another compiler reads imports from (`.mdx`,
-    /// `.astro`, `.vue`, `.svelte`, `.marko`): the world is open.
+    /// Whether the file at `path` opens the world by its name: one another compiler reads
+    /// imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`), or a Babel config
+    /// (`.babelrc`, `.babelrc.*`, `babel.config.*`: Babel is detected, never modelled; checked
+    /// before the code extensions, so `.babelrc.js` is one).
     fn opens(path: &Path) -> bool {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.rsplit_once('.'))
-            .is_some_and(|(_, extension)| {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        name == ".babelrc"
+            || name.starts_with(".babelrc.")
+            || name.starts_with("babel.config.")
+            || name.rsplit_once('.').is_some_and(|(_, extension)| {
                 matches!(extension, "mdx" | "astro" | "vue" | "svelte" | "marko")
             })
     }
@@ -778,6 +846,14 @@ impl Listing {
                 let name = entry.file_name();
                 let name = name.to_str()?;
                 if kind.is_symlink() {
+                    // A link named as a text the walk reads (a config, a manifest, a page) or
+                    // as one that opens the world: its target, read under its own name, is not
+                    // read as one. Open.
+                    if Listing::opens(&entry.path())
+                        || Listing::kind(&entry.path()).is_some_and(|kind| kind != Kind::Code)
+                    {
+                        return None;
+                    }
                     // A link within the repository names what the walk reads anyway, under a
                     // second path: the module must not be under it. One out of it may bring
                     // in anything.
@@ -818,23 +894,50 @@ impl Part {
             return None;
         };
         let name = path.file_name()?.to_str()?;
+        let typescript = name.starts_with("tsconfig") || name.starts_with("jsconfig");
         match kind {
             Kind::Page if !text.contains("<script") => Some(Part::default()),
             Kind::Code => Part::code(path.to_str()?, text),
             // A config whose plugins or aliases may add a way to the module the graph does not
-            // see ([`crate::foreign_config`]): `None`.
+            // see ([`crate::foreign_config`]): `None`. What it imports is a config too (an
+            // inert tool's aside: its imports never reach the app's build).
             Kind::Config => Some(Part {
                 aliases: crate::foreign_config::config_read(path.to_str()?, &text)?,
+                imports: if crate::foreign_config::inert(name) {
+                    Vec::new()
+                } else {
+                    specifiers(path.to_str()?, &text)?
+                },
                 watched: Some(Arc::new(Index::of(&text))),
                 ..Part::default()
             }),
             Kind::Manifest if crate::foreign_config::manifest_opens(name, &text) => None,
             Kind::Manifest => Some(Part {
                 aliases: crate::foreign_config::manifest_aliases(name, &text),
+                extends: if typescript {
+                    crate::foreign_config::tsconfig_extends(&text)
+                } else {
+                    Vec::new()
+                },
+                package: (name == "package.json")
+                    .then(|| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .flatten()
+                    .and_then(|manifest| {
+                        manifest
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    }),
                 watched: Some(Arc::new(Index::of(&text))),
                 ..Part::default()
             }),
-            Kind::Page => Some(Part {
+            Kind::Extends => Some(Part {
+                aliases: crate::foreign_config::manifest_aliases("tsconfig.json", &text),
+                extends: crate::foreign_config::tsconfig_extends(&text),
+                watched: Some(Arc::new(Index::of(&text))),
+                ..Part::default()
+            }),
+            Kind::Page | Kind::Data => Some(Part {
                 watched: Some(Arc::new(Index::of(&text))),
                 ..Part::default()
             }),
@@ -847,6 +950,10 @@ impl Part {
     fn code(path: &str, text: String) -> Option<Self> {
         let mut part = Part::default();
         let read = specifiers(path, &text).map(|named| part.loaded.extend(named));
+        part.driver = part
+            .loaded
+            .iter()
+            .any(|specifier| crate::foreign_config::is_bundler(specifier));
         match read.and_then(|()| disk_loads(path, &text)) {
             Some(read) => {
                 if read.bundler_open {
@@ -936,12 +1043,17 @@ impl World {
     /// `None` when the world is open whatever the module. The repository's listing and the
     /// files read from disk come from `disk`, kept across edits: an edit of a graph file walks
     /// no directory and reads no file again ([`Disk::changed`]).
+    /// The deferred imports of the graph's files outside `node_modules` (a bare specifier
+    /// `paths`, `baseUrl` or a self-reference may map to a project file) are worked out first:
+    /// while one is left, the world is open and the import is in `wanted`
+    /// ([`Cache::take_wanted`]).
     fn walk<R: Resolver>(
         graph: &ModuleGraph<R>,
         facts: FactsOf<'_>,
         texts: TextOf<'_>,
         root: &Path,
         disk: &mut Disk,
+        wanted: &mut Vec<(FileId, String)>,
     ) -> Option<Self> {
         let held = held_stamp(graph);
         let listing = match disk.listings.get(root) {
@@ -971,24 +1083,83 @@ impl World {
         // In path order: the world is the same whatever order the walk met them.
         let mut files: Vec<(&PathBuf, &Kind)> = listing.files.iter().collect();
         files.sort_unstable_by_key(|(path, _)| *path);
+        // The configs read, whose imports are configs too; the TypeScript configs read, whose
+        // `extends` are read too; the project's package names (a config importing one imports
+        // a project file).
+        let mut configs: Vec<(PathBuf, Arc<Part>)> = Vec::new();
+        let mut typescript: Vec<(PathBuf, Arc<Part>)> = Vec::new();
+        let mut own: FxHashSet<String> = FxHashSet::default();
+        let mut gathered = Gathered {
+            world: &mut world,
+            specifiers: &mut specifiers,
+            aliases: &mut aliases,
+            watched: &mut watched,
+        };
         for (path, &kind) in files {
             solid_kernel::work::tick();
+            let mut kind = kind;
             if kind == Kind::Code
-                && path
+                && let Some(file) = path
                     .to_str()
-                    .is_some_and(|path| graph.file(&crate::resolve::normalize_path(path)).is_some())
+                    .and_then(|path| graph.file(&crate::resolve::normalize_path(path)))
             {
-                continue;
+                // A graph file: its facts are read below; a bundler's driver is read as a
+                // config too.
+                if !drives(graph, facts, file) {
+                    continue;
+                }
+                kind = Kind::Config;
             }
             let part = disk.part(path, kind, texts)?;
-            world.globs.extend(part.globs.iter().cloned());
-            specifiers.extend(part.loaded.iter().cloned());
-            world.globals.extend(part.globals.iter().cloned());
-            aliases.extend(part.aliases.iter().cloned());
-            if let Some(index) = &part.watched {
-                watched.push(index.clone());
+            gathered.add(&part);
+            own.extend(part.package.iter().cloned());
+            if kind == Kind::Code && part.driver {
+                kind = Kind::Config;
+                let config = disk.part(path, kind, texts)?;
+                gathered.add(&config);
+                configs.push((path.clone(), config));
+            } else if kind == Kind::Config {
+                configs.push((path.clone(), part));
+            } else if !part.extends.is_empty() {
+                typescript.push((path.clone(), part));
             }
         }
+        // Every file a config imports, at any depth, is read as a config: a `mergeConfig` base,
+        // an alias table. One the walk cannot place opens the world.
+        let mut seen: FxHashSet<PathBuf> = configs.iter().map(|(path, _)| path.clone()).collect();
+        while let Some((from, part)) = configs.pop() {
+            for specifier in &part.imports {
+                solid_kernel::work::tick();
+                for (path, kind) in config_import(&from, specifier, &listing, root, &own)? {
+                    if !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    let part = disk.part(&path, kind, texts)?;
+                    gathered.add(&part);
+                    if kind == Kind::Config {
+                        configs.push((path, part));
+                    }
+                }
+            }
+        }
+        // Each TypeScript config's `extends` chain: its `paths` are aliases, its text watched.
+        while let Some((from, part)) = typescript.pop() {
+            for extended in &part.extends {
+                solid_kernel::work::tick();
+                for path in extended_config(&from, extended) {
+                    if listing.files.get(&path) == Some(&Kind::Manifest)
+                        || !seen.insert(path.clone())
+                    {
+                        continue;
+                    }
+                    let part = disk.part(&path, Kind::Extends, texts)?;
+                    gathered.add(&part);
+                    typescript.push((path, part));
+                }
+            }
+        }
+        // The deferred imports worked out before answering.
+        let mut deferred_left: Vec<(FileId, String)> = Vec::new();
         let mut indexes: FxHashMap<usize, (Arc<FileFacts>, Arc<Index>)> = FxHashMap::default();
         for file in graph.files() {
             solid_kernel::work::tick();
@@ -1053,6 +1224,10 @@ impl World {
             // walk reads like any other; one elsewhere may import anything: the world is open.
             let deferred: FxHashSet<*const crate::scan::ImportRecord> =
                 graph.deferred(file).map(std::ptr::from_ref).collect();
+            // A package's module: its bare imports name packages (no `paths` there).
+            let package_module = graph
+                .path(file)
+                .is_some_and(|path| path.split('/').any(|part| part == "node_modules"));
             let unloaded: FxHashMap<*const crate::scan::ImportRecord, &str> = graph
                 .unloaded(file)
                 .map(|(record, answer)| (std::ptr::from_ref(record), answer))
@@ -1062,6 +1237,10 @@ impl World {
                     continue;
                 }
                 let key = std::ptr::from_ref(record);
+                if deferred.contains(&key) && !package_module {
+                    deferred_left.push((file, record.specifier.clone()));
+                    continue;
+                }
                 if target == Target::Unresolved && !deferred.contains(&key) {
                     let &answer = unloaded.get(&key)?;
                     let package = Path::new(answer)
@@ -1100,6 +1279,10 @@ impl World {
             }
         }
         disk.indexes = indexes;
+        if !deferred_left.is_empty() {
+            wanted.extend(deferred_left);
+            return None;
+        }
         if !unexplained.iter().all(|specifier| {
             aliases
                 .iter()
@@ -1177,6 +1360,147 @@ impl World {
             })
             && !own.is_some_and(|own| self.packages.contains(own))
     }
+}
+
+/// What the walk gathers of the parts it reads.
+struct Gathered<'w> {
+    world: &'w mut World,
+    specifiers: &'w mut FxHashSet<String>,
+    aliases: &'w mut Vec<String>,
+    watched: &'w mut Vec<Arc<Index>>,
+}
+
+impl Gathered<'_> {
+    fn add(&mut self, part: &Part) {
+        self.world.globs.extend(part.globs.iter().cloned());
+        self.specifiers.extend(part.loaded.iter().cloned());
+        self.world.globals.extend(part.globals.iter().cloned());
+        self.aliases.extend(part.aliases.iter().cloned());
+        if let Some(index) = &part.watched {
+            self.watched.push(index.clone());
+        }
+    }
+}
+
+/// Whether the graph's `file` names a bundler's package as a value (an import, a `require`): a
+/// driver, read as a config.
+fn drives<R: Resolver>(graph: &ModuleGraph<R>, facts: FactsOf<'_>, file: FileId) -> bool {
+    graph.imports(file).any(|(record, _)| {
+        record.kind != ImportKind::TypeOnly && crate::foreign_config::is_bundler(&record.specifier)
+    }) || facts(file).is_some_and(|found| {
+        found
+            .loads
+            .loaded
+            .iter()
+            .any(|specifier| crate::foreign_config::is_bundler(specifier))
+    })
+}
+
+/// `path` with its `.` and `..` segments worked out as written.
+fn clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// The code extensions a config's import may leave out.
+const CODE_EXTENSIONS: [&str; 8] = ["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
+
+/// The files a config at `from` imports as `specifier` (each as the kind it is read as: code is
+/// a config), every file a bundler or Node may pick; `None` when the walk cannot place it (no
+/// such file, one outside the repository or of another kind, a specifier no package can have,
+/// the project's own package). A package's module adds nothing.
+fn config_import(
+    from: &Path,
+    specifier: &str,
+    listing: &Listing,
+    root: &Path,
+    own: &FxHashSet<String>,
+) -> Option<Vec<(PathBuf, Kind)>> {
+    if !(specifier.starts_with('.') || specifier.starts_with('/')) {
+        let package = package_name(specifier);
+        return (valid_package_name(package) && !own.contains(package)).then(Vec::new);
+    }
+    let written = specifier.split('?').next().unwrap_or(specifier);
+    let base = if written.starts_with('/') {
+        clean(Path::new(written))
+    } else {
+        clean(&from.parent()?.join(written))
+    };
+    let mut candidates = vec![base.clone()];
+    let text = base.to_str()?;
+    for extension in CODE_EXTENSIONS.iter().chain(&["json"]) {
+        candidates.push(PathBuf::from(format!("{text}.{extension}")));
+        candidates.push(base.join(format!("index.{extension}")));
+    }
+    // TypeScript's: `./base.js` names `./base.ts`.
+    for (written, typed) in [("js", "ts"), ("jsx", "tsx"), ("mjs", "mts"), ("cjs", "cts")] {
+        if let Some(stem) = text.strip_suffix(&format!(".{written}")) {
+            candidates.push(PathBuf::from(format!("{stem}.{typed}")));
+        }
+    }
+    let mut found = Vec::new();
+    for candidate in candidates {
+        match listing.files.get(&candidate) {
+            Some(Kind::Code | Kind::Config) => found.push((candidate, Kind::Config)),
+            // Read already, as a whole text.
+            Some(_) => found.push((candidate, Kind::Data)),
+            None if candidate.is_file() => {
+                if !candidate.starts_with(root)
+                    || !candidate
+                        .extension()
+                        .is_some_and(|extension| extension == "json")
+                {
+                    return None;
+                }
+                if !candidate
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules")
+                {
+                    found.push((candidate, Kind::Data));
+                }
+            }
+            None => {}
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+/// The files a TypeScript config at `from` may extend as `extended`: a path (with `.json`
+/// added), or a package's config under a `node_modules` above.
+fn extended_config(from: &Path, extended: &str) -> Vec<PathBuf> {
+    let Some(directory) = from.parent() else {
+        return Vec::new();
+    };
+    let bases: Vec<PathBuf> = if extended.starts_with('.') || extended.starts_with('/') {
+        vec![clean(&directory.join(extended))]
+    } else {
+        directory
+            .ancestors()
+            .map(|above| above.join("node_modules").join(extended))
+            .collect()
+    };
+    let mut found = Vec::new();
+    for base in bases {
+        let mut candidates = vec![base.clone(), base.join("tsconfig.json")];
+        if let Some(text) = base.to_str() {
+            candidates.push(PathBuf::from(format!("{text}.json")));
+        }
+        found.extend(
+            candidates
+                .into_iter()
+                .filter(|candidate| candidate.is_file()),
+        );
+    }
+    found
 }
 
 /// The names `scoping`'s program reads as values with no binding, sorted.
@@ -2913,7 +3237,11 @@ fn free_bindings(
         }
         for symbol in std::mem::take(&mut bindings.mocks) {
             let mut tags: FxHashSet<&str> = FxHashSet::default();
-            let held = uses.held(symbol, &mut tags, 0) && tags.len() <= 1;
+            // An exported mock (`export const f = vi.fn()`): an importer the file never sees
+            // may set its implementation (ATTACKS.md: exported bindings, every export form).
+            let held = !uses.exported.contains(&symbol)
+                && uses.held(symbol, &mut tags, 0)
+                && tags.len() <= 1;
             if !held {
                 bindings.found.insert(symbol, Free2::No);
             }
@@ -2944,7 +3272,8 @@ struct MockUses<'s> {
     members: FxHashMap<ReferenceId, (String, oxc_span::Span)>,
     /// The static members that are an assertion's argument.
     expected: FxHashSet<oxc_span::Span>,
-    /// The functions the module exports (another module may call them).
+    /// The functions and variables the module exports (another module may call them, or set
+    /// a mock's implementation).
     exported: FxHashSet<SymbolId>,
 }
 

@@ -1121,14 +1121,33 @@ impl<R: Resolver> Project<R> {
                     waiting.insert((importer, specifier));
                 }
             }
-            if deferred.is_empty() {
+            // The deferred imports the cross-module props fact's walk found left
+            // (`crate::foreign_props`): a bare specifier may name a project file (`paths`,
+            // `baseUrl`, a self-reference), so they are worked out before its answer stands.
+            // Only worked out: what they name is loaded only if a question steps through it.
+            let mut props: Vec<(FileId, String)> = self
+                .foreign_props
+                .take_wanted()
+                .into_iter()
+                .filter(|(importer, specifier)| {
+                    self.graph.path(*importer).is_some()
+                        && self
+                            .graph
+                            .deferred(*importer)
+                            .any(|record| record.specifier == *specifier)
+                })
+                .collect();
+            if deferred.is_empty() && props.is_empty() {
                 break;
             }
             deferred.sort_unstable();
             deferred.dedup();
+            props.extend(deferred.iter().cloned());
+            props.sort_unstable();
+            props.dedup();
             // One change for the round (the resolver works them out ahead, in parallel), so one
             // dirty walk: n imports a question needs cost n resolutions, not n walks.
-            let change = self.graph.resolve_deferred_many(&deferred);
+            let change = self.graph.resolve_deferred_many(&props);
             updates.push(self.propagate(change));
             // Their answers may now name modules to load.
             waiting.extend(deferred);
@@ -2390,6 +2409,17 @@ impl<R: Resolver> Project<R> {
             .filter_map(|&root| self.graph.path(root))
             .filter(|path| crate::foreign_props::reads_as_text(path))
             .collect();
+        // Any held file's text the walk read (a config's import, a driver): read again.
+        {
+            let roots: Vec<&str> = change
+                .roots
+                .iter()
+                .filter_map(|&root| self.graph.path(root))
+                .collect();
+            let roots: Vec<String> = roots.into_iter().map(str::to_owned).collect();
+            let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+            self.foreign_props.texts_changed(&roots);
+        }
         if configs.is_empty() {
             self.foreign_props.reset();
         } else {
