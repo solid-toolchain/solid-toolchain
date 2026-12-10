@@ -2582,12 +2582,23 @@ fn review_4_value_based_configs_and_pages_keep_the_report() {
             ],
             0,
         ),
+        // Review 9 Q2: a JSON file of no other kind holding a key a resolver reads and naming the
+        // module opens the world, whatever reads it (a tool a `justfile` runs may).
         (
             "release-eslint",
             vec![
                 ("package.json", &release_eslint),
                 ("release.config.mjs", release),
                 ("build-options.json", options),
+            ],
+            1,
+        ),
+        (
+            "release-eslint-other",
+            vec![
+                ("package.json", &release_eslint),
+                ("release.config.mjs", release),
+                ("build-options.json", other_options),
             ],
             0,
         ),
@@ -2795,7 +2806,17 @@ export const Other = () => <Row label={n()} />;
             vec![("packages/a/jest.config.json", mapper)],
             1,
         ),
-        ("p2-data-json", vec![("src/locales/en.json", mapper)], 0),
+        // Review 9 Q2: a JSON file of no other kind holding a key a resolver reads and naming the
+        // module opens the world, whatever reads it (a tool a `justfile` runs may).
+        ("p2-data-json", vec![("src/locales/en.json", mapper)], 1),
+        (
+            "p2-data-json-keyless",
+            vec![(
+                "src/locales/en.json",
+                r#"{ "title": "Row", "row": "src/Row.tsx" }"#,
+            )],
+            0,
+        ),
         ("p2-readme", vec![("README.md", "# Row")], 0),
         ("p2-gitignore", vec![(".gitignore", "dist")], 0),
         ("p2-prettierrc", vec![(".prettierrc", "{}")], 0),
@@ -3046,7 +3067,9 @@ fn review_6_fallback_defaults_keep_the_report() {
         ),
         ("b2-config-nitro", vec![("app.config.mjs", config_nitro)], 0),
         ("b2-preset-file", vec![("jest-preset.json", mapper)], 1),
-        ("b2-preset-unnamed", vec![("test/preset.json", mapper)], 0),
+        // Review 9 Q2: a JSON file of no other kind holding a key a resolver reads and naming the
+        // module opens the world, whatever reads it (a tool a `justfile` runs may).
+        ("b2-preset-unnamed", vec![("test/preset.json", mapper)], 1),
         // B3
         ("b3-babel-src", vec![("other.html", &babel_src)], 1),
         (
@@ -3124,7 +3147,8 @@ fn review_6_fallback_defaults_keep_the_report() {
         (
             "b5/test-results/proj-inert",
             vec![(".github/jest.config.json", mapper)],
-            0,
+            // Review 9 Q2: a mapper naming the module opens the world wherever it is.
+            1,
         ),
     ];
     for (test, files, expected) in cases {
@@ -3283,7 +3307,8 @@ fn review_7_repo_visible_callers_keep_the_report() {
                 ("ci/unit.yml", "unit:\n  script: npm test\n"),
                 options,
             ],
-            0,
+            // Review 9 Q2: the mapper names the module, whatever reads it.
+            1,
         ),
         ("r7-travis", vec![(".travis.yml", travis), options], 1),
         (
@@ -3325,6 +3350,16 @@ fn review_7_repo_visible_callers_keep_the_report() {
         (
             "r7-ci-plain",
             vec![(".gitlab-ci.yml", gitlab_plain), plain_jest, options],
+            // Review 9 Q2: the mapper names the module, whatever reads it.
+            1,
+        ),
+        (
+            "r7-ci-plain-keyless",
+            vec![
+                (".gitlab-ci.yml", gitlab_plain),
+                plain_jest,
+                ("ci/options.json", r#"{ "verbose": true }"#),
+            ],
             0,
         ),
         ("r7-shell", vec![(".gitlab-ci.yml", shell), options], 1),
@@ -3595,10 +3630,9 @@ fn a_page_found_by_its_text_edited_on_disk_moves_the_answer() {
     let ci = fixture.path(".gitlab-ci.yml");
     assert!(solid_project::reads_on_disk(&ci));
     fixture.write(".gitlab-ci.yml", "unit:\n  script: npm test\n");
-    fixture.write(
-        "ci/options.json",
-        r#"{ "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#,
-    );
+    // A config no tool is known to read and that names no module (a mapper naming it opens
+    // the world whatever reads it, review 9 Q2): named by the CI config, it opens.
+    fixture.write("ci/options.json", r#"{ "verbose": true }"#);
     project.disk_changed(&[ci.as_str(), fixture.path("ci/options.json").as_str()]);
     assert_eq!(reports(&project), 0);
     fixture.write(
@@ -4012,10 +4046,9 @@ fn a_shell_script_a_command_runs_edited_on_disk_moves_the_answer() {
             ("src/App.tsx", APP),
             ("package.json", manifest),
             ("scripts/test.sh", "npx jest\n"),
-            (
-                "ci/options.json",
-                r#"{ "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#,
-            ),
+            // Names no module (a mapper naming it opens the world whatever reads it, review 9
+            // Q2): named by the script, it opens.
+            ("ci/options.json", r#"{ "verbose": true }"#),
         ],
     );
     let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
@@ -4029,4 +4062,725 @@ fn a_shell_script_a_command_runs_edited_on_disk_moves_the_answer() {
     fixture.write("scripts/test.sh", "npx jest\n");
     project.disk_changed(&[script.as_str()]);
     assert_eq!(reports(&project), 0, "the edit back is read");
+}
+
+/// Review 9: callers the repository's own toolchain shows keep the report. Each case runs
+/// twice: with review 9's config (`ci/options.json` mapping `ui` to the module, which the
+/// walk now watches wherever it is: Q2's backstop) and with a config naming no module (`{
+/// "verbose": true }`), which opens the world only where a command the walk reads names it (a
+/// named file of no config's kind): the second shows the command reader alone. Arguments after
+/// a script (R1); a quoted command handed to any program (R2); a script the job writes with
+/// `echo` (R3); a one-line Jenkinsfile and `bat` (O1); a Makefile's `include` (O2); flags in a
+/// variable (O3); an extensionless script, a script on a shell's input, an apostrophe in a
+/// heredoc, an unclosed quote (O4); the repository files Q2 names (a `justfile`, a Taskfile, a
+/// compose service, a Dockerfile, a hook, a script's `execSync`).
+#[test]
+fn review_9_repo_visible_callers_keep_the_report() {
+    let mapper = r#"{ "rootDir": "..", "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#;
+    let quiet = r#"{ "verbose": true }"#;
+    let manifest = |test: &str| {
+        format!(
+            r#"{{ "name": "app", "private": true, "type": "module", "scripts": {{ "test": {} }} }}"#,
+            serde_json::Value::String(test.to_owned())
+        )
+    };
+    let workflow = |run: &str| {
+        format!(
+            "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {run}\n"
+        )
+    };
+    let forwards = "#!/bin/sh\nset -e\nnpx jest \"$@\"\n";
+    let plain = "#!/bin/sh\nnpx jest\n";
+    let config_script = "#!/bin/sh\nset -e\nnpx jest --config ci/options.json\n";
+    // Each case: its name, its files (but the config), and the reports with each config.
+    type Case9 = (&'static str, Vec<(&'static str, String)>, usize, usize);
+    let s = |text: &str| text.to_owned();
+    let cases: Vec<Case9> = vec![
+        // R1: the flags after a script are read as the command's.
+        (
+            "r9-args-sh",
+            vec![
+                (
+                    "package.json",
+                    manifest("sh scripts/jest.sh --config ci/options.json"),
+                ),
+                ("scripts/jest.sh", s(forwards)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-args-dot",
+            vec![
+                (
+                    "package.json",
+                    manifest("./scripts/jest.sh --config ci/options.json"),
+                ),
+                ("scripts/jest.sh", s(forwards)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-args-ci",
+            vec![
+                (
+                    ".github/workflows/ci.yml",
+                    workflow("bash scripts/jest.sh --config ci/options.json"),
+                ),
+                ("scripts/jest.sh", s(forwards)),
+            ],
+            1,
+            1,
+        ),
+        // The flag alone decides: the script forwards nothing.
+        (
+            "r9-args-plain-script",
+            vec![
+                (
+                    "package.json",
+                    manifest("sh scripts/jest.sh --config ci/options.json"),
+                ),
+                ("scripts/jest.sh", s(plain)),
+            ],
+            1,
+            1,
+        ),
+        // A script forwarding its caller's arguments to a tool: what they are is not known.
+        (
+            "r9-forwarded",
+            vec![
+                ("package.json", manifest("sh scripts/jest.sh")),
+                ("scripts/jest.sh", s(forwards)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-args-control",
+            vec![
+                ("package.json", manifest("sh scripts/jest.sh --ci")),
+                ("scripts/jest.sh", s(plain)),
+            ],
+            1,
+            0,
+        ),
+        // R2: a quoted command handed to a program the walk does not model.
+        (
+            "r9-nodemon",
+            vec![(
+                "package.json",
+                manifest("nodemon --exec \"jest --config ci/options.json\""),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-cross-env-shell",
+            vec![(
+                "package.json",
+                manifest("cross-env-shell NODE_ENV=test \"jest --config ci/options.json\""),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-firebase",
+            vec![(
+                "package.json",
+                manifest("firebase emulators:exec \"jest --config ci/options.json\""),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-quoted-control",
+            vec![("package.json", manifest("nodemon --exec \"jest --ci\""))],
+            1,
+            0,
+        ),
+        // Prose in a quoted word reads as no command (a `git` message, an `echo`).
+        (
+            "r9-quoted-prose",
+            vec![(
+                "package.json",
+                manifest(
+                    "echo \"Using $NODE_ENV for the build\" && git commit -m \"see docs/setup and run it\"",
+                ),
+            )],
+            1,
+            0,
+        ),
+        // R3: a script the job writes with `echo` is read from that text; one it copies from a
+        // text the walk does not read opens.
+        (
+            "r9-echo-written",
+            vec![(
+                ".github/workflows/ci.yml",
+                s(
+                    "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \"npx jest --config ci/options.json\" > run.sh\n          sh run.sh\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-echo-unquoted-written",
+            vec![(
+                ".gitlab-ci.yml",
+                s(
+                    "test:\n  script:\n    - echo npx jest --config ci/options.json > t.sh\n    - sh t.sh\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-gitlab-echo-written",
+            vec![(
+                ".gitlab-ci.yml",
+                s(
+                    "test:\n  script:\n    - echo \"npx jest --config ci/options.json\" > t.sh\n    - sh t.sh\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-heredoc-written",
+            vec![(
+                ".github/workflows/ci.yml",
+                s(
+                    "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat > run.sh <<EOF\n          npx jest --config ci/options.json\n          EOF\n          sh run.sh\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-copied-written",
+            vec![
+                (
+                    ".gitlab-ci.yml",
+                    s("test:\n  script:\n    - cp scripts/unit.sh run.sh\n    - sh run.sh\n"),
+                ),
+                ("scripts/unit.sh", s(plain)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-echo-written-control",
+            vec![(
+                ".gitlab-ci.yml",
+                s("test:\n  script:\n    - echo \"npx jest --ci\" > t.sh\n    - sh t.sh\n"),
+            )],
+            1,
+            0,
+        ),
+        // O1: a one-line Jenkinsfile; Jenkins' `bat` step.
+        (
+            "r9-jenkins-one-line",
+            vec![(
+                "Jenkinsfile",
+                s(
+                    "stages { stage('test') { steps { sh 'npx jest --config ci/options.json' } } }\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-jenkins-bat",
+            vec![(
+                "Jenkinsfile",
+                s(
+                    "pipeline {\n  agent any\n  stages {\n    stage('t') {\n      steps {\n        bat 'npx jest --config ci/options.json'\n      }\n    }\n  }\n}\n",
+                ),
+            )],
+            1,
+            1,
+        ),
+        (
+            "r9-jenkins-one-line-control",
+            vec![(
+                "Jenkinsfile",
+                s("stages { stage('test') { steps { sh 'npm ci' } } }\n"),
+            )],
+            1,
+            0,
+        ),
+        // O2: a Makefile's `include`.
+        (
+            "r9-make-include-prerequisite",
+            vec![
+                ("package.json", manifest("make test")),
+                ("Makefile", s("include ci.mk\n\n.PHONY: test\ntest: unit\n")),
+                ("ci.mk", s("unit:\n\tnpx jest --config ci/options.json\n")),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-make-include-recipe",
+            vec![
+                ("package.json", manifest("make test")),
+                ("Makefile", s(".PHONY: test\ntest:\n\ninclude ci.mk\n")),
+                ("ci.mk", s("test:\n\tnpx jest --config ci/options.json\n")),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-make-include-missing",
+            vec![
+                ("package.json", manifest("make test")),
+                ("Makefile", s("-include local.mk\ntest:\n\tnpx jest\n")),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-make-include-control",
+            vec![
+                ("package.json", manifest("make test")),
+                ("Makefile", s("include ci.mk\n\n.PHONY: test\ntest: unit\n")),
+                ("ci.mk", s("unit:\n\tnpx jest --ci\n")),
+            ],
+            1,
+            0,
+        ),
+        // O3: flags in a variable.
+        (
+            "r9-make-variable-flags",
+            vec![
+                ("package.json", manifest("make test")),
+                (
+                    "Makefile",
+                    s("JEST_FLAGS = --config ci/options.json\n\ntest:\n\tnpx jest $(JEST_FLAGS)\n"),
+                ),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-script-variable-flags",
+            vec![
+                ("package.json", manifest("sh scripts/test.sh")),
+                (
+                    "scripts/test.sh",
+                    s("#!/bin/sh\nARGS=\"--config ci/options.json\"\nnpx jest $ARGS\n"),
+                ),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-variable-control",
+            vec![
+                ("package.json", manifest("sh scripts/test.sh")),
+                (
+                    "scripts/test.sh",
+                    s(
+                        "#!/bin/sh\necho \"$HOME\" $PATH\nfor f in $FILES; do echo $f; done\nnpx jest --ci\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-runner-variable-flags",
+            vec![(
+                ".github/workflows/ci.yml",
+                workflow("pnpm exec vitest run $VITEST_ARGS"),
+            )],
+            1,
+            1,
+        ),
+        // Corpus lessons: a variable among a runtime's script's arguments, or a PowerShell
+        // step's, hands no JavaScript tool a flag.
+        (
+            "r9-script-arguments-control",
+            vec![(
+                ".github/workflows/ci.yml",
+                workflow(
+                    "node scripts/admin.mjs stats \"$([ \"$mode\" = apply ] && echo --apply)\"",
+                ),
+            )],
+            1,
+            0,
+        ),
+        (
+            "r9-powershell-control",
+            vec![(
+                ".github/workflows/ci.yml",
+                s(
+                    "on: push\njobs:\n  t:\n    runs-on: windows-latest\n    steps:\n      - shell: pwsh\n        run: |\n          $sdk = Join-Path $env:RUNNER_TEMP 'sdk'\n          if (-not (Test-Path $sdk)) { Expand-Archive -Path $zip -DestinationPath $sdk -Force }\n          \"$sdk\\Bin\" >> $env:GITHUB_PATH\n          \"SDK=$sdk\" >> $env:GITHUB_ENV\n",
+                ),
+            )],
+            1,
+            0,
+        ),
+        // O4: scripts the reader did not see, and text it could not split.
+        (
+            "r9-script-extensionless",
+            vec![
+                ("package.json", manifest("script/test")),
+                ("script/test", s(config_script)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-sh-stdin",
+            vec![
+                ("package.json", manifest("sh < scripts/test.sh")),
+                ("scripts/test.sh", s(config_script)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-sh-pipe",
+            vec![
+                ("package.json", manifest("cat scripts/test.sh | sh")),
+                ("scripts/test.sh", s(plain)),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-heredoc-apostrophe",
+            vec![
+                ("package.json", manifest("sh scripts/test.sh")),
+                (
+                    "scripts/test.sh",
+                    s(
+                        "#!/bin/sh\ncat <<EOF\nRunning the unit tests. Don't close the terminal.\nEOF\nnpx jest --config ci/options.json\n",
+                    ),
+                ),
+            ],
+            1,
+            1,
+        ),
+        (
+            "r9-heredoc-apostrophe-control",
+            vec![
+                ("package.json", manifest("sh scripts/test.sh")),
+                (
+                    "scripts/test.sh",
+                    s(
+                        "#!/bin/sh\ncat <<EOF\nRunning the unit tests. Don't close the terminal.\nEOF\nnpx jest --ci\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-unclosed-quote",
+            vec![("package.json", manifest("jest --ci 'ci/options.json"))],
+            1,
+            1,
+        ),
+        (
+            "r9-extensionless-missing-control",
+            vec![("package.json", manifest("bin/missing --ci"))],
+            1,
+            0,
+        ),
+        (
+            "r9-node-shebang",
+            vec![
+                ("package.json", manifest("bin/test")),
+                ("bin/test", s("#!/usr/bin/env node\nconsole.log(1);\n")),
+            ],
+            1,
+            1,
+        ),
+        // Q2: the repository files that run a tool with the config (the config naming the
+        // module opens the world, whatever reads it).
+        (
+            "r9-justfile",
+            vec![
+                ("package.json", manifest("just test")),
+                (
+                    "justfile",
+                    s("test:\n    npx jest --config ci/options.json\n"),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-taskfile",
+            vec![
+                ("package.json", manifest("task test")),
+                (
+                    "Taskfile.yml",
+                    s(
+                        "version: '3'\ntasks:\n  test:\n    cmds:\n      - npx jest --config ci/options.json\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-compose",
+            vec![
+                ("package.json", manifest("docker compose run --rm test")),
+                (
+                    "compose.yaml",
+                    s(
+                        "services:\n  test:\n    image: node:22\n    command: npx jest --config ci/options.json\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-dockerfile",
+            vec![
+                (".github/workflows/ci.yml", workflow("docker build .")),
+                (
+                    "Dockerfile",
+                    s(
+                        "FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npx jest --config ci/options.json\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-husky",
+            vec![
+                ("package.json", manifest("echo ok")),
+                (".husky/pre-push", s("npx jest --config ci/options.json\n")),
+            ],
+            1,
+            0,
+        ),
+        (
+            "r9-node-exec",
+            vec![
+                ("package.json", manifest("node scripts/test.mjs")),
+                (
+                    "scripts/test.mjs",
+                    s(
+                        "import { execSync } from 'node:child_process';\nexecSync('npx jest --config ci/options.json', { stdio: 'inherit' });\n",
+                    ),
+                ),
+            ],
+            1,
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, files, with_mapper, with_quiet) in &cases {
+        for (config, expected, tag) in [
+            (mapper, *with_mapper, "mapper"),
+            (quiet, *with_quiet, "quiet"),
+        ] {
+            let mut all: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(path, text)| (*path, text.as_str()))
+                .collect();
+            all.push(("ci/options.json", config));
+            let found = reports_with(&format!("{test}-{tag}"), &all);
+            if found != expected {
+                wrong.push(format!("{test} ({tag}): {found}, not {expected}"));
+            }
+        }
+    }
+    // Q2's backstop: a config naming the module through a capture or a wildcard inside a name
+    // opens; a JSON with no key a resolver reads, or whose wildcard is a whole segment, does
+    // not.
+    let justfile = [
+        ("package.json", manifest("just test")),
+        (
+            "justfile",
+            s("test:\n    npx jest --config ci/options.json\n"),
+        ),
+    ];
+    for (test, config, expected) in [
+        (
+            "r9-capture",
+            r#"{ "moduleNameMapper": { "^ui-(o)$": "<rootDir>/src/R$1w.tsx" } }"#,
+            1,
+        ),
+        (
+            "r9-wildcard-in-name",
+            r#"{ "compilerOptions": { "paths": { "ui-*": ["src/R*w.tsx"] } } }"#,
+            1,
+        ),
+        (
+            "r9-wildcard-segment",
+            r#"{ "compilerOptions": { "paths": { "~/*": ["./lib/*"] } }, "moduleNameMapper": { "^@/(.*)$": "<rootDir>/lib/$1" } }"#,
+            0,
+        ),
+        ("r9-keyless", r#"{ "rows": ["Row", "src/Row.tsx"] }"#, 0),
+        // A resolver's key nested in data is no tool's option.
+        (
+            "r9-nested-key",
+            r#"{ "items": [{ "preset": "Row", "paths": ["src/Row.tsx"] }] }"#,
+            0,
+        ),
+        (
+            "r9-top-level-key",
+            r#"{ "paths": { "ui": ["src/Row.tsx"] }, "items": [] }"#,
+            1,
+        ),
+    ] {
+        let mut all: Vec<(&str, &str)> = justfile
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        all.push(("ci/options.json", config));
+        let found = reports_with(test, &all);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 9 O5: a module a page loads that imports, at any depth, a module inserting HTML
+/// (the page's data block spells a dynamic import), or that writes a frame's `srcdoc`, keeps
+/// the report; whether the graph holds the modules or not.
+#[test]
+fn review_9_page_modules_are_read_with_their_imports() {
+    let template = "<script type=\"application/json\" id=\"tpl\">{\"html\": \"<button onclick=\\\"Promise.all([import('/src/'+'R'+'ow.tsx'), import('solid-js')])\\\">go</button>\"}</script>";
+    let page = format!(
+        "<div id=\"app\"></div><iframe id=\"f\"></iframe>\n{template}\n<script type=\"module\" src=\"/src/boot.js\"></script>\n"
+    );
+    let inline_srcdoc = format!(
+        "<div id=\"app\"></div><iframe id=\"f\"></iframe>\n{template}\n<script type=\"module\">document.getElementById('f').srcdoc = JSON.parse(document.getElementById('tpl').textContent).html;</script>\n"
+    );
+    let boot_imports = "import { put } from './dom.js';\nput(JSON.parse(document.getElementById('tpl').textContent).html);\n";
+    let dom_inserts =
+        "export function put(html) { document.body.insertAdjacentHTML('beforeend', html); }\n";
+    let dom_plain = "export function put(html) { console.log(html.length); }\n";
+    let boot_srcdoc = "document.getElementById('f').srcdoc = JSON.parse(document.getElementById('tpl').textContent).html;\n";
+    let boot_deep = "import './a.js';\n";
+    let a = "import { put } from './dom';\nput(JSON.parse(document.getElementById('tpl').textContent).html);\n";
+    let held_only = ["src/Row.tsx", "src/App.tsx"];
+    let cases: Vec<Case> = vec![
+        (
+            "r9-page-transitive",
+            vec![
+                ("index.html", &page),
+                ("src/boot.js", boot_imports),
+                ("src/dom.js", dom_inserts),
+            ],
+            1,
+        ),
+        (
+            "r9-page-deeper",
+            vec![
+                ("index.html", &page),
+                ("src/boot.js", boot_deep),
+                ("src/a.js", a),
+                ("src/dom.js", dom_inserts),
+            ],
+            1,
+        ),
+        (
+            "r9-page-transitive-control",
+            vec![
+                ("index.html", &page),
+                ("src/boot.js", boot_imports),
+                ("src/dom.js", dom_plain),
+            ],
+            0,
+        ),
+        (
+            "r9-page-srcdoc",
+            vec![("index.html", &page), ("src/boot.js", boot_srcdoc)],
+            1,
+        ),
+        (
+            "r9-page-srcdoc-inline",
+            vec![("index.html", &inline_srcdoc)],
+            1,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, files, expected) in &cases {
+        for held in [None, Some(&held_only[..])] {
+            let found = if held.is_none() {
+                reports_with(test, files)
+            } else {
+                row_reports(&format!("{test}-disk"), files, held)
+            };
+            if found != *expected {
+                wrong.push(format!(
+                    "{test} (held {}): {found}, not {expected}",
+                    held.is_none()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 9 R4, R5: a page whose `<script` comes after its first 8 KiB, created or edited in
+/// place, and a `Makefile` (or a file it includes) edited in place under a run with no `-f`,
+/// move the answer as a cold run does (on a case-insensitive file system `make` reads
+/// `makefile` first, the event names `Makefile`).
+#[test]
+fn review_9_late_pages_and_makefiles_edited_on_disk_move_the_answer() {
+    let header = format!("{{{{!-- {} --}}}}\n", "x".repeat(9000));
+    let page = format!(
+        "{header}<div id=\"app\"></div>\n<script type=\"module\">\nimport {{ Row }} from '/src/Row.tsx';\nconsole.log(Row);\n</script>\n"
+    );
+    let manifest = r#"{ "name": "app", "private": true, "type": "module", "scripts": { "test": "make test" } }"#;
+    let fixture = Fixture::new(
+        "r9-watch",
+        &[
+            ("src/Row.tsx", ROW),
+            ("src/App.tsx", APP),
+            ("package.json", manifest),
+            ("Makefile", "include ci.mk\ntest:\n\tnpx jest\n"),
+            ("ci.mk", "unit:\n\tnpx jest\n"),
+            ("ci/options.json", r#"{ "verbose": true }"#),
+            ("public/late.page", "plain text\n"),
+        ],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    let reports = |project: &Project<Relative>| fixture.reported(project, "src/Row.tsx").len();
+    assert_eq!(reports(&project), 0);
+    // R4: edited in place from plain text, then back; created.
+    let late = fixture.path("public/late.page");
+    fixture.write("public/late.page", &page);
+    project.disk_changed(&[late.as_str()]);
+    assert_eq!(reports(&project), 1, "the late page's edit is read");
+    fixture.write("public/late.page", "plain text\n");
+    project.disk_changed(&[late.as_str()]);
+    assert_eq!(reports(&project), 0, "the edit back is read");
+    let created = fixture.path("public/new.page");
+    fixture.write("public/new.page", &page);
+    project.disk_changed(&[created.as_str()]);
+    assert_eq!(reports(&project), 1, "the late page created is read");
+    std::fs::remove_file(&created).unwrap();
+    project.disk_changed(&[created.as_str()]);
+    assert_eq!(reports(&project), 0);
+    // R5: the Makefile edited (named as the directory spells it), then the file it includes.
+    let makefile = fixture.path("Makefile");
+    fixture.write(
+        "Makefile",
+        "include ci.mk\ntest:\n\tnpx jest --config ci/options.json\n",
+    );
+    project.disk_changed(&[makefile.as_str()]);
+    assert_eq!(reports(&project), 1, "the Makefile's edit is read");
+    fixture.write("Makefile", "include ci.mk\ntest: unit\n");
+    project.disk_changed(&[makefile.as_str()]);
+    assert_eq!(reports(&project), 0, "the edit back is read");
+    let included = fixture.path("ci.mk");
+    fixture.write("ci.mk", "unit:\n\tnpx jest --config ci/options.json\n");
+    project.disk_changed(&[included.as_str()]);
+    assert_eq!(reports(&project), 1, "the included file's edit is read");
 }

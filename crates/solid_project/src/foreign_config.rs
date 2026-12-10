@@ -1860,33 +1860,51 @@ pub(crate) struct Commands {
     /// Jest presets named by a package's name (`--preset team-jest`) ([`ConfigRead::presets`]).
     pub(crate) presets: Vec<String>,
     /// The shell scripts its commands run (`sh scripts/test.sh`, `bash x.sh`, `./x.sh`,
-    /// `source x.sh`): each is read as commands too (review 8 Q1), and one found nowhere opens
-    /// the world.
+    /// `source x.sh`, `sh < x.sh`): each is read as commands too (review 8 Q1), and one found
+    /// nowhere opens the world.
     pub(crate) scripts: Vec<String>,
+    /// The files its commands may run as scripts, read when found and passed over when not: a
+    /// program named by a relative path holding a `/` and no extension (`script/test`, review 9
+    /// O4), and a script a command read from a quoted word or a heredoc names (that word may be
+    /// prose: [`read_commands`]'s `speculative`).
+    pub(crate) maybe_scripts: Vec<String>,
     /// The `make` runs of its commands: each target's recipe (and its prerequisites') is read
     /// as commands too (review 8 Q1).
     pub(crate) makes: Vec<Make>,
     /// The directories its commands change to (`cd X`, literal), as written.
     pub(crate) directories: Vec<String>,
-    /// The files its commands write (`cat > run.sh <<EOF`, `tee x.sh`), as written: a script
-    /// one of them runs is the text written there, which the walk reads where it is written.
+    /// The files its commands write whose text the walk reads where it is written (a heredoc's
+    /// body, `echo`'s and `printf`'s quoted words: `cat > run.sh <<EOF`, `echo "…" > run.sh`), as
+    /// written: a script one of them runs is that text, read already.
     pub(crate) written: Vec<String>,
+    /// The files its commands write from text the walk does not read (`cp`, `cat a > b`, `tee`
+    /// fed by a pipe, `curl … > x.sh`), as written: a script one of them runs opens the world
+    /// (review 9 R3).
+    pub(crate) written_opaque: Vec<String>,
     /// A config handed inline (`--config '{"rootDir": …}'`), or a resolution option of Jest's
     /// given on its command line (`--moduleNameMapper`, `--modulePaths`, `--moduleDirectories`,
     /// `--resolver`, `--transform`): not read, so the world is open.
     pub(crate) inline: bool,
     /// A file named where the walk cannot work out its path (a shell or CI variable in it or in
-    /// the directory it is written from, a `cd` to one): the world is open (review 8 B5).
+    /// the directory it is written from, a `cd` to one), a tool's argument that a variable may
+    /// split into flags (`npx jest $ARGS`, `"$@"`, `$(JEST_FLAGS)`, review 9 O3), a shell that
+    /// reads its commands from its input (`cat x.sh | sh`, review 9 O4), or a text the walk
+    /// cannot split as a shell does (an unclosed quote or `$(`): the world is open (review 8 B5).
     pub(crate) unknown: bool,
+    /// The commands are a `package.json`'s scripts: any program may be a package's binary
+    /// (`node_modules/.bin` is on their `PATH`), so a JavaScript tool's ([`Word::split`]).
+    pub(crate) package_scripts: bool,
 }
 
 /// One `make` run ([`Commands::makes`]): its directory (`-C`) and makefile (`-f`), as written,
-/// and the targets it is asked for (none: the default goal).
+/// and the targets it is asked for (none: the default goal). `speculative`: named by a quoted
+/// word or a heredoc ([`read_commands`]), so a directory with no makefile is passed over.
 #[derive(Default, Debug, PartialEq, Eq, Clone)]
 pub(crate) struct Make {
     pub(crate) directory: String,
     pub(crate) file: Option<String>,
     pub(crate) targets: Vec<String>,
+    pub(crate) speculative: bool,
 }
 
 /// The files a `package.json`'s scripts hand their tools ([`command_targets`] of each script).
@@ -1901,6 +1919,7 @@ pub(crate) fn manifest_named_configs(text: &str) -> Commands {
     else {
         return commands;
     };
+    commands.package_scripts = true;
     for script in scripts.values().filter_map(serde_json::Value::as_str) {
         command_targets(script, &mut commands);
     }
@@ -1909,19 +1928,52 @@ pub(crate) fn manifest_named_configs(text: &str) -> Commands {
 
 /// One word of a shell command once the shell has removed its quotes and escapes; `dynamic`
 /// when an expansion (`$X`, `${X}`, `$(…)`, a backquote; GitHub's `${{ … }}`) is part of it,
-/// so the shell, not the text, decides what it is.
+/// so the shell, not the text, decides what it is; `split` when the shell may make it several
+/// words or a flag (an expansion outside quotes at its start: `$ARGS`, `$(JEST_FLAGS)`; the
+/// caller's arguments anywhere: `"$@"`, `"$*"`, `"$1"`).
 #[derive(Debug, Clone, Default)]
 struct Word {
     text: String,
     dynamic: bool,
+    split: bool,
+}
+
+/// One command of a shell text ([`shell_commands`]): its words, the depth of the subshells
+/// (`( … )`) it runs in, and whether it is a line of a heredoc's body (`speculative`: text a
+/// command reads, which may be a script or prose).
+struct Command {
+    words: Vec<Word>,
+    depth: usize,
+    speculative: bool,
+}
+
+/// A heredoc a line opens (`<<EOF`, `<<-'EOF'`): the line that ends it, and whether its lines'
+/// leading tabs are removed (`<<-`).
+#[derive(Clone, Debug)]
+struct Heredoc {
+    delimiter: String,
+    tabs: bool,
+}
+
+/// A shell text split into commands ([`shell_commands`]); `broken` when a quote, a `$(`, a
+/// `${` or a backquote is left open at its end (the text is not split as the shell splits
+/// it); `heredocs`: the heredocs opened whose body the text does not hold (a CI line's: the
+/// lines below are the body).
+#[derive(Default)]
+struct Shell {
+    commands: Vec<Command>,
+    broken: bool,
+    heredocs: Vec<Heredoc>,
 }
 
 /// `text` read as a POSIX shell reads it: commands (split at `;`, `&`, `|`, a newline, `(`
 /// and `)` outside quotes) of words (split at white space outside quotes), quotes and
 /// backslashes removed, `#` comments out, each with the depth of the subshells (`( … )`) it
-/// runs in. An unclosed quote runs to the end.
-fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
-    let mut commands: Vec<(Vec<Word>, usize)> = Vec::new();
+/// runs in. A heredoc's body is not split with the rest (an apostrophe there is no quote,
+/// review 9 O4): each of its lines is a command of its own, read as `speculative`; the
+/// operator stays as a word (`<<`, its delimiter removed), so the command shows it takes one.
+fn shell_commands(text: &str) -> Shell {
+    let mut shell = Shell::default();
     let mut depth = 0usize;
     let mut words: Vec<Word> = Vec::new();
     let mut word = Word::default();
@@ -1933,23 +1985,48 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
         }
         *started = false;
     }
+    fn end_command(
+        commands: &mut Vec<Command>,
+        words: &mut Vec<Word>,
+        word: &mut Word,
+        started: &mut bool,
+        depth: usize,
+    ) {
+        end_word(words, word, started);
+        if !words.is_empty() {
+            commands.push(Command {
+                words: std::mem::take(words),
+                depth,
+                speculative: false,
+            });
+        }
+    }
+    // The positional and special parameters that hold the caller's arguments.
+    let caller = |next: Option<&char>| matches!(next, Some('@' | '*' | '0'..='9'));
     while let Some(c) = chars.next() {
         solid_kernel::work::tick();
         match c {
             '\'' => {
                 started = true;
+                let mut closed = false;
                 for next in chars.by_ref() {
                     if next == '\'' {
+                        closed = true;
                         break;
                     }
                     word.text.push(next);
                 }
+                shell.broken |= !closed;
             }
             '"' => {
                 started = true;
+                let mut closed = false;
                 while let Some(next) = chars.next() {
                     match next {
-                        '"' => break,
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
                         '\\' => match chars.peek() {
                             Some('"' | '\\' | '$' | '`') => word.text.extend(chars.next()),
                             Some('\n') => {
@@ -1959,11 +2036,20 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
                         },
                         '$' | '`' => {
                             word.dynamic = true;
+                            let peeked = chars.peek().copied();
+                            word.split |= next == '$'
+                                && (caller(peeked.as_ref())
+                                    || (peeked == Some('{') && {
+                                        let mut ahead = chars.clone();
+                                        ahead.next();
+                                        caller(ahead.peek())
+                                    }));
                             word.text.push(next);
                         }
                         _ => word.text.push(next),
                     }
                 }
+                shell.broken |= !closed;
             }
             '\\' => match chars.next() {
                 Some('\n') | None => {}
@@ -1973,6 +2059,8 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
                 }
             },
             '$' => {
+                // An expansion starting the word (no literal text before it) may split it.
+                word.split |= word.text.is_empty() || caller(chars.peek());
                 started = true;
                 word.dynamic = true;
                 word.text.push(c);
@@ -1980,6 +2068,7 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
                 if let Some(&open @ ('(' | '{')) = chars.peek() {
                     let close = if open == '(' { ')' } else { '}' };
                     let mut depth = 0usize;
+                    let mut closed = false;
                     for next in chars.by_ref() {
                         word.text.push(next);
                         if next == open {
@@ -1987,43 +2076,107 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
                         } else if next == close {
                             depth -= 1;
                             if depth == 0 {
+                                closed = true;
                                 break;
                             }
                         }
                     }
+                    shell.broken |= !closed;
                 }
             }
             '`' => {
+                word.split |= word.text.is_empty();
                 started = true;
                 word.dynamic = true;
                 word.text.push(c);
+                let mut closed = false;
                 for next in chars.by_ref() {
                     word.text.push(next);
                     if next == '`' {
+                        closed = true;
                         break;
                     }
                 }
+                shell.broken |= !closed;
             }
             '#' if !started => {
+                let mut newline = false;
                 for next in chars.by_ref() {
                     if next == '\n' {
+                        newline = true;
                         break;
                     }
                 }
-                end_word(&mut words, &mut word, &mut started);
-                if !words.is_empty() {
-                    commands.push((std::mem::take(&mut words), depth));
+                end_command(
+                    &mut shell.commands,
+                    &mut words,
+                    &mut word,
+                    &mut started,
+                    depth,
+                );
+                if newline {
+                    read_heredocs(&mut chars, &mut shell, depth);
                 }
             }
-            '\n' | ';' | '&' | '|' | '(' | ')' => {
-                end_word(&mut words, &mut word, &mut started);
-                if !words.is_empty() {
-                    commands.push((std::mem::take(&mut words), depth));
+            // A heredoc (`<<EOF`, `<<-EOF`, `<< 'EOF'`), not a here-string (`<<<`).
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                if chars.peek() == Some(&'<') {
+                    chars.next();
+                    end_word(&mut words, &mut word, &mut started);
+                    words.push(Word {
+                        text: "<<<".to_owned(),
+                        ..Word::default()
+                    });
+                    continue;
                 }
+                end_word(&mut words, &mut word, &mut started);
+                let tabs = chars.peek() == Some(&'-');
+                if tabs {
+                    chars.next();
+                }
+                while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+                    chars.next();
+                }
+                let mut delimiter = String::new();
+                while let Some(&next) = chars.peek() {
+                    if next.is_whitespace()
+                        || matches!(next, ';' | '&' | '|' | '(' | ')' | '<' | '>')
+                    {
+                        break;
+                    }
+                    chars.next();
+                    if next == '\'' || next == '"' {
+                        for quoted in chars.by_ref() {
+                            if quoted == next {
+                                break;
+                            }
+                            delimiter.push(quoted);
+                        }
+                    } else if next != '\\' {
+                        delimiter.push(next);
+                    }
+                }
+                words.push(Word {
+                    text: "<<".to_owned(),
+                    ..Word::default()
+                });
+                shell.heredocs.push(Heredoc { delimiter, tabs });
+            }
+            '\n' | ';' | '&' | '|' | '(' | ')' => {
+                end_command(
+                    &mut shell.commands,
+                    &mut words,
+                    &mut word,
+                    &mut started,
+                    depth,
+                );
                 if c == '(' {
                     depth += 1;
                 } else if c == ')' {
                     depth = depth.saturating_sub(1);
+                } else if c == '\n' {
+                    read_heredocs(&mut chars, &mut shell, depth);
                 }
             }
             c if c.is_whitespace() => end_word(&mut words, &mut word, &mut started),
@@ -2033,28 +2186,98 @@ fn shell_commands(text: &str) -> Vec<(Vec<Word>, usize)> {
             }
         }
     }
-    end_word(&mut words, &mut word, &mut started);
-    if !words.is_empty() {
-        commands.push((words, depth));
+    end_command(
+        &mut shell.commands,
+        &mut words,
+        &mut word,
+        &mut started,
+        depth,
+    );
+    shell
+}
+
+/// The bodies of the heredocs `shell` has open, read from `chars` (just after a line's end):
+/// each line up to its delimiter is a command of its own ([`heredoc_line`]); a body the text
+/// ends inside runs to its end.
+fn read_heredocs(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    shell: &mut Shell,
+    depth: usize,
+) {
+    while !shell.heredocs.is_empty() {
+        let heredoc = shell.heredocs.remove(0);
+        let mut line = String::new();
+        loop {
+            solid_kernel::work::tick();
+            let next = chars.next();
+            if next.is_some_and(|c| c != '\n') {
+                line.extend(next);
+                continue;
+            }
+            let body = if heredoc.tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line.as_str()
+            };
+            if body == heredoc.delimiter {
+                break;
+            }
+            heredoc_line(body, &mut shell.commands, depth);
+            line.clear();
+            if next.is_none() {
+                return;
+            }
+        }
     }
-    commands
+}
+
+/// A heredoc's body line read as commands of their own, `speculative` ([`shell_commands`]): a
+/// quote it leaves open closes at its end.
+fn heredoc_line(line: &str, commands: &mut Vec<Command>, depth: usize) {
+    for mut command in shell_commands(line).commands {
+        command.depth += depth;
+        command.speculative = true;
+        commands.push(command);
+    }
 }
 
 /// The commands of `text` ([`shell_commands`]) read in turn from `cwd`: a `cd` in a subshell
-/// (`(cd x && …)`) moves no command after it.
-fn read_commands(text: &str, cwd: &mut Cwd, out: &mut Commands, depth: usize) {
+/// (`(cd x && …)`) moves no command after it. `speculative`: the text is a quoted word a
+/// program the walk does not model is handed, or a heredoc's body (`nodemon --exec "jest -c
+/// x"`, `echo "…" > run.sh`, Jenkins' `bat '…'`, review 9 R2), which may be a command or prose:
+/// what it names is read, but only a JavaScript tool's command ([`NESTED_STARTS`]) is known to
+/// run, so only one makes what it cannot work out unknown. The heredocs the text opens and does
+/// not close are returned (a CI line's).
+fn read_commands(
+    text: &str,
+    cwd: &mut Cwd,
+    out: &mut Commands,
+    depth: usize,
+    speculative: bool,
+) -> Vec<Heredoc> {
+    let shell = shell_commands(text);
+    if shell.broken && !speculative {
+        out.unknown = true;
+    }
     let mut stack: Vec<Cwd> = vec![cwd.clone()];
-    for (words, nested) in shell_commands(text) {
-        stack.truncate(nested + 1);
-        while stack.len() < nested + 1 {
+    for command in shell.commands {
+        stack.truncate(command.depth + 1);
+        while stack.len() < command.depth + 1 {
             let top = stack.last().cloned().unwrap_or(Cwd::Known(String::new()));
             stack.push(top);
         }
         if let Some(here) = stack.last_mut() {
-            command_words(&words, here, out, depth);
+            command_words(
+                &command.words,
+                here,
+                out,
+                depth,
+                speculative || command.speculative,
+            );
         }
     }
     *cwd = stack.swap_remove(0);
+    shell.heredocs
 }
 
 /// The directory commands run in, as written from where they start: known (`""` there), or
@@ -2099,15 +2322,18 @@ impl Cwd {
 /// never read ([`INERT_PREFIXES`]) is passed over; one whose program builds no JavaScript
 /// ([`OTHER_PROGRAMS`]: `docker run`, `ssh`) is read from the first JavaScript tool or shell it
 /// runs (`docker run … node:22 npx jest --config x`, review 8 B6). A shell's `-c` command, a
-/// runner's quoted commands (`concurrently "jest -c x"`) are read as commands; a shell script
-/// and a `make` run are named to be read in turn.
+/// runner's quoted commands (`concurrently "jest -c x"`) are read as commands, and so is any
+/// quoted word holding white space, whatever the program (review 9 R2); a shell script and a
+/// `make` run are named to be read in turn, with the flags after a script read as the
+/// command's (review 9 R1).
 pub(crate) fn command_targets(script: &str, out: &mut Commands) {
-    read_commands(script, &mut Cwd::Known(String::new()), out, 0);
+    read_commands(script, &mut Cwd::Known(String::new()), out, 0, false);
 }
 
 /// The programs that start a JavaScript tool's command inside another program's
 /// ([`OTHER_PROGRAMS`]: a container's, a remote shell's): its runners, runtimes, shells and
-/// the JavaScript tools that take a config.
+/// the JavaScript tools that take a config. In a [`read_commands`] `speculative` text, only
+/// these are known to run.
 const NESTED_STARTS: &[&str] = &[
     "npx",
     "pnpm",
@@ -2152,6 +2378,20 @@ const NESTED_STARTS: &[&str] = &[
 /// the words after the image are a command ([`NESTED_STARTS`]).
 const CONTAINERS: [&str; 4] = ["docker", "podman", "kubectl", "nerdctl"];
 
+/// The shell's builtins, keywords and the system's text and file tools: none runs a
+/// JavaScript tool, so an argument a variable may split (`echo $X`, `for f in $FILES`) hands
+/// no tool a flag ([`Word::split`]).
+const SPLIT_SAFE: &[&str] = &[
+    "echo", "printf", "export", "unset", "set", "test", "[", "[[", "rm", "cp", "mv", "mkdir",
+    "rmdir", "ls", "cat", "touch", "chmod", "chown", "ln", "sleep", "exit", "return", "shift",
+    "true", "false", ":", "read", "local", "declare", "readonly", "typeset", "trap", "wait",
+    "kill", "grep", "egrep", "fgrep", "sed", "awk", "head", "tail", "sort", "uniq", "tr", "cut",
+    "wc", "date", "basename", "dirname", "realpath", "readlink", "pwd", "tee", "mktemp", "jq",
+    "yq", "base64", "openssl", "gpg", "id", "whoami", "uname", "hostname", "stat", "file", "du",
+    "df", "diff", "cmp", "printenv", "envsubst", "seq", "which", "type", "ulimit", "umask", "popd",
+    "for", "case", "select", "in", "esac", "fi", "done",
+];
+
 /// A word's program name: a package's version (`@tauri-apps/cli@2`) aside; a scoped package by
 /// its full name, a path by its last segment.
 fn program_name(word: &str) -> &str {
@@ -2179,49 +2419,43 @@ fn script_path(word: &str) -> bool {
         || ((word.starts_with("./") || word.starts_with("../")) && !name.contains('.'))
 }
 
+/// Whether `word` (a command's program) may name a script by a relative path with no `./`
+/// and no extension (`script/test`, `bin/ci`: "scripts to rule them all", review 9 O4): read
+/// when the file is there ([`Commands::maybe_scripts`]).
+fn maybe_script_path(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    word.contains('/')
+        && !word.starts_with(['/', '@', '-', '<', '>', '~'])
+        && !word.contains("node_modules")
+        && !word.contains(':')
+        && !word.contains('=')
+        && !name.is_empty()
+        && !name.contains('.')
+}
+
 /// One command's words ([`command_targets`]), run from `cwd` (moved by a `cd`); `depth` bounds
-/// the commands read inside others.
-fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize) {
+/// the commands read inside others; `speculative` ([`read_commands`]).
+fn command_words(
+    words: &[Word],
+    cwd: &mut Cwd,
+    out: &mut Commands,
+    depth: usize,
+    speculative: bool,
+) {
     if words.is_empty() || depth > 8 {
         return;
     }
-    // The files a redirection or `tee` writes.
-    let mut tee = false;
-    for (index, word) in words.iter().enumerate() {
-        let target = if word.text.ends_with('>')
-            && word.text.trim_start_matches(['1', '2', '&']).len() <= 2
-        {
-            words.get(index + 1)
-        } else if tee && !word.text.starts_with('-') {
-            Some(word)
-        } else {
-            None
-        };
-        tee |= word.text == "tee";
-        if let Some(target) = target
-            && !target.dynamic
-            && let Some(written) = cwd.join(&target.text)
-        {
-            out.written.push(written);
-        }
-        if let Some(glued) = word
-            .text
-            .strip_prefix(">>")
-            .or_else(|| word.text.strip_prefix('>'))
-            && !glued.is_empty()
-            && !word.dynamic
-            && let Some(written) = cwd.join(glued)
-        {
-            out.written.push(written);
-        }
-    }
     // Runners (`npx`, `pnpm exec`, `cross-env`), their flags (and the values of the ones that
-    // take one: `pnpm -C tools`, `npx -p pkg`) and variable assignments come before the
-    // program; a runner's directory flag moves where this command runs.
+    // take one: `pnpm -C tools`, `npx -p pkg`), variable assignments and the shell's keywords
+    // (`then`, `do`) come before the program; a runner's directory flag moves where this
+    // command runs.
     let mut here = cwd.clone();
     let mut at = 0;
+    // A JavaScript runner (`npx`, `pnpm exec`, `yarn`) runs the program: a package's binary.
+    let mut runner = false;
     while let Some(word) = words.get(at) {
         let text = word.text.as_str();
+        runner |= matches!(text, "npx" | "pnpm" | "yarn" | "npm" | "bunx" | "dlx");
         let assignment = text.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
@@ -2244,6 +2478,17 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                     | "nohup"
                     | "sudo"
                     | "xvfb-run"
+                    | "command"
+                    | "builtin"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "elif"
+                    | "do"
+                    | "while"
+                    | "until"
+                    | "!"
+                    | "{"
                     | "--"
             )
         {
@@ -2270,6 +2515,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                     Some(value) => here.moved(Some(&Word {
                         text: value.to_owned(),
                         dynamic: word.dynamic,
+                        split: false,
                     })),
                     None => here.moved(words.get(at + 1)),
                 };
@@ -2284,6 +2530,66 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
     };
     let program = program_name(&first.text);
     let rest = &words[at + 1..];
+    // Only a JavaScript tool's command is known to run in a speculative text.
+    let strict = !speculative || NESTED_STARTS.contains(&program);
+    // The files a redirection or `tee` writes: from a heredoc's body or `echo`'s and `printf`'s
+    // words (read as commands below), the text the walk reads; from anything else, not.
+    let transparent =
+        words.iter().any(|word| word.text == "<<") || matches!(program, "echo" | "printf");
+    let mut tee = false;
+    let mut redirected = false;
+    for (index, word) in words.iter().enumerate() {
+        let target = if word.text.ends_with('>')
+            && word.text.trim_start_matches(['1', '2', '&']).len() <= 2
+        {
+            words.get(index + 1)
+        } else if tee && !word.text.starts_with('-') {
+            Some(word)
+        } else {
+            None
+        };
+        tee |= word.text == "tee";
+        let glued = word
+            .text
+            .strip_prefix(">>")
+            .or_else(|| word.text.strip_prefix('>'))
+            .filter(|glued| !glued.is_empty() && !word.dynamic);
+        let written = target
+            .filter(|target| !target.dynamic)
+            .and_then(|target| cwd.join(&target.text))
+            .into_iter()
+            .chain(glued.and_then(|glued| cwd.join(glued)));
+        for written in written {
+            redirected = true;
+            if transparent {
+                out.written.push(written);
+            } else {
+                out.written_opaque.push(written);
+            }
+        }
+    }
+    // What `echo` and `printf` write to a file is its words (`echo npx jest -c x > run.sh`):
+    // read as a command, speculative (review 9 R3).
+    if redirected && matches!(program, "echo" | "printf") {
+        let mut text = String::new();
+        let mut skip = false;
+        for word in rest {
+            if std::mem::take(&mut skip) {
+                continue;
+            }
+            if word.text.starts_with(['>', '1', '2', '&']) && word.text.contains('>') {
+                skip = word.text.ends_with('>');
+                continue;
+            }
+            text.push_str(&word.text);
+            text.push(' ');
+        }
+        read_commands(&text, &mut here.clone(), out, depth + 1, true);
+    }
+    // A redirection with no program (`X=1 >> "$GITHUB_ENV"`).
+    if program.starts_with(['>', '<']) {
+        return;
+    }
     match program {
         "cd" => {
             *cwd = here.moved(rest.first());
@@ -2298,43 +2604,89 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
             *cwd = here.moved(rest.first());
             return;
         }
-        // A shell: its `-c` command, read as a command (in a subshell); or the script it runs,
-        // or (a Jenkinsfile's `sh 'npx jest …'`) a command written as its one argument.
+        // A shell: its `-c` command, read as a command (in a subshell); or the script it runs
+        // (by its path, or on its input: `sh < x.sh`), or (a Jenkinsfile's `sh 'npx jest …'`)
+        // a command written as its one argument. The words after a script are its arguments,
+        // read as the command's flags (`sh scripts/jest.sh --config x` passes them on, review 9
+        // R1). A shell with neither reads its commands from its input (`cat x.sh | sh`): unknown
+        // (review 9 O4).
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "source" | "." => {
             let mut command = false;
+            let mut options = true;
             let mut skip = false;
-            for word in rest {
+            let mut index = 0;
+            while let Some(word) = rest.get(index) {
+                index += 1;
+                let text = word.text.as_str();
                 if std::mem::take(&mut skip) {
                     continue;
                 }
-                if !command && (word.text.starts_with('-') || word.text.starts_with('+')) {
-                    if word.text.starts_with("--") {
+                if options && (text.starts_with('-') || text.starts_with('+')) {
+                    if text == "--" || text == "-" {
+                        options = false;
+                        continue;
+                    }
+                    if text.starts_with("--") {
                         continue;
                     }
                     // `-o pipefail`: the option's name is the next word.
-                    skip = word.text.ends_with('o');
-                    command |= word.text.starts_with('-') && word.text.contains('c');
+                    skip = text.ends_with('o');
+                    command |= text.starts_with('-') && text.contains('c');
+                    // `-s`: the commands come on its input.
+                    if text.starts_with('-') && text.contains('s') && !command {
+                        break;
+                    }
                     continue;
                 }
-                if word.text.starts_with(['<', '>']) {
+                options = false;
+                // Its input: a file (`< x.sh`, `<x.sh`), a heredoc (its body read as commands
+                // already), a here-string (the next word, a command).
+                if text == "<" || (text.starts_with('<') && !text.starts_with("<<")) {
+                    let file = if text == "<" {
+                        index += 1;
+                        rest.get(index - 1).cloned()
+                    } else {
+                        Some(Word {
+                            text: text[1..].to_owned(),
+                            ..word.clone()
+                        })
+                    };
+                    take_script(file.as_ref(), &here, out, speculative, strict);
                     return;
                 }
-                if command || word.text.contains(char::is_whitespace) {
-                    read_commands(&word.text, &mut here.clone(), out, depth + 1);
-                } else if word.dynamic {
-                    out.unknown = true;
-                } else {
-                    match here.join(&word.text) {
-                        Some(path) => out.scripts.push(path),
-                        None => out.unknown = true,
-                    }
+                if text == "<<" {
+                    return;
                 }
+                if text == "<<<" {
+                    if let Some(input) = rest.get(index) {
+                        read_commands(&input.text, &mut here.clone(), out, depth + 1, speculative);
+                    }
+                    return;
+                }
+                // An output redirection (and its file): not the script.
+                if text.starts_with(['>', '1', '2', '&']) && text.contains('>') {
+                    skip = text.ends_with('>');
+                    continue;
+                }
+                if command || text.contains(char::is_whitespace) {
+                    read_commands(text, &mut here.clone(), out, depth + 1, speculative);
+                    return;
+                }
+                take_script(Some(word), &here, out, speculative, strict);
+                scan_flags("", &rest[index..], &here, out, strict);
                 return;
+            }
+            // No script and no command: its input is the script.
+            if !speculative {
+                out.unknown = true;
             }
             return;
         }
         "make" | "gmake" | "$(MAKE)" | "${MAKE}" => {
-            let mut make = Make::default();
+            let mut make = Make {
+                speculative,
+                ..Make::default()
+            };
             let mut directory = here.clone();
             let mut index = 0;
             while let Some(word) = rest.get(index) {
@@ -2350,6 +2702,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                             Some(value) => Some(Word {
                                 text: value.to_owned(),
                                 dynamic: word.dynamic,
+                                split: false,
                             }),
                             None => {
                                 index += 1;
@@ -2363,6 +2716,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                             Some(value) => Some(Word {
                                 text: value.to_owned(),
                                 dynamic: word.dynamic,
+                                split: false,
                             }),
                             None => {
                                 index += 1;
@@ -2371,7 +2725,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                         };
                         match value {
                             Some(value) if !value.dynamic => make.file = Some(value.text),
-                            _ => out.unknown = true,
+                            _ => out.unknown |= strict,
                         }
                     }
                     // A count after `-j`, `-l` (optional); a file after `-o`, `-W`, `-I`.
@@ -2385,7 +2739,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                     }
                     "-o" | "-W" | "-I" => index += 1,
                     _ if text.starts_with('-') || text.contains('=') => {}
-                    _ if word.dynamic => out.unknown = true,
+                    _ if word.dynamic => out.unknown |= strict,
                     _ => make.targets.push(text.to_owned()),
                 }
             }
@@ -2394,14 +2748,14 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                     make.directory = directory;
                     out.makes.push(make);
                 }
-                Cwd::Unknown => out.unknown = true,
+                Cwd::Unknown => out.unknown |= strict,
             }
             return;
         }
         // Runners of other commands, each given quoted: every argument holding a space is one.
         "concurrently" | "start-server-and-test" | "start-test" | "server-test" => {
             for word in rest.iter().filter(|word| word.text.contains(' ')) {
-                read_commands(&word.text, &mut here.clone(), out, depth + 1);
+                read_commands(&word.text, &mut here.clone(), out, depth + 1, speculative);
             }
             return;
         }
@@ -2409,29 +2763,45 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
         "npm-run-all" | "npm-run-all2" | "run-p" | "run-s" => return,
         _ => {}
     }
+    // Any other program handed a quoted word holding white space may run it as a command
+    // (`nodemon --exec "jest -c x"`, `cross-env-shell "…"`, `firebase emulators:exec "…"`,
+    // `echo "…" > run.sh`, Jenkins' `bat '…'`): read as one, speculative (review 9 R2, R3, O1).
+    for word in rest
+        .iter()
+        .filter(|word| word.text.contains(char::is_whitespace))
+    {
+        read_commands(&word.text, &mut here.clone(), out, depth + 1, true);
+    }
     if first.dynamic {
         // A program a variable names: what it is, and so its flags, are not known.
-        if rest.iter().any(|word| {
-            word.text.starts_with("--config")
-                || word.text == "-c"
-                || word.text.starts_with("--preset")
-                || word.text.starts_with("--project")
-                || word.text.starts_with("--tsconfig")
-        }) {
+        if strict
+            && rest.iter().any(|word| {
+                word.text.starts_with("--config")
+                    || word.text == "-c"
+                    || word.text.starts_with("--preset")
+                    || word.text.starts_with("--project")
+                    || word.text.starts_with("--tsconfig")
+            })
+        {
             out.unknown = true;
         }
         return;
     }
     // A command given as one word (`npx -c 'jest -c x'`): read as one.
     if first.text.contains(char::is_whitespace) {
-        read_commands(&first.text, &mut here.clone(), out, depth + 1);
+        read_commands(&first.text, &mut here.clone(), out, depth + 1, speculative);
         return;
     }
     if script_path(&first.text) {
-        match here.join(&first.text) {
-            Some(path) => out.scripts.push(path),
-            None => out.unknown = true,
+        take_script(Some(first), &here, out, speculative, strict);
+        scan_flags("", rest, &here, out, strict);
+        return;
+    }
+    if maybe_script_path(&first.text) {
+        if let Some(path) = here.join(&first.text) {
+            out.maybe_scripts.push(path);
         }
+        scan_flags("", rest, &here, out, strict);
         return;
     }
     // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`). Only the program counts:
@@ -2449,10 +2819,66 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                 .position(|word| !word.dynamic && NESTED_STARTS.contains(&program_name(&word.text)))
         {
             let mut inner = here.clone();
-            command_words(&rest[start..], &mut inner, out, depth + 1);
+            command_words(&rest[start..], &mut inner, out, depth + 1, speculative);
         }
         return;
     }
+    // An argument a variable may split into flags (`npx jest $ARGS`, `"$@"` in a script its
+    // caller hands `--config x`): what the tool is handed is not known (review 9 O3, R1).
+    // Only a JavaScript tool's (one the walk knows, one a runner runs, any program of a
+    // `package.json`'s scripts); a runtime's words up to its script (the rest are the script's
+    // arguments, which its code reads); a redirection's file is no argument.
+    let javascript = NESTED_STARTS.contains(&program) || runner || out.package_scripts;
+    let runtime = matches!(
+        program,
+        "node" | "tsx" | "ts-node" | "bun" | "deno" | "vite-node" | "nodemon"
+    );
+    let own = if runtime {
+        rest.iter()
+            .position(|word| !word.text.starts_with('-') && !word.split)
+            .unwrap_or(rest.len())
+    } else {
+        rest.len()
+    };
+    let argument = |index: usize| index == 0 || !rest[index - 1].text.ends_with(['>', '<']);
+    if strict
+        && javascript
+        && !SPLIT_SAFE.contains(&program)
+        && rest[..own]
+            .iter()
+            .enumerate()
+            .any(|(index, word)| word.split && argument(index))
+    {
+        out.unknown = true;
+    }
+    scan_flags(program, words, &here, out, strict);
+}
+
+/// A shell script a command runs (`word`, by its path): one found nowhere opens the world;
+/// named by a speculative text ([`read_commands`]), one is read when found. A variable in its
+/// path makes it unknown (`strict`).
+fn take_script(
+    word: Option<&Word>,
+    here: &Cwd,
+    out: &mut Commands,
+    speculative: bool,
+    strict: bool,
+) {
+    match word {
+        Some(word) if !word.dynamic => match here.join(&word.text) {
+            Some(path) if speculative => out.maybe_scripts.push(path),
+            Some(path) => out.scripts.push(path),
+            None => out.unknown |= strict,
+        },
+        _ => out.unknown |= strict,
+    }
+}
+
+/// The flags of a command (`words`, run from `here`) of `program` (`""`: a script, whose
+/// flags may be any tool's) that hand a tool a config, a preload or a TypeScript config
+/// ([`Commands`]). Not `strict` (a speculative text's program the walk does not know to run): a
+/// value it cannot work out is passed over.
+fn scan_flags(program: &str, words: &[Word], here: &Cwd, out: &mut Commands, strict: bool) {
     // A runtime's preload flags; a TypeScript compiler's project flag.
     let runtime = matches!(
         program,
@@ -2501,7 +2927,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
     };
     let mut take = |flag: Flag, value: Option<&Word>| {
         if flag == Flag::Resolution {
-            out.inline = true;
+            out.inline |= strict;
             return;
         }
         let Some(value) = value else {
@@ -2533,7 +2959,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                 return;
             }
             Flag::Config if text.starts_with('{') => {
-                out.inline = true;
+                out.inline |= strict;
                 return;
             }
             Flag::Preset if !value.dynamic && !preset_is_path(text) => {
@@ -2544,7 +2970,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
         }
         let written = if value.dynamic { None } else { here.join(text) };
         let Some(written) = written else {
-            out.unknown = true;
+            out.unknown |= strict;
             return;
         };
         match flag {
@@ -2570,6 +2996,7 @@ fn command_words(words: &[Word], cwd: &mut Cwd, out: &mut Commands, depth: usize
                 Some(&Word {
                     text: value.to_owned(),
                     dynamic: word.dynamic,
+                    split: false,
                 }),
             );
         }
@@ -2596,6 +3023,9 @@ pub(crate) fn script_read(text: &str) -> Option<Commands> {
 pub(crate) struct Makefile {
     /// Each rule: its targets, prerequisites and recipe lines, in order.
     rules: Vec<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// Each `include`, `-include` or `sinclude` line: the number of rules before it, and the
+    /// files it names, as written (review 9 O2).
+    includes: Vec<(usize, Vec<String>)>,
 }
 
 impl Makefile {
@@ -2637,6 +3067,15 @@ impl Makefile {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
+            let mut words = trimmed.split_whitespace();
+            if matches!(words.next(), Some("include" | "-include" | "sinclude")) {
+                let files: Vec<String> = words
+                    .take_while(|word| !word.starts_with('#'))
+                    .map(str::to_owned)
+                    .collect();
+                makefile.includes.push((makefile.rules.len(), files));
+                continue;
+            }
             let Some((targets, rest)) = trimmed.split_once(':') else {
                 continue;
             };
@@ -2659,6 +3098,36 @@ impl Makefile {
             ));
         }
         Some(makefile)
+    }
+
+    /// The files its `include` lines name, as written ([`Makefile::includes`]).
+    pub(crate) fn included(&self) -> impl Iterator<Item = &str> {
+        self.includes
+            .iter()
+            .flat_map(|(_, files)| files.iter().map(String::as_str))
+    }
+
+    /// This Makefile with each `include` line's files' rules (`included`, in the order of
+    /// [`Makefile::included`], each with its own includes spliced already) where the line is,
+    /// as `make` reads them.
+    pub(crate) fn spliced(&self, included: &[std::sync::Arc<Makefile>]) -> Makefile {
+        let mut rules = Vec::new();
+        let mut files = included.iter();
+        let mut next = 0;
+        for (at, named) in &self.includes {
+            rules.extend(self.rules[next..*at].iter().cloned());
+            next = *at;
+            for _ in named {
+                if let Some(file) = files.next() {
+                    rules.extend(file.rules.iter().cloned());
+                }
+            }
+        }
+        rules.extend(self.rules[next..].iter().cloned());
+        Makefile {
+            rules,
+            includes: Vec::new(),
+        }
     }
 
     /// The recipe lines a run asking for `targets` executes (none asked: the first rule's
@@ -2786,6 +3255,9 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
     // list item under `include:` is an include.
     let mut block: (usize, String) = (0, String::new());
     let mut pending = String::new();
+    // The heredocs a command line opened: the lines below, up to each one's delimiter, are its
+    // body, read speculatively (an apostrophe there is no quote, review 9 O4).
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     for line in text.lines() {
         solid_kernel::work::tick();
         let indent = line.len() - line.trim_start().len();
@@ -2794,6 +3266,21 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
                 continue;
             }
             prose = None;
+        }
+        if let Some(open) = heredocs.first() {
+            let body = line.trim();
+            if body == open.delimiter {
+                heredocs.remove(0);
+            } else {
+                read_commands(
+                    body,
+                    &mut Cwd::Known(String::new()),
+                    &mut read.commands,
+                    0,
+                    true,
+                );
+            }
+            continue;
         }
         let mut rest = line.trim();
         let item = rest.starts_with("- ") || rest == "-";
@@ -2880,7 +3367,9 @@ pub(crate) fn ci_read(text: &str) -> Option<CiRead> {
             continue;
         }
         let command = std::mem::take(&mut pending);
-        last_named = ci_command(&command, &mut read, &mut unknown_directory);
+        let opened;
+        (last_named, opened) = ci_command(&command, &mut read, &mut unknown_directory);
+        heredocs.extend(opened);
     }
     let command = std::mem::take(&mut pending);
     ci_command(&command, &mut read, &mut unknown_directory);
@@ -2929,17 +3418,23 @@ fn named_count(commands: &Commands) -> usize {
     commands.configs.len()
         + commands.tsconfigs.len()
         + commands.scripts.len()
+        + commands.maybe_scripts.len()
         + commands.makes.len()
 }
 
 /// One CI command line read into `read` ([`ci_read`]): the directories its `cd`s change to are
 /// directories a later line's paths may be written from; a `cd` to an unknown directory makes
-/// them unknown.
-fn ci_command(command: &str, read: &mut CiRead, unknown_directory: &mut bool) -> bool {
+/// them unknown. Whether it names a file, and the heredocs it opens (their bodies are the lines
+/// below).
+fn ci_command(
+    command: &str,
+    read: &mut CiRead,
+    unknown_directory: &mut bool,
+) -> (bool, Vec<Heredoc>) {
     let before = read.commands.directories.len();
     let named = named_count(&read.commands);
     let mut cwd = Cwd::Known(String::new());
-    read_commands(command, &mut cwd, &mut read.commands, 0);
+    let heredocs = read_commands(command, &mut cwd, &mut read.commands, 0, false);
     let names = named_count(&read.commands) > named;
     // A file named after a job moved to a directory the walk cannot work out may be anywhere.
     if *unknown_directory && names {
@@ -2950,7 +3445,7 @@ fn ci_command(command: &str, read: &mut CiRead, unknown_directory: &mut bool) ->
     }
     read.directories
         .extend(read.commands.directories.drain(before..));
-    names
+    (names, heredocs)
 }
 
 /// The alias keys and path patterns a manifest declares: `compilerOptions.paths` (a

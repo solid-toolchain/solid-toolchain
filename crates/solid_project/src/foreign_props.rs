@@ -662,8 +662,15 @@ enum Kind {
     /// A Makefile a `make` run reads: its recipes are read as commands
     /// ([`crate::foreign_config::Makefile`], review 8 Q1); its text is watched.
     Make,
-    /// A module a page loads, read for the HTML it may insert ([`Part::inserts`], review 8 B8).
+    /// A module a page loads, or one it imports at any depth, read for the HTML it may insert
+    /// ([`Part::inserts_html`], review 8 B8, review 9 O5).
     Entry,
+    /// A JSON file of no other kind ([`loose_json`]): a tool any repository command hands it to
+    /// (a `justfile`'s recipe, a Taskfile's, a compose service's, a Dockerfile's, a hook's, a
+    /// script's `execSync`) reads it as its config, so the text of one holding a key a resolver
+    /// reads ([`resolution_keys`]) is watched: a config that maps a specifier to the module names
+    /// it or its directory (review 9 Q2).
+    Loose,
 }
 
 /// What one file the walk reads from disk adds to the world.
@@ -712,6 +719,8 @@ struct Part {
     /// The shell scripts and `make` runs its commands name, as written from where
     /// [`Part::named`]'s are ([`crate::foreign_config::Commands::scripts`], `makes`).
     scripts_run: Vec<String>,
+    /// [`crate::foreign_config::Commands::maybe_scripts`]: read where found.
+    maybe_scripts: Vec<String>,
     makes: Vec<crate::foreign_config::Make>,
     /// A Makefile's rules ([`Kind::Make`]).
     makefile: Option<Arc<crate::foreign_config::Makefile>>,
@@ -724,6 +733,9 @@ struct Part {
     /// family), whose handlers run what the markup spells ([`html_sinks`]).
     writes_html: bool,
     inserts_html: bool,
+    /// A module a page loads the graph does not hold ([`Kind::Entry`]): the specifiers it names,
+    /// whose files it loads in turn (review 9 O5).
+    entry_imports: Vec<String>,
 }
 
 /// A module the graph holds summaries only (no checks), read from disk.
@@ -767,13 +779,27 @@ impl Disk {
     fn changed(&mut self, paths: &[&str]) -> bool {
         let mut moved = false;
         {
-            let paths: FxHashSet<&Path> = paths.iter().map(|path| Path::new(*path)).collect();
+            // Case aside: on a case-insensitive file system (macOS's, Windows') a command's
+            // `makefile` or `Scripts/T.sh` reads the file the event names `Makefile` or
+            // `scripts/t.sh` (review 9 R5). On a case-sensitive one, a part read again too many.
+            let paths: FxHashSet<String> = paths.iter().map(|path| path.to_lowercase()).collect();
+            let hit = |at: &Path| {
+                at.to_str()
+                    .is_none_or(|at| paths.contains(&at.to_lowercase()))
+            };
             let before = self.parts.len();
-            self.parts
-                .retain(|(at, _), _| !paths.contains(at.as_path()));
+            // A JSON file of no other kind that held no key a resolver reads and still holds
+            // none (a table of data edited) moves nothing: its part stays (review 3's LSP cost).
+            self.parts.retain(|(at, kind), part| {
+                !hit(at)
+                    || (*kind == Kind::Loose
+                        && part.as_ref().is_some_and(|part| part.watched.is_none())
+                        && Part::read(at, Kind::Loose, None)
+                            .is_some_and(|part| part.watched.is_none()))
+            });
             moved |= self.parts.len() != before;
             let before = self.probed.len();
-            self.probed.retain(|at| !paths.contains(at.as_path()));
+            self.probed.retain(|at| !hit(at));
             moved |= self.probed.len() != before;
         }
         for &path in paths {
@@ -805,14 +831,15 @@ impl Disk {
                 let kind = std::fs::symlink_metadata(path).ok().map(|m| m.file_type());
                 match kind {
                     // An edit of a file listed, or of one the walk never reads (but a file
-                    // another compiler reads imports from, which opens the world, and a page by
-                    // its text, which the walk now lists: the same test as the walk's, review 7
-                    // B1).
+                    // another compiler reads imports from, which opens the world, a JSON file,
+                    // and a page by its text, which the walk now lists: the same test as the
+                    // walk's, its whole text read, review 7 B1, review 9 R4).
                     Some(kind) if kind.is_file() => {
                         listing.files.contains_key(path)
                             || (Listing::kind(path).is_none()
                                 && !Listing::opens(path, Some(root))
-                                && markup_sniff(path) == Some(false))
+                                && !loose_json(path)
+                                && markup_page(path) == Some(false))
                     }
                     // Gone: nothing listed was there.
                     None => {
@@ -1174,6 +1201,8 @@ impl Listing {
             }
             if let Some(kind) = Listing::kind(&path) {
                 found.files.push((path, kind));
+            } else if loose_json(&path) {
+                found.files.push((path, Kind::Loose));
             } else if markup_page(&path)? {
                 found.files.push((path, Kind::Page));
             }
@@ -1364,38 +1393,6 @@ fn markup_page(path: &Path) -> Option<bool> {
     )
 }
 
-/// [`markup_page`] for a file edited in place (a change event, which a writer such as a test
-/// coverage report may send many times): its first 8 KiB decide, unless they hold markup (a
-/// tag or a comment: an HTML page shows one early), when the whole text is read. A text with
-/// no markup in its first 8 KiB whose `<script` tag comes later is out of what an edit
-/// re-reads (the next cold walk reads it).
-fn markup_sniff(path: &Path) -> Option<bool> {
-    use std::io::Read;
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    if markup_exempt(&name) {
-        return Some(false);
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(8192)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.contains(&0) {
-        return Some(false);
-    }
-    if bytes.len() < 8192 || !holds_markup(&bytes) {
-        return Some(
-            holds_script_tag(&bytes)
-                || (bytes
-                    .windows(5)
-                    .any(|window| window.eq_ignore_ascii_case(b"babel"))
-                    && holds_markup(&bytes)),
-        );
-    }
-    markup_page(path)
-}
-
 /// Whether a file named `lower` (lowercase) is never a page by its text ([`markup_page`]): its
 /// extension is inert ([`INERT_EXTENSIONS`]), a data format's (JSON, YAML, TOML) or a binary
 /// format's.
@@ -1435,6 +1432,7 @@ impl Part {
     /// The part of a listed file (`path`, of `kind`, its text `held` when the project holds
     /// one); `None` when it opens the world.
     fn read(path: &Path, kind: Kind, held: Option<String>) -> Option<Self> {
+        let project_holds = held.is_some();
         let Some(text) = held.or_else(|| std::fs::read_to_string(path).ok()) else {
             // A file the walk cannot read may name the module.
             return None;
@@ -1479,11 +1477,13 @@ impl Part {
                 if commands.inline || commands.unknown {
                     return None;
                 }
+                let (scripts_run, maybe_scripts) = unwritten(&mut commands)?;
                 Some(Part {
                     named: commands.configs,
                     named_tsconfigs: commands.tsconfigs,
                     presets: commands.presets,
-                    scripts_run: unwritten(commands.scripts, &commands.written),
+                    scripts_run,
+                    maybe_scripts,
                     makes: commands.makes,
                     aliases: crate::foreign_config::manifest_aliases(name, &text),
                     extends: if typescript {
@@ -1505,15 +1505,17 @@ impl Part {
                 })
             }
             Kind::Ci => {
-                let read = crate::foreign_config::ci_read(&text)?;
+                let mut read = crate::foreign_config::ci_read(&text)?;
                 if read.commands.inline || read.commands.unknown {
                     return None;
                 }
+                let (scripts_run, maybe_scripts) = unwritten(&mut read.commands)?;
                 Some(Part {
                     named: read.commands.configs,
                     named_tsconfigs: read.commands.tsconfigs,
                     presets: read.commands.presets,
-                    scripts_run: unwritten(read.commands.scripts, &read.commands.written),
+                    scripts_run,
+                    maybe_scripts,
                     makes: read.commands.makes,
                     directories: read.directories,
                     includes: read.includes,
@@ -1523,15 +1525,30 @@ impl Part {
                 })
             }
             Kind::Script => {
-                let commands = crate::foreign_config::script_read(&text)?;
+                // A file run by its path whose first line names no shell (`#!/usr/bin/env
+                // node`, a binary): its code is not read. Open.
+                if let Some(interpreter) =
+                    text.lines().next().and_then(|line| line.strip_prefix("#!"))
+                    && !interpreter
+                        .split(['/', ' ', '\t'])
+                        .any(|word| matches!(word, "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash"))
+                {
+                    return None;
+                }
+                if text.contains('\0') {
+                    return None;
+                }
+                let mut commands = crate::foreign_config::script_read(&text)?;
                 if commands.inline || commands.unknown {
                     return None;
                 }
+                let (scripts_run, maybe_scripts) = unwritten(&mut commands)?;
                 Some(Part {
                     named: commands.configs,
                     named_tsconfigs: commands.tsconfigs,
                     presets: commands.presets,
-                    scripts_run: unwritten(commands.scripts, &commands.written),
+                    scripts_run,
+                    maybe_scripts,
                     makes: commands.makes,
                     watched: Some(Arc::new(Index::of(&text))),
                     ..Part::default()
@@ -1548,9 +1565,34 @@ impl Part {
                     writes_html,
                     inserts_html,
                     page_imports: inserts_html && spells_import(&text),
+                    // A module the graph holds: its imports are the graph's.
+                    entry_imports: if project_holds {
+                        Vec::new()
+                    } else {
+                        specifiers(path.to_str()?, &text)?
+                    },
                     ..Part::default()
                 })
             }
+            Kind::Loose
+                if !name.to_ascii_lowercase().ends_with(".json5") && !resolution_keys(&text) =>
+            {
+                Some(Part::default())
+            }
+            // A capture (`$1`) or a wildcard (`*`) inside a name may build the module's name
+            // from a specifier that does not spell it (`"^ui-(o)$": "<rootDir>/src/R$1w.jsx"`):
+            // no name to watch for. Open.
+            Kind::Loose
+                if (text.contains('*') || text.contains('$'))
+                    && crate::foreign_config::parse_jsonc(&text)
+                        .is_none_or(|value| builds_names(&value)) =>
+            {
+                None
+            }
+            Kind::Loose => Some(Part {
+                watched: Some(Arc::new(json_index(&text)?)),
+                ..Part::default()
+            }),
             Kind::Extends => Some(Part {
                 aliases: crate::foreign_config::manifest_aliases("tsconfig.json", &text),
                 extends: crate::foreign_config::tsconfig_extends(&text),
@@ -1599,14 +1641,165 @@ impl Part {
     }
 }
 
-/// The scripts a text's commands run (`scripts`) but the ones its commands write
-/// (`written`: `cat > run.sh <<EOF`): the text written is the text's own, read with it.
-fn unwritten(scripts: Vec<String>, written: &[String]) -> Vec<String> {
+/// The scripts a text's commands run ([`crate::foreign_config::Commands::scripts`], and the
+/// ones read where found: `maybe_scripts`) but the ones its commands write from a text the walk
+/// reads (`written`: `cat > run.sh <<EOF`, `echo "…" > run.sh`): the text written is the text's
+/// own, read with it. `None` (open) when one runs a file its commands write from a text the walk
+/// does not read (`cp`, `cat a > run.sh`: `written_opaque`, review 9 R3).
+fn unwritten(commands: &mut crate::foreign_config::Commands) -> Option<(Vec<String>, Vec<String>)> {
     let cleaned = |path: &str| clean(Path::new(path));
-    scripts
-        .into_iter()
-        .filter(|script| !written.iter().any(|path| cleaned(path) == cleaned(script)))
-        .collect()
+    let written: Vec<PathBuf> = commands.written.iter().map(|path| cleaned(path)).collect();
+    let opaque: Vec<PathBuf> = commands
+        .written_opaque
+        .iter()
+        .map(|path| cleaned(path))
+        .collect();
+    let keep = |scripts: Vec<String>| -> Option<Vec<String>> {
+        let mut kept = Vec::new();
+        for script in scripts {
+            let at = cleaned(&script);
+            if opaque.contains(&at) {
+                return None;
+            }
+            if !written.contains(&at) {
+                kept.push(script);
+            }
+        }
+        Some(kept)
+    };
+    Some((
+        keep(std::mem::take(&mut commands.scripts))?,
+        keep(std::mem::take(&mut commands.maybe_scripts))?,
+    ))
+}
+
+/// Whether a JSON file of no other kind ([`Kind::Loose`]) is a file a tool may read as its
+/// config whose keys may move a module: one names a key a resolver, a transform or a runner
+/// reads (Jest's `moduleNameMapper`, `roots`, `transform`, `preset`, `projects`, setup files;
+/// TypeScript's `compilerOptions`, `paths`, `extends`; a bundler's `resolve`, `alias`,
+/// `entry`, `plugins`; an import map's `imports`, `scopes`; SWC's `jsc`) as a key of its
+/// top-level object, where each tool reads its options (a JSON5 text: any). A table of data with
+/// none of them there moves no module, whatever tool reads it.
+fn resolution_keys(text: &str) -> bool {
+    const KEYS: [&str; 31] = [
+        "moduleNameMapper",
+        "modulePaths",
+        "moduleDirectories",
+        "roots",
+        "rootDir",
+        "resolver",
+        "transform",
+        "preset",
+        "projects",
+        "setupFiles",
+        "setupFilesAfterEnv",
+        "globalSetup",
+        "globalTeardown",
+        "testEnvironment",
+        "snapshotResolver",
+        "haste",
+        "compilerOptions",
+        "paths",
+        "baseUrl",
+        "extends",
+        "rootDirs",
+        "references",
+        "resolve",
+        "alias",
+        "entry",
+        "plugins",
+        "presets",
+        "imports",
+        "scopes",
+        "jsc",
+        "overrides",
+    ];
+    // One pass: a key of the top-level object (depth 1, a string followed by a `:`); a key
+    // nested deeper is data's (`{ "items": [{ "preset": … }] }`), no tool's option.
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = at + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                if depth == 1
+                    && let Some(key) = bytes.get(start..end)
+                    && KEYS.iter().any(|name| name.as_bytes() == key)
+                    && bytes
+                        .get(end + 1..)
+                        .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
+                        == Some(&b':')
+                {
+                    return true;
+                }
+                at = end;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether a JSON value's strings (not its keys: a mapper's regular expressions) hold a
+/// capture (`$1`) or a wildcard (`*`, `**`) inside a name: one not a whole path segment, or a
+/// segment's stem (`<rootDir>/src/$1`, `../lib/*`, `src/*.ts` spell no name; `R$1w.jsx` does).
+fn builds_names(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => {
+            let bytes = text.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                let width = match bytes[at] {
+                    b'$' if bytes.get(at + 1).is_some_and(u8::is_ascii_digit) => {
+                        1 + bytes[at + 1..]
+                            .iter()
+                            .take_while(|byte| byte.is_ascii_digit())
+                            .count()
+                    }
+                    b'*' => bytes[at..].iter().take_while(|byte| **byte == b'*').count(),
+                    _ => {
+                        at += 1;
+                        continue;
+                    }
+                };
+                let before = at.checked_sub(1).map(|before| bytes[before]);
+                let after = bytes.get(at + width).copied();
+                if !matches!(before, None | Some(b'/' | b'\\'))
+                    || !matches!(after, None | Some(b'/' | b'\\' | b'.'))
+                {
+                    return true;
+                }
+                at += width;
+            }
+            false
+        }
+        serde_json::Value::Array(items) => items.iter().any(builds_names),
+        serde_json::Value::Object(map) => map.values().any(builds_names),
+        _ => false,
+    }
+}
+
+/// Whether the file at `path` (of no other kind) is a JSON file the walk lists as
+/// [`Kind::Loose`]: `.json`, `.jsonc`, `.json5`, but a package manager's lockfile (written by
+/// it, read as no tool's config).
+fn loose_json(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".json") || lower.ends_with(".jsonc") || lower.ends_with(".json5"))
+        && !matches!(
+            lower.as_str(),
+            "package-lock.json" | "npm-shrinkwrap.json" | "bun.lock.json" | "deno.lock"
+        )
 }
 
 /// The [`Index`] of a JSON text the walk watches (a manifest, a TypeScript config, a table a
@@ -2119,17 +2312,128 @@ impl World {
         // page or the module spells a dynamic import once decoded (a data block's handler):
         // the markup's code is not read, so the world is open, as for the page's own script
         // (review 8 B8).
+        // So does a module one of them imports, at any depth within the repository (review 9
+        // O5): the graph's edges for a module it holds, the specifiers read for one it does not
+        // (a relative or root path tried as Vite and Node try it; one no package can have,
+        // which a bundler's alias may map anywhere, opens).
         page_modules.sort_unstable();
         page_modules.dedup();
-        for (path, page_imports) in &page_modules {
-            solid_kernel::work::tick();
-            if !path.is_file() {
-                continue;
+        // Read level by level, each level's unread modules on every core first. A module the
+        // graph holds is followed by its file (no path made per import), one it does not by
+        // its path; a module reached with the page's dynamic import already is not again.
+        let mut visited_files: FxHashSet<(FileId, bool)> = FxHashSet::default();
+        let mut visited_paths: FxHashSet<(PathBuf, bool)> = FxHashSet::default();
+        let mut file_modules: Vec<(FileId, bool)> = Vec::new();
+        let below_root = |at: &Path| {
+            at.starts_with(root)
+                && !at
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules")
+        };
+        while !page_modules.is_empty() || !file_modules.is_empty() {
+            // Each module with the graph's file for it, if it holds it (a file it holds is
+            // there; one it does not is looked for on disk).
+            let mut level: Vec<(PathBuf, bool, Option<FileId>)> = Vec::new();
+            for (path, page_imports) in std::mem::take(&mut page_modules) {
+                solid_kernel::work::tick();
+                if !below_root(&path) {
+                    continue;
+                }
+                if let Some(file) = path
+                    .to_str()
+                    .and_then(|at| graph.file(&crate::resolve::normalize_path(at)))
+                {
+                    file_modules.push((file, page_imports));
+                    continue;
+                }
+                if visited_paths.contains(&(path.clone(), true))
+                    || !visited_paths.insert((path.clone(), page_imports))
+                    || !path.is_file()
+                {
+                    continue;
+                }
+                level.push((path, page_imports, None));
             }
-            let module = disk.part(path, Kind::Entry, texts)?;
-            if module.writes_html || (module.inserts_html && (*page_imports || module.page_imports))
-            {
-                return None;
+            for (file, page_imports) in std::mem::take(&mut file_modules) {
+                solid_kernel::work::tick();
+                if visited_files.contains(&(file, true))
+                    || !visited_files.insert((file, page_imports))
+                {
+                    continue;
+                }
+                let Some(at) = graph.path(file) else {
+                    continue;
+                };
+                let path = PathBuf::from(at);
+                if !below_root(&path) {
+                    continue;
+                }
+                level.push((path, page_imports, Some(file)));
+            }
+            let unread: Vec<(PathBuf, std::sync::Mutex<Option<String>>)> = level
+                .iter()
+                .filter(|(path, ..)| !disk.parts.contains_key(&(path.clone(), Kind::Entry)))
+                .map(|(path, ..)| {
+                    let held = path
+                        .to_str()
+                        .and_then(|at| texts(&crate::resolve::normalize_path(at)));
+                    (path.clone(), held)
+                })
+                .collect::<FxHashMap<_, _>>()
+                .into_iter()
+                .map(|(path, held)| (path, std::sync::Mutex::new(held)))
+                .collect();
+            // Each text taken by the one read of it, not copied.
+            let read = crate::store::parallel_map(&unread, |(path, held)| {
+                let held = held.lock().unwrap().take();
+                solid_kernel::work::counted(|| Part::read(path, Kind::Entry, held).map(Arc::new))
+            });
+            for ((path, _), (units, part)) in unread.into_iter().zip(read) {
+                solid_kernel::work::add(units as usize);
+                disk.parts.insert((path, Kind::Entry), part);
+            }
+            for (path, page_imports, held) in level {
+                let module = disk.part(&path, Kind::Entry, texts)?;
+                if module.writes_html
+                    || (module.inserts_html && (page_imports || module.page_imports))
+                {
+                    return None;
+                }
+                if let Some(file) = held {
+                    for (record, target) in graph.imports(file) {
+                        if record.kind == ImportKind::TypeOnly {
+                            continue;
+                        }
+                        if let Target::File(to) = target {
+                            file_modules.push((to, page_imports));
+                        }
+                    }
+                    continue;
+                }
+                let directory = path.parent().unwrap_or(root);
+                for specifier in &module.entry_imports {
+                    if specifier.starts_with('.') || specifier.starts_with('/') {
+                        for base in page_entries(directory, root, specifier) {
+                            let found = std::iter::once(base.clone())
+                                .chain(
+                                    CODE_EXTENSIONS
+                                        .iter()
+                                        .map(|extension| base.with_extension(extension)),
+                                )
+                                .chain(
+                                    CODE_EXTENSIONS
+                                        .iter()
+                                        .map(|extension| base.join(format!("index.{extension}"))),
+                                )
+                                .find(|candidate| candidate.is_file());
+                            if let Some(found) = found {
+                                page_modules.push((found, page_imports));
+                            }
+                        }
+                    } else if !valid_package_name(package_name(specifier)) {
+                        return None;
+                    }
+                }
             }
         }
         // Each YAML file a CI config includes is read as one (GitLab's `include: local:`, review 7
@@ -2153,29 +2457,19 @@ impl World {
         }
         // Each shell script and Makefile a command runs (`sh scripts/test.sh`, `make test`) is
         // read as commands, run where its caller's run, at any depth: a script or a makefile
-        // found nowhere, or a target with no rule, opens the world (review 8 Q1).
+        // found nowhere, or a target with no rule, opens the world (review 8 Q1). A file a
+        // command may run as a script (`script/test`, one a quoted word or a heredoc names) is
+        // read where found under the root (review 9 O4, R2).
         let mut followed: FxHashSet<(PathBuf, Vec<String>)> = FxHashSet::default();
-        while !targets.scripts.is_empty() || !targets.makes.is_empty() {
+        while !targets.scripts.is_empty()
+            || !targets.maybe_scripts.is_empty()
+            || !targets.makes.is_empty()
+        {
             solid_kernel::work::tick();
-            if let Some((bases, written)) = targets.scripts.pop() {
-                let mut found = false;
-                for base in &bases {
-                    let path = clean(&base.join(&written));
-                    disk.probed.insert(path.clone());
-                    if !path.is_file() {
-                        continue;
-                    }
-                    found = true;
-                    if !followed.insert((path.clone(), Vec::new())) {
-                        continue;
-                    }
-                    let part = disk.part(&path, Kind::Script, texts)?;
-                    gathered.add(&part);
-                    targets.take_from(&part, std::slice::from_ref(base));
-                }
-                if !found {
-                    return None;
-                }
+            let (bases, written, required) = if let Some((bases, written)) = targets.scripts.pop() {
+                (bases, written, true)
+            } else if let Some((bases, written)) = targets.maybe_scripts.pop() {
+                (bases, written, false)
             } else if let Some((bases, make)) = targets.makes.pop() {
                 let mut found = false;
                 for base in &bases {
@@ -2199,9 +2493,8 @@ impl World {
                     if !followed.insert((path.clone(), make.targets.clone())) {
                         continue;
                     }
-                    let part = disk.part(&path, Kind::Make, texts)?;
-                    gathered.add(&part);
-                    let recipes = part.makefile.as_ref()?.recipes(&make.targets)?;
+                    let makefile = makefile_read(disk, &path, &directory, texts, &mut gathered, 0)?;
+                    let recipes = makefile.recipes(&make.targets)?;
                     // Each recipe line runs in its own shell, in the run's directory.
                     for line in recipes {
                         let mut commands = crate::foreign_config::Commands::default();
@@ -2209,20 +2502,43 @@ impl World {
                         if commands.inline || commands.unknown {
                             return None;
                         }
+                        let (scripts_run, maybe_scripts) = unwritten(&mut commands)?;
                         let read = Part {
                             named: commands.configs,
                             named_tsconfigs: commands.tsconfigs,
                             presets: commands.presets,
-                            scripts_run: unwritten(commands.scripts, &commands.written),
+                            scripts_run,
+                            maybe_scripts,
                             makes: commands.makes,
                             ..Part::default()
                         };
                         targets.take_from(&read, std::slice::from_ref(&directory));
                     }
                 }
-                if !found {
+                if !found && !make.speculative {
                     return None;
                 }
+                continue;
+            } else {
+                break;
+            };
+            let mut found = false;
+            for base in &bases {
+                let path = clean(&base.join(&written));
+                disk.probed.insert(path.clone());
+                if (!required && !path.starts_with(root)) || !path.is_file() {
+                    continue;
+                }
+                found = true;
+                if !followed.insert((path.clone(), Vec::new())) {
+                    continue;
+                }
+                let part = disk.part(&path, Kind::Script, texts)?;
+                gathered.add(&part);
+                targets.take_from(&part, std::slice::from_ref(base));
+            }
+            if !found && required {
+                return None;
             }
         }
         // Each file a manifest's script or a CI job hands a tool as its config is a config the
@@ -2608,6 +2924,51 @@ impl World {
     }
 }
 
+/// The Makefile at `path` a `make` run in `directory` reads, its `include` lines' files read
+/// in turn (from `directory`, as `make` reads them) and their rules spliced where each line is
+/// (review 9 O2); each file's text watched (`gathered`). `None` (open) when an included file
+/// is named by a variable or a pattern, or is found nowhere (`make` may build it with a rule).
+fn makefile_read(
+    disk: &mut Disk,
+    path: &Path,
+    directory: &Path,
+    texts: TextOf<'_>,
+    gathered: &mut Gathered<'_>,
+    depth: usize,
+) -> Option<Arc<crate::foreign_config::Makefile>> {
+    let part = disk.part(path, Kind::Make, texts)?;
+    gathered.add(&part);
+    let makefile = part.makefile.clone()?;
+    let names: Vec<String> = makefile.included().map(str::to_owned).collect();
+    if names.is_empty() {
+        return Some(makefile);
+    }
+    if depth > 8 {
+        return None;
+    }
+    let mut included = Vec::new();
+    for name in names {
+        solid_kernel::work::tick();
+        if name.contains(['$', '*', '?', '[', '%']) {
+            return None;
+        }
+        let file = clean(&directory.join(&name));
+        disk.probed.insert(file.clone());
+        if !file.is_file() {
+            return None;
+        }
+        included.push(makefile_read(
+            disk,
+            &file,
+            directory,
+            texts,
+            gathered,
+            depth + 1,
+        )?);
+    }
+    Some(Arc::new(makefile.spliced(&included)))
+}
+
 /// Whether every root is recognised (default-deny): each code file under the root that no
 /// graph file imports, a graph file or not (`candidates`, with the graph's `edges`;
 /// `disk_roots`), and each graph file only such files reach (a cycle no root imports) is one
@@ -2715,6 +3076,8 @@ struct Targets {
     includes: Vec<PathBuf>,
     /// [`Part::scripts_run`]: the directories its commands run from, and the script as written.
     scripts: Vec<(Vec<PathBuf>, String)>,
+    /// [`Part::maybe_scripts`], so too.
+    maybe_scripts: Vec<(Vec<PathBuf>, String)>,
     /// [`Part::makes`]: the directories the `make` runs from, and the run.
     makes: Vec<(Vec<PathBuf>, crate::foreign_config::Make)>,
 }
@@ -2768,6 +3131,11 @@ impl Targets {
         }
         self.scripts.extend(
             part.scripts_run
+                .iter()
+                .map(|written| (bases.to_vec(), written.clone())),
+        );
+        self.maybe_scripts.extend(
+            part.maybe_scripts
                 .iter()
                 .map(|written| (bases.to_vec(), written.clone())),
         );
@@ -3247,22 +3615,31 @@ fn inserts_html(body: &str, page: &str) -> bool {
 }
 
 /// Whether code (`body`) writes HTML whose scripts run (`document.write`,
-/// `createContextualFragment`), and whether it inserts HTML whose handlers run (`innerHTML`,
+/// `createContextualFragment`, a frame's `srcdoc`), and whether it inserts HTML whose handlers run (`innerHTML`,
 /// `outerHTML`, `insertAdjacentHTML`, `DOMParser`, `setHTMLUnsafe`, `parseHTMLUnsafe`).
 fn html_sinks(body: &str) -> (bool, bool) {
-    let writes = ["document.write", "createContextualFragment"]
-        .iter()
-        .any(|sink| body.contains(sink));
-    let inserts = [
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "DOMParser",
-        "setHTMLUnsafe",
-        "parseHTMLUnsafe",
+    // `document.write`, `contentDocument.write`, `writeln`; a frame's `srcdoc` (its document
+    // runs its scripts with the page's origin and base URL, review 9 O5).
+    let writes = [
+        "ocument.write",
+        "createContextualFragment",
+        "srcdoc",
+        "srcDoc",
     ]
     .iter()
     .any(|sink| body.contains(sink));
+    // Each sink but `DOMParser` spells `HTML`: the others are looked for only where it is.
+    let inserts = body.contains("DOMParser")
+        || (body.contains("HTML")
+            && [
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "setHTMLUnsafe",
+                "parseHTMLUnsafe",
+            ]
+            .iter()
+            .any(|sink| body.contains(sink)));
     (writes, inserts)
 }
 
