@@ -3364,6 +3364,10 @@ import {{ C }} from './c.jsx';
         "function boot() { render(() => <C />, document.body); }\nsetTimeout(boot);",
         "function boot() { render(() => <C />, document.body); }\nqueueMicrotask(boot);",
         "requestAnimationFrame(() => render(() => <C />, document.body));",
+        // A registration inside a function, called or in a cleanup: the callback runs later,
+        // from the event loop (review 8: `main`'s report kept).
+        "function boot() { setTimeout(() => render(() => <C />, document.body)); }\nboot();",
+        "createRoot(() => { onCleanup(() => setTimeout(() => render(() => <C />, document.body))); });",
         "async function start() { render(() => <C />, document.body); }\nvoid start();",
         "async function boot() { await 0; render(() => <C />, document.body); }\nboot().catch((e) => console.error(e));",
         "function mount() { render(() => <C />, document.body); }\nfunction boot() { mount(); }\nboot();",
@@ -3428,8 +3432,6 @@ startWebview(document.getElementById('root'));",
         "function boot() { render(() => <div ref={(el) => render(() => <C />, el)} />, document.body); }\nboot();",
         // A function no reached call of the module body runs.
         "function mount() { render(() => <C />, document.body); }\nfunction boot() { mount(); }",
-        // A registration inside a function is not read (a known limit).
-        "function boot() { setTimeout(() => render(() => <C />, document.body)); }\nboot();",
     ] {
         assert_eq!(
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
@@ -3438,8 +3440,8 @@ startWebview(document.getElementById('root'));",
         );
     }
     // An importer that runs the exported boot function in a cleanup: no chain; one that runs
-    // it from a load listener (the event loop, never a cleanup): a chain. A click listener may
-    // run from a `.click()` inside a cleanup (review 8, B6): no chain.
+    // it from a listener: a chain (a click may come from a `.click()` in a cleanup: review 8's
+    // B6, a false positive `main` shares, filed as an issue).
     let with_other = |other: &'static str| {
         only_c(owned(&[
             c,
@@ -3475,7 +3477,7 @@ M.main();"
 import { main } from './main.jsx';
 document.addEventListener('click', () => main());"
         ),
-        none
+        owned_c
     );
     assert_eq!(
         with_other(
@@ -3515,11 +3517,10 @@ void start();",
 
 /// Review 8 of lane B: F3, a boot function run by a function expression called in place (an
 /// IIFE, arrow or `function`) or by `.then` on an intrinsic resolved promise (a microtask)
-/// starts a chain (the merge base reported each: lost main reports); B6, a listener counts as
-/// run from the event loop only for an event only the browser dispatches (`load`,
-/// `DOMContentLoaded`, `pageshow`) on `window` or `document`: any other may run from a
-/// `dispatchEvent` or a `.click()` inside a cleanup, where Solid's guard stands down (the
-/// review's fixture: Chromium dev and prod print `C wrote`, no error).
+/// starts a chain (the merge base reported each: lost main reports). B6, a listener a cleanup
+/// dispatches to synchronously (Chromium dev and prod print `C wrote`, no error), stays
+/// reported as `main` reports it: a narrower listener rule lost `main`'s report where the
+/// dispatch runs at the module's top level (the guard throws), so B6 is an issue.
 #[test]
 fn owned_components_review8_iife_then_and_listeners() {
     let c = (
@@ -3562,13 +3563,25 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         "Promise.resolve(1).then(() => boot());",
         "Promise.resolve('x').then(boot);",
         "Promise.resolve(null).then(boot);",
+        "fetch('/x').then(boot);",
+        "Promise.resolve(window.p).then(boot);",
+        "const Promise = { resolve: () => ({ then: (f) => f() }) };\nPromise.resolve().then(boot);",
         "(() => { setTimeout(boot); })();",
-        // B6: the events only the browser dispatches, kept.
+        // Registered in a cleanup, or past an `await` in a component's setup: run later, from
+        // the event loop or a microtask.
+        "createRoot(() => { onCleanup(() => { Promise.resolve().then(boot); }); });",
+        "function D() { (async () => { await 0; boot(); })(); return null; }\ncreateRoot(() => <D />);",
+        "function D() { setTimeout(boot); return null; }\ncreateRoot(() => <D />);",
+        // Listeners, for any event and target (B6 as `main`: the review's fixture, a cleanup
+        // dispatching to one, a known false positive; its control, the dispatch at the top
+        // level, a true report).
         "window.addEventListener('load', boot);",
         "document.addEventListener('DOMContentLoaded', boot);",
         "window.addEventListener(`pageshow`, () => boot());",
         "addEventListener('load', boot);",
-        "globalThis.addEventListener('load', boot);",
+        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => { onCleanup(() => window.dispatchEvent(new Event('remount'))); return d; });\ndispose();",
+        "window.addEventListener('remount', boot);\nconst dispose = createRoot((d) => d);\ndispose();\nwindow.dispatchEvent(new Event('remount'));",
+        "document.body.addEventListener('click', boot);",
     ] {
         assert_eq!(
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
@@ -3577,27 +3590,12 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         );
     }
     for main in [
-        // B6: the review's fixture, a listener a cleanup dispatches to.
-        "window.addEventListener('remount', boot);
-const dispose = createRoot((d) => { onCleanup(() => window.dispatchEvent(new Event('remount'))); return d; });
-dispose();",
-        // Any other event or target, or an event named by no literal.
-        "window.addEventListener('remount', boot);",
-        "window.addEventListener('message', boot);",
-        "document.addEventListener('click', () => boot());",
-        "document.body.addEventListener('load', boot);",
-        "const target = new EventTarget();\ntarget.addEventListener('load', boot);",
-        "const name = 'load';\nwindow.addEventListener(name, boot);",
-        // F3's limits: a generator's call runs nothing; an IIFE never reached, or in a
-        // cleanup; `.then` on a promise not proven intrinsic and resolved.
+        // F3's limits: a generator's call runs nothing; an IIFE never reached, or called in a
+        // cleanup (it runs there, where the guard stands down); a registration never reached.
         "(function* () { boot(); })();",
         "throw new Error('stop');\n(() => boot())();",
         "createRoot(() => { onCleanup(() => (() => boot())()); });",
-        "createRoot(() => { onCleanup(() => { Promise.resolve().then(boot); }); });\nPromise.resolve(window.p).then(boot);",
-        "const Promise = { resolve: () => ({ then: (f) => f() }) };\nPromise.resolve().then(boot);",
-        "fetch('/x').then(boot);",
-        // An async IIFE's code in a component's setup is not all setup code.
-        "function D() { (async () => { await 0; boot(); })(); return null; }\ncreateRoot(() => <D />);",
+        "throw new Error('stop');\nsetTimeout(boot);",
     ] {
         assert_eq!(
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),

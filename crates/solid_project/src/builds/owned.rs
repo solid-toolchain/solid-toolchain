@@ -360,25 +360,23 @@ impl<'a> Module<'_, 'a> {
                         }
                         return match self.position(call) {
                             Position::Never => Position::Never,
-                            Position::Module if self.call_reached(call, false) => Position::Module,
-                            at @ (Position::Root | Position::RootIn(_) | Position::Node(_))
-                                if !asynchronous && self.call_reached(call, false) =>
-                            {
-                                at
-                            }
-                            _ => Position::Unowned,
+                            _ if !self.call_reached(call, false) => Position::Unowned,
+                            // An async one's code past its first `await` runs from a
+                            // microtask wherever it was called: unowned.
+                            _ if asynchronous => Position::Module,
+                            at => at,
                         };
                     }
-                    // A listener for an event only the browser dispatches, a timer, a
-                    // microtask or an animation frame registered in the module's own top
-                    // level, the registration reached: run from the event loop, never in a
-                    // cleanup or a ref callback (review 7 of lane B, FN-3; review 8, B6).
+                    // A listener, timer, microtask or animation frame, the registration
+                    // reached: run later from the event loop, unowned, wherever it was
+                    // registered (a component's setup, a function, a cleanup: review 7 of lane
+                    // B, FN-3; review 8, a timer registered in a boot function, `main`'s report
+                    // kept). A listener dispatched to from a cleanup is review 8's B6, shared
+                    // with `main`.
                     if let Some(registration) = self.registered(ancestor) {
                         return match self.position(registration) {
-                            Position::Module if self.call_reached(registration, false) => {
-                                Position::Module
-                            }
                             Position::Never => Position::Never,
+                            _ if self.call_reached(registration, false) => Position::Module,
                             _ => Position::Unowned,
                         };
                     }
@@ -521,13 +519,14 @@ impl<'a> Module<'_, 'a> {
     /// to one), written in place as that argument, run only from the event loop:
     /// - a timer (`setTimeout(f)`, `queueMicrotask(f)`, `requestAnimationFrame(f)`, also as a
     ///   member of `window`, `globalThis` or `self`);
-    /// - `.then(f)` on an intrinsic resolved promise (`Promise.resolve()`,
-    ///   `Promise.resolve(literal)`: a microtask; review 8 of lane B, F3);
-    /// - a listener for an event only the browser dispatches (`load`, `DOMContentLoaded`,
-    ///   `pageshow`), registered on `window` or `document` (also bare, or on `globalThis` or
-    ///   `self`). Any other listener may run synchronously from a `dispatchEvent` or a
-    ///   `.click()` inside a cleanup or a ref callback, where Solid's guard stands down: it is
-    ///   none (review 8 of lane B, B6).
+    /// - `.then(f)` (a promise's reaction: a microtask; review 8 of lane B, F3. `main`
+    ///   reports every exported component's setup, so no chain this finds is a report `main`
+    ///   lacks; a thenable that calls `f` at once runs it where `.then` is called, here the
+    ///   module's top level, unowned too);
+    /// - a listener (`addEventListener(type, f)`, `x.addEventListener(type, f)`). One may run
+    ///   synchronously from a `dispatchEvent` or a `.click()` inside a cleanup, where Solid's
+    ///   guard stands down (review 8 of lane B, B6): a false positive `main` shares (it reports
+    ///   every exported component's setup), left to an issue so that no `main` report is lost.
     fn registered(&self, function: NodeId) -> Option<NodeId> {
         let parent = self.nodes.parent_id(function);
         let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
@@ -545,20 +544,16 @@ impl<'a> Module<'_, 'a> {
         };
         let name = match call.callee.without_parentheses() {
             Expression::Identifier(callee) if global(callee) => callee.name.as_str(),
+            // `x.addEventListener(…)` on any target, for any event (as `main`: review 8's B6,
+            // a listener a cleanup dispatches to synchronously, is a false positive `main`
+            // shares, filed as an issue; a narrower rule here lost `main`'s report where the
+            // dispatch runs at the module's top level).
             Expression::StaticMemberExpression(member)
-                if member.property.name == "addEventListener"
-                    && global_object(
-                        &member.object,
-                        &["window", "document", "globalThis", "self"],
-                    ) =>
+                if member.property.name == "addEventListener" =>
             {
                 "addEventListener"
             }
-            Expression::StaticMemberExpression(member)
-                if member.property.name == "then" && self.resolved_promise(&member.object) =>
-            {
-                "then"
-            }
+            Expression::StaticMemberExpression(member) if member.property.name == "then" => "then",
             Expression::StaticMemberExpression(member)
                 if global_object(&member.object, &["window", "globalThis", "self"]) =>
             {
@@ -567,64 +562,12 @@ impl<'a> Module<'_, 'a> {
             _ => return None,
         };
         let index = match name {
-            "addEventListener" => {
-                let event = match call
-                    .arguments
-                    .first()?
-                    .as_expression()?
-                    .without_parentheses()
-                {
-                    Expression::StringLiteral(event) => event.value.as_str()?,
-                    Expression::TemplateLiteral(event) if event.expressions.is_empty() => {
-                        event.quasis.first()?.value.raw.as_str()
-                    }
-                    _ => return None,
-                };
-                if !matches!(event, "load" | "DOMContentLoaded" | "pageshow") {
-                    return None;
-                }
-                1
-            }
+            "addEventListener" => 1,
             "setTimeout" | "queueMicrotask" | "requestAnimationFrame" | "then" => 0,
             _ => return None,
         };
         let argument = call.arguments.get(index)?.as_expression()?;
         (argument.without_parentheses().span() == self.span(function)).then_some(parent)
-    }
-
-    /// Whether `expression` is an intrinsic resolved promise: `Promise.resolve()` or
-    /// `Promise.resolve(literal)` (a literal is no thenable), `Promise` the global.
-    fn resolved_promise(&self, expression: &Expression<'a>) -> bool {
-        let Expression::CallExpression(call) = expression.without_parentheses() else {
-            return false;
-        };
-        let Expression::StaticMemberExpression(member) = call.callee.without_parentheses() else {
-            return false;
-        };
-        let promise = matches!(member.object.without_parentheses(),
-        Expression::Identifier(object)
-            if object.name == "Promise"
-                && object.reference_id.get().is_some_and(|reference| {
-                    self.scoping.get_reference(reference).symbol_id().is_none()
-                }));
-        promise
-            && member.property.name == "resolve"
-            && !call.optional
-            && match call.arguments.as_slice() {
-                [] => true,
-                [argument] => matches!(
-                    argument
-                        .as_expression()
-                        .map(Expression::without_parentheses),
-                    Some(
-                        Expression::StringLiteral(_)
-                            | Expression::NumericLiteral(_)
-                            | Expression::BooleanLiteral(_)
-                            | Expression::NullLiteral(_)
-                    )
-                ),
-                _ => false,
-            }
     }
 
     /// How the reference at `node` of a module function runs it ([`Run`]), where it is no
@@ -644,10 +587,16 @@ impl<'a> Module<'_, 'a> {
             }
             parent
         } else {
-            match self.registered(node) {
-                Some(registration) => registration,
-                None => return Run::Unsafe,
-            }
+            // Registered: run later from the event loop, unowned, wherever the registration
+            // runs (as in [`Self::position`]).
+            return match self.registered(node) {
+                Some(registration) => match self.position(registration) {
+                    Position::Never => Run::Safe,
+                    _ if self.call_reached(registration, false) => Run::Load,
+                    _ => Run::Safe,
+                },
+                None => Run::Unsafe,
+            };
         };
         match self.position(call_node) {
             Position::Module if self.call_reached(call_node, false) => Run::Load,
