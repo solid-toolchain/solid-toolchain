@@ -606,8 +606,9 @@ the Vite config and its plugins. Every other export is an ordinary API (`Hydrati
 `getRequestEvent`, `storePath`, `solid-js/internal`'s `createOwner`, …), and `DEV` and
 `sharedConfig` read (`if (DEV)`, `DEV.getChildren(o)`, `sharedConfig.context`) install nothing:
 on the evaluation corpus the write premise now holds in 17 of its 23 projects: 13 of the 15
-apps (not `smail`, whose `useHead` installs a swap hook, nor `solid-flow`, which imports the
-attribution engine) and 4 of the 8 libraries (`solid-devtools`, `solid-primitives`,
+apps (not `solid-flow`, which imports the attribution engine, nor `varro`, whose tests capture
+`OBSERVE.diagnostics`: the test modules are read since review 8, and a test's `await
+import("solid-js")` read for its names) and 4 of the 8 libraries (`solid-devtools`, `solid-primitives`,
 `solid-router` and `solid-start` write `sharedConfig`, subscribe `OBSERVE` or install
 `DEV.hooks` for real), where any import of Solid's outside a short inert list refuted it
 before. So the literal first write (`createMemo(() => set(1))` at

@@ -96,7 +96,9 @@
 //! - binds a Solid namespace (`import * as S`) used other than as `S.name` for a name not in
 //!   [`HOOKS`] (a computed member, the object passed on);
 //! - loads a Solid module or subpath named by a literal: `import("solid-js")`, a global
-//!   `require("solid-js")`, `import x = require("solid-js")`.
+//!   `require("solid-js")`, `import x = require("solid-js")`; but `await import("solid-js")`
+//!   destructured (`const { a } = …`, `({ a } = …)`) reads its names as named imports, and
+//!   bound to a name (`const S = …`) as a namespace import.
 //!
 //! What another module installs is not seen here: the project host's
 //! [`RenderConfig::uninstrumented`](crate::host::RenderConfig::uninstrumented) attests it.
@@ -298,6 +300,9 @@ struct Reach<'s> {
     guarded: rustc_hash::FxHashMap<oxc_syntax::symbol::SymbolId, bool>,
     /// The references to them that only read.
     guarded_uses: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+    /// The `import()` of a Solid module whose awaited module object is destructured or bound
+    /// to a name, read as its names (by the expression's start).
+    bound_loads: rustc_hash::FxHashSet<u32>,
     found: Premises,
 }
 
@@ -311,6 +316,7 @@ impl<'s> Reach<'s> {
             observe_uses: rustc_hash::FxHashSet::default(),
             guarded: rustc_hash::FxHashMap::default(),
             guarded_uses: rustc_hash::FxHashSet::default(),
+            bound_loads: rustc_hash::FxHashSet::default(),
             found: Premises::NONE,
         }
     }
@@ -364,18 +370,8 @@ impl Reach<'_> {
         for specifier in import.specifiers.iter().flatten() {
             match specifier {
                 ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                    let name = specifier.imported.name();
-                    if specifier.import_kind.is_type() || !hook(&name) {
-                    } else if name == "OBSERVE"
-                        && let Some(symbol) = specifier.local.symbol_id.get()
-                    {
-                        self.observe.insert(symbol);
-                    } else if (name == "DEV" || name == "sharedConfig")
-                        && let Some(symbol) = specifier.local.symbol_id.get()
-                    {
-                        self.guarded.insert(symbol, name == "DEV");
-                    } else {
-                        self.found(hook_premises(&name));
+                    if !specifier.import_kind.is_type() {
+                        self.named(&specifier.imported.name(), specifier.local.symbol_id.get());
                     }
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => self.found(Premises::ALL),
@@ -389,8 +385,137 @@ impl Reach<'_> {
     }
 }
 
+impl Reach<'_> {
+    /// An import of Solid's export `name`, bound to `local` (`None`: no binding the walk
+    /// follows, so `OBSERVE`, `DEV` and `sharedConfig` are used any way).
+    fn named(&mut self, name: &str, local: Option<oxc_syntax::symbol::SymbolId>) {
+        if !hook(name) {
+        } else if name == "OBSERVE"
+            && let Some(symbol) = local
+        {
+            self.observe.insert(symbol);
+        } else if (name == "DEV" || name == "sharedConfig")
+            && let Some(symbol) = local
+        {
+            self.guarded.insert(symbol, name == "DEV");
+        } else {
+            self.found(hook_premises(name));
+        }
+    }
+
+    /// `const { a, b: c } = await import("solid-js")` and `const S = await import("solid-js")`
+    /// (review 8 of lane B: a test loads Solid so after `vi.resetModules()`): the names
+    /// destructured read as named imports, a name bound as a namespace import. A rest, a
+    /// computed key or a default (`= …`) leaves the module object escaping whole.
+    fn bound_load(&mut self, pattern: &BindingPattern<'_>, init: &Expression<'_>) {
+        let Some(load) = awaited_solid_load(init) else {
+            return;
+        };
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.namespaces.insert(symbol);
+                    self.bound_loads.insert(load);
+                }
+            }
+            BindingPattern::ObjectPattern(object) if object.rest.is_none() => {
+                let mut names = Vec::new();
+                for property in &object.properties {
+                    let Some(name) = property
+                        .key
+                        .static_name()
+                        .and_then(|name| name.as_str().map(str::to_owned))
+                    else {
+                        return;
+                    };
+                    let local = match &property.value {
+                        BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                        BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => None,
+                        BindingPattern::AssignmentPattern(_) => return,
+                    };
+                    names.push((name, local));
+                }
+                for (name, local) in names {
+                    self.named(&name, local);
+                }
+                self.bound_loads.insert(load);
+            }
+            _ => {}
+        }
+    }
+
+    /// `({ a, b } = await import("solid-js"))`: the names read (assigned to targets the walk
+    /// does not follow).
+    fn assigned_load(&mut self, target: &AssignmentTarget<'_>, value: &Expression<'_>) {
+        let Some(load) = awaited_solid_load(value) else {
+            return;
+        };
+        let AssignmentTarget::ObjectAssignmentTarget(object) = target else {
+            return;
+        };
+        if object.rest.is_some() {
+            return;
+        }
+        let mut names = Vec::new();
+        for property in &object.properties {
+            match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property)
+                    if property.init.is_none() =>
+                {
+                    names.push(property.binding.name.to_string());
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                    let Some(name) = property
+                        .name
+                        .static_name()
+                        .and_then(|name| name.as_str().map(str::to_owned))
+                    else {
+                        return;
+                    };
+                    names.push(name);
+                }
+                _ => return,
+            }
+        }
+        for name in names {
+            self.named(&name, None);
+        }
+        self.bound_loads.insert(load);
+    }
+}
+
+/// The start of `import("<Solid module>")` when `expression` is that load awaited, with no
+/// options.
+fn awaited_solid_load(expression: &Expression<'_>) -> Option<u32> {
+    let Expression::AwaitExpression(awaited) = expression.without_parentheses() else {
+        return None;
+    };
+    let Expression::ImportExpression(import) = awaited.argument.without_parentheses() else {
+        return None;
+    };
+    if import.options.is_some() || import.phase.is_some() {
+        return None;
+    }
+    let source = literal(&import.source)?;
+    (solid_module(&source) || subpath(&source)).then_some(import.span.start)
+}
+
 impl<'a> Visit<'a> for Reach<'_> {
     fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {}
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(init) = &declarator.init {
+            self.bound_load(&declarator.id, init);
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if assignment.operator == AssignmentOperator::Assign {
+            self.assigned_load(&assignment.left, &assignment.right);
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
 
     fn visit_export_from_declaration(&mut self, export: &ExportFromDeclaration<'a>) {
         let source = export.source.value.display().to_string();
@@ -417,8 +542,12 @@ impl<'a> Visit<'a> for Reach<'_> {
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
-        // The module object of a Solid module or subpath escapes whole.
-        if literal(&import.source).is_some_and(|source| solid_module(&source) || subpath(&source)) {
+        // The module object of a Solid module or subpath escapes whole, unless its names are
+        // read ([`Reach::bound_load`]).
+        if !self.bound_loads.contains(&import.span.start)
+            && literal(&import.source)
+                .is_some_and(|source| solid_module(&source) || subpath(&source))
+        {
             self.found(Premises::ALL);
         }
         walk::walk_import_expression(self, import);
@@ -775,9 +904,28 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
             // A specifier no literal names: an ordinary program loads none of Solid's hook
             // entries so (the owner's ruling of 2026-12-10).
             if let Some(specifier) = literal(&import.source) {
-                self.loads.load(specifier);
+                if self.walk.bound_loads.contains(&import.span.start) {
+                    // Its names read ([`Reach::bound_load`]): a load, its object no escape.
+                    self.loads.loads.push(specifier);
+                } else {
+                    self.loads.load(specifier);
+                }
             }
             walk::walk_import_expression(self, import);
+        }
+
+        fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+            if let Some(init) = &declarator.init {
+                self.walk.bound_load(&declarator.id, init);
+            }
+            walk::walk_variable_declarator(self, declarator);
+        }
+
+        fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+            if assignment.operator == AssignmentOperator::Assign {
+                self.walk.assigned_load(&assignment.left, &assignment.right);
+            }
+            walk::walk_assignment_expression(self, assignment);
         }
 
         fn visit_ts_import_equals_declaration(&mut self, import: &TSImportEqualsDeclaration<'a>) {
@@ -940,7 +1088,76 @@ mod tests {
             ),
             (r#"import * as S from "solid-js"; use(S);"#, true),
             (r#"import "solid-js/attribution";"#, true),
-            (r#"const S = await import("solid-js");"#, true),
+            (r#"const S = await import("solid-js"); use(S);"#, true),
+            (r#"const p = import("solid-js");"#, true),
+            (r#"await import("solid-js");"#, true),
+            (r#"const S = await import("solid-js", { with: {} });"#, true),
+            // Review 8 of lane B: a test's `await import()`, its names read (synkopa
+            // `store.test.ts`, landscape2, varro, codeimage, boltz-web-app).
+            (r#"const S = await import("solid-js");"#, false),
+            (
+                r#"const S = await import("solid-js"); S.createSignal(0);"#,
+                false,
+            ),
+            (r#"const S = await import("solid-js"); S.DEV;"#, true),
+            (
+                r#"const S = await import("solid-js"); S["createSignal"];"#,
+                false,
+            ),
+            (r#"const S = await import("solid-js"); S[name];"#, true),
+            (r#"let S = await import("solid-js"); S = other;"#, true),
+            (
+                r#"const { createSignal, createRoot: root } = await import("solid-js");"#,
+                false,
+            ),
+            (
+                r#"const { renderToString } = await import("@solidjs/web");"#,
+                false,
+            ),
+            (
+                r#"const { setReadWatch } = await import("solid-js");"#,
+                true,
+            ),
+            (
+                r#"const { enableExternalSource: e } = await import("@solidjs/signals");"#,
+                true,
+            ),
+            (r#"const { ...rest } = await import("solid-js");"#, true),
+            (r#"const { [k]: v } = await import("solid-js");"#, true),
+            (
+                r#"const { createSignal = f } = await import("solid-js");"#,
+                true,
+            ),
+            (
+                r#"const { DEV } = await import("solid-js"); if (DEV) f();"#,
+                false,
+            ),
+            (
+                r#"const { DEV } = await import("solid-js"); use(DEV);"#,
+                true,
+            ),
+            (
+                r#"const { DEV: { hooks } } = await import("solid-js");"#,
+                true,
+            ),
+            (
+                r#"const { OBSERVE } = await import("solid-js"); OBSERVE.diagnostics.subscribe(f);"#,
+                true,
+            ),
+            (
+                r#"let a, b; ({ createEffect: a, createRoot: b } = await import("solid-js"));"#,
+                false,
+            ),
+            (
+                r#"let a; ({ createEffect: a, snapshot } = await import("solid-js"));"#,
+                false,
+            ),
+            (
+                r#"let o; ({ OBSERVE: o } = await import("solid-js"));"#,
+                true,
+            ),
+            (r#"let r; ({ ...r } = await import("solid-js"));"#, true),
+            (r#"[a] = await import("solid-js");"#, true),
             (r#"const S = require("solid-js");"#, true),
             (r#"import S = require("solid-js");"#, true),
             // A load no literal names: an ordinary program loads none of Solid's hooks so.
