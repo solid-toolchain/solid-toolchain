@@ -4864,7 +4864,10 @@ fn the_program_fact_is_the_whole_projects_review8() {
                 assert_eq!(answer[0], "write holds, warn holds, read holds", "{what}");
                 assert!(hook.is_none(), "{what}");
             } else {
-                assert_eq!(answer[0], "write refuted, warn refuted, read refuted", "{what}");
+                assert_eq!(
+                    answer[0], "write refuted, warn refuted, read refuted",
+                    "{what}"
+                );
                 assert!(answer.contains(&hook.unwrap()), "{what}: {answer:?}");
                 assert!(!reported, "{what}: reported under a bridge");
             }
@@ -4920,11 +4923,8 @@ fn the_program_fact_reaches_workspace_apps_review8() {
             ],
         );
         std::fs::create_dir_all(dir.join("app/node_modules/@example")).unwrap();
-        std::os::unix::fs::symlink(
-            dir.join("lib"),
-            dir.join("app/node_modules/@example/lib"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink(dir.join("lib"), dir.join("app/node_modules/@example/lib"))
+            .unwrap();
         let (_, out, err) = run(&dir, &["--no-cache", "--no-types", "--timings"]);
         let reported = out.lines().any(|line| {
             line.starts_with("app/entry.jsx:")

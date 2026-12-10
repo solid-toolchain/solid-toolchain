@@ -360,12 +360,8 @@ impl<'a> Module<'_, 'a> {
                         }
                         return match self.position(call) {
                             Position::Never => Position::Never,
-                            Position::Module if self.call_reached(call, false) => {
-                                Position::Module
-                            }
-                            at @ (Position::Root
-                            | Position::RootIn(_)
-                            | Position::Node(_))
+                            Position::Module if self.call_reached(call, false) => Position::Module,
+                            at @ (Position::Root | Position::RootIn(_) | Position::Node(_))
                                 if !asynchronous && self.call_reached(call, false) =>
                             {
                                 at
@@ -572,7 +568,11 @@ impl<'a> Module<'_, 'a> {
         };
         let index = match name {
             "addEventListener" => {
-                let event = match call.arguments.first()?.as_expression()?.without_parentheses()
+                let event = match call
+                    .arguments
+                    .first()?
+                    .as_expression()?
+                    .without_parentheses()
                 {
                     Expression::StringLiteral(event) => event.value.as_str()?,
                     Expression::TemplateLiteral(event) if event.expressions.is_empty() => {
@@ -602,18 +602,20 @@ impl<'a> Module<'_, 'a> {
             return false;
         };
         let promise = matches!(member.object.without_parentheses(),
-            Expression::Identifier(object)
-                if object.name == "Promise"
-                    && object.reference_id.get().is_some_and(|reference| {
-                        self.scoping.get_reference(reference).symbol_id().is_none()
-                    }));
+        Expression::Identifier(object)
+            if object.name == "Promise"
+                && object.reference_id.get().is_some_and(|reference| {
+                    self.scoping.get_reference(reference).symbol_id().is_none()
+                }));
         promise
             && member.property.name == "resolve"
             && !call.optional
             && match call.arguments.as_slice() {
                 [] => true,
                 [argument] => matches!(
-                    argument.as_expression().map(Expression::without_parentheses),
+                    argument
+                        .as_expression()
+                        .map(Expression::without_parentheses),
                     Some(
                         Expression::StringLiteral(_)
                             | Expression::NumericLiteral(_)

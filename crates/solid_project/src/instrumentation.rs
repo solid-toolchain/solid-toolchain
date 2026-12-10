@@ -868,9 +868,11 @@ fn source(root: &Path, page: &Path, src: &str) -> Script {
                 .skip(1)
                 .take_while(|directory| directory.starts_with(root))
                 .find(|directory| {
-                    ["js", "ts", "mjs", "mts", "cjs", "cts"].iter().any(|extension| {
-                        directory.join(format!("vite.config.{extension}")).is_file()
-                    })
+                    ["js", "ts", "mjs", "mts", "cjs", "cts"]
+                        .iter()
+                        .any(|extension| {
+                            directory.join(format!("vite.config.{extension}")).is_file()
+                        })
                 });
             let mut bases: Vec<&Path> = app.into_iter().collect();
             if !bases.contains(&root) {
