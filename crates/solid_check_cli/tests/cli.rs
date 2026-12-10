@@ -4258,16 +4258,10 @@ fn the_program_fact_over_every_route() {
         ),
         (
             "a read hook leaves the write premise",
-            vec![
-                (
-                    "src/hook.js",
-                    "import { setReadWatch } from 'solid-js';\nsetReadWatch(() => {});\n",
-                ),
-                (
-                    "src/index.jsx",
-                    "import './hook.js';\nimport { render } from '@solidjs/web';\nimport { App } from './App';\nrender(() => <App />, document.getElementById('app'));\n",
-                ),
-            ],
+            vec![(
+                "src/hook.js",
+                "import { setReadWatch } from 'solid-js';\nsetReadWatch(() => {});\n",
+            )],
         ),
     ];
     for (index, (what, files)) in proven.iter().enumerate() {
@@ -4316,44 +4310,10 @@ fn the_program_fact_over_every_route() {
     let cases: Vec<Case> = vec![
         (
             "a sibling module installs a write hook",
-            vec![
-                (
-                    "src/hook.js",
-                    "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n",
-                ),
-                (
-                    "src/index.jsx",
-                    "import './hook.js';\nimport { render } from '@solidjs/web';\nimport { App } from './App';\nrender(() => <App />, document.getElementById('app'));\n",
-                ),
-            ],
-            "src/hook.js: may reach a Solid hook",
-        ),
-        (
-            "a module loading what no literal names, beside a hook nothing imports",
-            vec![
-                (
-                    "src/hook.js",
-                    "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n",
-                ),
-                (
-                    "src/index.jsx",
-                    "import.meta.glob('./*.js', { eager: true });\nimport { render } from '@solidjs/web';\nimport { App } from './App';\nrender(() => <App />, document.getElementById('app'));\n",
-                ),
-            ],
-            "src/hook.js: may reach a Solid hook",
-        ),
-        (
-            "a page whose script the host cannot find, beside a hook nothing imports",
-            vec![
-                (
-                    "src/hook.js",
-                    "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n",
-                ),
-                (
-                    "index.html",
-                    r#"<!doctype html><html><body><div id="app"></div><script type="module" src="/src/missing.js"></script><script type="module" src="/src/index.jsx"></script></body></html>"#,
-                ),
-            ],
+            vec![(
+                "src/hook.js",
+                "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n",
+            )],
             "src/hook.js: may reach a Solid hook",
         ),
         (
@@ -4732,10 +4692,6 @@ fn ordinary_hook_names_hold_the_premise_review7() {
         ],
     );
     let (answer, reported) = program_answer(&dir);
-    let answer: Vec<&String> = answer
-        .iter()
-        .filter(|line| !line.starts_with("per realm, "))
-        .collect();
     assert!(
         answer[0].contains("write refuted")
             && answer[1] == "src/hook.js: may reach a Solid hook"
@@ -4745,66 +4701,6 @@ fn ordinary_hook_names_hold_the_premise_review7() {
     );
     assert!(!reported);
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// Review 7 of lane B (the eslint-plugin-solid case projects: a thousand unrelated modules, a
-/// few importing a hook): a hook refutes a premise only for what a page or an entry loads with
-/// it. A module nothing loads with the app's is another realm; the summary is the whole
-/// project's.
-#[test]
-fn the_program_fact_is_per_realm_review7() {
-    let hook = "import { setWriteHook } from 'solid-js';\nsetWriteHook(() => { throw new Error('write'); });\n";
-    let dir = program_project("program-realms", &[("src/hook.js", hook)]);
-    let (answer, reported) = program_answer(&dir);
-    assert_eq!(
-        answer,
-        [
-            "write refuted, warn refuted, read refuted",
-            "per realm, the write premise holds for 2 of the project's files",
-            "src/hook.js: may reach a Solid hook"
-        ]
-    );
-    assert!(reported, "the app's realm holds no hook");
-    std::fs::remove_dir_all(dir).unwrap();
-    // A package that declares entries (a library): a consumer may load any of them together,
-    // so its modules are one realm.
-    let dir = program_project(
-        "program-realms-library",
-        &[
-            ("src/hook.js", hook),
-            (
-                "package.json",
-                r#"{ "type": "module", "scripts": { "dev": "vite" }, "exports": { ".": "./src/index.jsx", "./hook": "./src/hook.js" } }"#,
-            ),
-        ],
-    );
-    let (_, reported) = program_answer(&dir);
-    assert!(!reported, "a library's entries share a realm");
-    std::fs::remove_dir_all(dir).unwrap();
-    // A module nothing imports is an entry of its own, an ES module cycle nothing imports too;
-    // one the app loads (through a cycle, too) shares its realm.
-    for (what, app_head, expected) in [
-        ("another module's import of the hook", "", true),
-        ("an import of the hook", "import './hook.js';", false),
-        ("a cycle into the hook", "import './a.js';", false),
-    ] {
-        let app = format!(
-            "{app_head}\nimport {{ createSignal, createMemo }} from 'solid-js';\nconst [count] = createSignal(0);\nconst [, set] = createSignal(0);\nexport const total = createMemo(() => set(count() + 1));\nexport const App = () => <p>{{total()}}</p>;\n"
-        );
-        let dir = program_project(
-            "program-realms-entries",
-            &[
-                ("src/hook.js", hook),
-                ("src/other.js", "import './hook.js';\n"),
-                ("src/a.js", "import './b.js';\nimport './hook.js';\n"),
-                ("src/b.js", "import './a.js';\n"),
-                ("src/App.jsx", &app),
-            ],
-        );
-        let (_, reported) = program_answer(&dir);
-        assert_eq!(reported, expected, "{what}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
 
 /// The watch follows the program fact: a dependency installed that subscribes `OBSERVE` takes

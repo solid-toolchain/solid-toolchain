@@ -41,14 +41,6 @@
 //!
 //! Owned: reached from a root through tags, each step a component every reference of which is
 //! such a form (none other may be running inside a cleanup when it renders the next).
-//!
-//! A root call inside a top-level function (review 7 of lane B, FN-3: an async boot, `main()`, a
-//! load listener) is a root where that function runs and never inside a cleanup or a ref
-//! callback ([`Run`]): every reference to it is a call by name in the module body reached there,
-//! or in another such function, or a registration (`addEventListener`, `setTimeout`,
-//! `queueMicrotask`, `requestAnimationFrame`) in the module body, in this module and in every
-//! importer; a listener written in place in such a registration is evaluated as the module's
-//! top level is.
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;

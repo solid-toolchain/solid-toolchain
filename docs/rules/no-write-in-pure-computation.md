@@ -202,14 +202,6 @@ The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test firs
   reach a foreign cleanup, so nothing under it is reported. Proving a component's top-level
   return safe through every tag site rendering it needs value flow through those sites: not
   done (merge gate 5).
-- **A root call in a function reached otherwise than review 7 reads** (below): a registration
-  inside a function (`function boot() { setTimeout(() => render(…)) }`), a function called from
-  another function's callback, or a function a namespace import calls (`M.main()`): the root
-  starts no chain.
-- **A call before a module-level write** (`console.log(…)`, a project function such as a local
-  `useHead`) stops the execution prefix the literal first write needs: the call is not proven
-  to complete (the executes fact), though an ordinary one does. Review 7 found it on its own
-  twins (`if (DEV) console.log("dev")`); not done.
 - **A module first evaluated inside another module's cleanup.** A synchronous load during a
   disposal (Node's `require(esm)` called from a cleanup) runs this module's module-level tags
   with the guard down, so their writes do not throw. No module-local fact sees how the module
@@ -583,9 +575,8 @@ the Vite config and its plugins. Every other export is an ordinary API (`Hydrati
 `getRequestEvent`, `storePath`, `solid-js/internal`'s `createOwner`, …), and `DEV` and
 `sharedConfig` read (`if (DEV)`, `DEV.getChildren(o)`, `sharedConfig.context`) install nothing:
 on the evaluation corpus the write premise now holds in 17 of its 23 projects: 13 of the 15
-apps (not `smail`, whose `useHead` installed a swap hook as review 6 read it, nor `solid-flow`,
-which imports the attribution engine; since review 7, 18 of 23 with `smail`, and per realm
-below) and 4 of the 8 libraries (`solid-devtools`, `solid-primitives`,
+apps (not `smail`, whose `useHead` installs a swap hook, nor `solid-flow`, which imports the
+attribution engine) and 4 of the 8 libraries (`solid-devtools`, `solid-primitives`,
 `solid-router` and `solid-start` write `sharedConfig`, subscribe `OBSERVE` or install
 `DEV.hooks` for real), where any import of Solid's outside a short inert list refuted it
 before. So the literal first write (`createMemo(() => set(1))` at
@@ -650,53 +641,3 @@ The plugin's invalid vector was `[1,1,0,0,1,1,1,1,0,0,0,0,1]`. Each zero was run
 - **#9, #10, #11, silent.** A component (`Counter`, …) that the module never renders: its body
   never runs (twin `wpc-009`), so nothing throws. Rendered by its own tag, each throws
   (`wpc-009-rendered`, `wpc-010-rendered`, `wpc-011-rendered`); the plugin's cases are not.
-
-## Review 7 of lane B
-
-**FN-1, hooks that install nothing.** Read in the 2.0.4 dist, five exports left
-`solid_semantic::instrumentation::HOOKS`: `useHead` (its swap hook only queues a microtask,
-`scheduleHeadApply`), `createReaction` (an `effect` under `runWithOwner`), `heldRead` (a flag read
-the compiler emits for any element with two dynamic slots: every compiled component library
-had refuted the program), `setTrustedTypesPolicy` (stores the policy template creation calls) and
-`setContext` (copies `owner._context`). `OBSERVE` in a test (`if (OBSERVE)`), `OBSERVE.records`
-handed to a function (`@solidjs/start-devtools`' `connectCallRecords(OBSERVE.records)`) and a
-read or call of an installed development hook (`DEV.hooks.x && DEV.hooks.x(…)`,
-`@solid-primitives/mutable`) are reads. For consistency, `@solidjs/web/frames/client`'s
-`installServerComponents` and `setDeferredHydration`, which call `setWriteHook` and
-`setReadWatch`, are hooks under their own names. The CLI lists the reasons that refute a premise
-before the notes of what was assumed ordinary, so the cause is never cut.
-
-**FN-2, a project export named like a hook.** The by-name facade match
-(`CheckCx::reaches_instrumentation`) applies only where no host attests the premise; a host that
-attests it read every module, a facade included. Elsewhere only an import the host's summaries
-prove is Solid's hook re-exported (`Exported::Solid`) counts. `export const DEV =
-import.meta.env.DEV` no longer silences its importer.
-
-**FN-3, a root call inside a function** (`solid_project::builds::owned`, `Run`): `render`,
-`hydrate` (where the page defines `_$HY`) or `createRoot` inside a top-level function starts a
-chain where that function runs: every reference to it is a call by name in the module body (or
-in another such function) reached past every always-abrupt statement, or a registration there
-(`addEventListener(type, f)`, `setTimeout(f)`, `queueMicrotask(f)`,
-`requestAnimationFrame(f)`, the listener written in place included), in this module and in
-every importer; and the root call is not inside a cleanup or a ref callback. An async boot after
-`await`, `main()`, `boot().catch(…)` and a load listener are entries so; pinned with the shapes
-of synkopa's `ui/src/main.tsx`, varro's `src/webview/index.tsx` (exported bootstrap functions
-called down from the module body) and grabient's `apps/web/src/client.tsx` (`hydrate` in an async
-start) in `owned_components_review7_boot_functions`.
-
-**The program fact per realm** (`solid_project::instrumentation::realms`). A hook refutes a
-premise only for the modules a page or an entry loads with it: per root of the module graph (a
-page with its scripts, or a module no module read loads, an ES module cycle included), what it
-loads; the modules of a package that declares entries (`exports`, `main`, `module`, `browser`,
-`bin`: a library, whose consumer may load any of its entries and another library's together) are
-one realm. A realm holding a module that may load one the host does not follow (`import(x)`,
-`import.meta.glob`, a file under a loader the host does not read, a virtual module, an
-unreadable module, a page script the host cannot find) takes the whole project's fact. The
-eslint-plugin-solid case projects hold a thousand unrelated modules, four of them importing a
-hook; each case is now its own realm, and invalid #0, #1, #4, #5 and #6 are reported (runtime
-twins `pure_writes::eslint_headline_cases_throw_review7`: the memo runs at once, the argument, a
-signal read, is evaluated, then the setter throws `REACTIVE_WRITE_IN_OWNED_SCOPE`; a store's
-guard throws before it calls the updater). On the evaluation corpus the whole project's write
-premise holds in 18 of 23 projects (14 of 15 apps, `smail` now; 4 of 8 libraries); in the five
-refuted, the CLI prints how many files hold it per realm (`solid-flow` 0, `solid-devtools` 6,
-`solid-primitives` 20, `solid-router` 0, `solid-start` 205: a library's modules are one realm).

@@ -2604,6 +2604,10 @@ fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
             "",
         ),
         (
+            "import { createMemo, createStore } from \"solid-js\";\nimport { OBSERVE } from \"./facade\";\n",
+            "",
+        ),
+        (
             "import { createMemo, createStore } from \"solid-js\";\nimport * as S from \"solid-js\";\nconst OBSERVE = S.OBSERVE;\n",
             "",
         ),
@@ -2611,20 +2615,6 @@ fn writes_after_a_write_where_a_listener_may_throw_review_b2() {
         let code = format!("{imports}{extra}{listener}{body}");
         assert_eq!(attested(&code), ["state.a"], "{code}");
     }
-    // Through a project facade (review 7, FN-2): where the host attests the program fact, its
-    // reading followed the facade to Solid's `OBSERVE`, so this module's realm would refute
-    // it; an attesting host's word is taken and the name is not matched. Under a host that
-    // refutes the fact, the first write alone (the module's own proof proves nothing past it).
-    let facade = format!(
-        "import {{ createMemo, createStore }} from \"solid-js\";\nimport {{ OBSERVE }} from \"./facade\";\n{listener}{body}"
-    );
-    assert_eq!(attested(&facade), ["state.a", "state.b"], "{facade}");
-    let refuted = Run {
-        render: client(),
-        ..Run::default()
-    }
-    .go(&facade);
-    assert_eq!(refuted, ["state.a"], "{facade}");
     // A namespace read by a computed key, `require`, `import()`: nothing is proven (silent).
     for reach in [
         "import * as S from \"solid-js\";\nconst OBSERVE = S[\"OBS\" + \"ERVE\"];\n",

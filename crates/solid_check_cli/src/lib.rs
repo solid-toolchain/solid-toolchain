@@ -268,7 +268,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
             let mut checks = config
                 .checks()
                 .resolved_with(options.platform, options.conditions.as_deref())
-                .with_program(&program);
+                .with_uninstrumented(program.uninstrumented.clone());
             // The type layer answers the type questions: the grants only it can make are asked.
             checks.answers_types = answers_types;
             checks
@@ -448,18 +448,6 @@ fn print_program(program: &instrumentation::Program, took: std::time::Duration) 
         program.modules,
         ms(took)
     );
-    // Review 7 of lane B: per realm (what a page or an entry loads together), the files whose
-    // write premise holds where the whole project's is refuted.
-    if facts.write == instrumentation::REFUTED_FACT {
-        let holds = program
-            .by_file
-            .values()
-            .filter(|fact| fact.write == instrumentation::PROVEN_FACT)
-            .count();
-        eprintln!(
-            "uninstrumented: - per realm, the write premise holds for {holds} of the project's files"
-        );
-    }
     for reason in &program.reasons {
         eprintln!("uninstrumented: - {reason}");
     }

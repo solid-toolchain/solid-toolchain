@@ -86,32 +86,6 @@ pub struct Checks {
     /// The host answers the type questions (a type layer is linked and on):
     /// `solid_semantic::host::Host::answers_types`. `false` by default.
     pub answers_types: bool,
-    /// What a module checked under `render` is checked under where the program fact over what
-    /// a page or an entry loads with it differs from the whole project's
-    /// ([`Checks::with_program`]: review 7 of lane B). Empty by default.
-    pub by_file: FileRenders,
-}
-
-/// [`Checks::by_file`]: by path, the render configuration a module is checked under. Its `Debug`
-/// (part of a persistent cache's key) is a digest of the paths and their facts.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct FileRenders(Arc<std::collections::BTreeMap<String, RenderConfig>>);
-
-impl std::fmt::Debug for FileRenders {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-        for (path, render) in self.0.iter() {
-            hasher.update(&(path.len() as u64).to_le_bytes());
-            hasher.update(path.as_bytes());
-            hasher.update(format!("{:?}", render.uninstrumented).as_bytes());
-        }
-        write!(
-            f,
-            "FileRenders({}, {:032x})",
-            self.0.len(),
-            hasher.digest128()
-        )
-    }
 }
 
 /// The apps of a workspace whose own Vite config proved Solid's compiles
@@ -157,7 +131,6 @@ impl Default for Checks {
                 })
                 .collect(),
             answers_types: false,
-            by_file: FileRenders::default(),
         }
     }
 }
@@ -172,26 +145,7 @@ impl Checks {
         uninstrumented: solid_semantic::host::Uninstrumented,
     ) -> Self {
         self.render.uninstrumented = uninstrumented;
-        self.by_file = FileRenders::default();
         self
-    }
-
-    /// These checks with the host's program fact ([`Checks::with_uninstrumented`]), and per
-    /// module checked under `render` the fact over what a page or an entry loads with it where
-    /// it differs (`crate::instrumentation::Program::by_file`: review 7 of lane B). Called after
-    /// [`Checks::resolved_with`].
-    pub fn with_program(self, program: &crate::instrumentation::Program) -> Self {
-        let mut checks = self.with_uninstrumented(program.uninstrumented.clone());
-        let mut by_file = std::collections::BTreeMap::new();
-        for (path, fact) in &program.by_file {
-            if std::ptr::eq(checks.render_of(path), &checks.render) {
-                let mut render = checks.render.clone();
-                render.uninstrumented = fact.clone();
-                by_file.insert(path.clone(), render);
-            }
-        }
-        checks.by_file = FileRenders(Arc::new(by_file));
-        checks
     }
 
     /// The notice a host prints once when the workspace's TypeScript programs cannot all be
@@ -269,9 +223,6 @@ impl Checks {
     /// ([`Checks::runner_render`]), or the server-function pass's
     /// ([`Checks::server_functions`]).
     pub fn render_of(&self, path: &str) -> &RenderConfig {
-        if let Some(render) = self.by_file.0.get(path) {
-            return render;
-        }
         if let Some(workspace) = &self.workspace {
             // A test runner's module: nothing of a workspace's runner is proven.
             if solid_semantic::host::test_module(path) {
