@@ -361,16 +361,25 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
             && !resolves_inside(root, directory, specifier)
     });
     match outside {
-        Some(outside) => (
-            // What it loads is not read: it may branch on the build, and may write a mark.
-            scanned.flags
-                | program::flags::OUTSIDE
-                | program::flags::BUILD
-                | program::flags::SPELLCHECK
-                | program::flags::HIDES
-                | program::flags::DOM,
-            Some(outside),
-        ),
+        Some(outside) => {
+            // What it loads is not read: it may branch on the build, and may write a mark;
+            // project code outside the root may reach the DOM too (a package's, in
+            // `node_modules`, reaches only what it is handed, as a bare import's).
+            let dom = if outside.contains("node_modules/") {
+                0
+            } else {
+                program::flags::DOM
+            };
+            (
+                scanned.flags
+                    | program::flags::OUTSIDE
+                    | program::flags::BUILD
+                    | program::flags::SPELLCHECK
+                    | program::flags::HIDES
+                    | dom,
+                Some(outside),
+            )
+        }
         None => (scanned.flags, None),
     }
 }

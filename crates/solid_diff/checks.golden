@@ -342,6 +342,8 @@ conformance/solid/packages/web/test/server/select-value.spec.tsx:39:11 solid/no-
 conformance/solid/packages/web/test/server/select-value.spec.tsx:55:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/select-value.spec.tsx:71:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/server-diagnostics.spec.tsx:190:7 solid/validate-jsx-nesting
+conformance/solid/packages/web/test/server/server-diagnostics.spec.tsx:240:7 solid/validate-jsx-nesting
+conformance/solid/packages/web/test/server/server-diagnostics.spec.tsx:279:9 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/slot-hydration-3567.spec.tsx:158:13 solid/no-unused-signal
 conformance/solid/packages/web/test/server/spread-function-source.spec.tsx:103:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/spread-omit.spec.tsx:39:11 solid/no-unused-signal
@@ -352,6 +354,7 @@ conformance/solid/packages/web/test/server/ssr-errored-nested-preflush-4287.spec
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:347:7 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:386:7 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:417:7 solid/validate-jsx-nesting
+conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:456:9 solid/validate-jsx-nesting
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2425:9 solid/self-closing-comp
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2550:11 solid/no-unused-signal
 conformance/solid/packages/web/test/server/ssr-stream.spec.tsx:2573:11 solid/no-unused-signal

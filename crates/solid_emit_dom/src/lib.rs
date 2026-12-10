@@ -702,8 +702,11 @@ impl<'o> DomEmitter<'o> {
         layout: &'l Layout<'_>,
         source: &'l str,
     ) -> impl Iterator<Item = Diagnostic> + 'l {
-        layout.templates.iter().filter_map(move |template| {
-            solid_html::validate::markup_error(source, template.span, &template.closed)
+        // Each root built from a refused markup (identical markup registers once).
+        layout.templates.iter().flat_map(move |template| {
+            template.uses.iter().filter_map(move |&span| {
+                solid_html::validate::markup_error(source, span, &template.closed)
+            })
         })
     }
 

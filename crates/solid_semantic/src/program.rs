@@ -122,7 +122,9 @@ pub mod flags {
     pub const GLOBAL: u8 = 32;
     /// The module may reach an element it did not render, or replace a subtree: a member
     /// that walks or queries the DOM or writes a subtree ([`super::DOM_REACH`]), or `document`
-    /// read but for a member that reaches no element ([`super::DOCUMENT_ALONE`]). Its code
+    /// read but for a member that reaches no element ([`super::DOCUMENT_ALONE`]), or a JSX
+    /// `ref` handing its element to an import or a global; in a module that does not parse,
+    /// any of those names or `ref` in its text. Its code
     /// (a `ref`, an effect, `onSettled`) may then write any element's attribute after Solid
     /// does (review 4 B1).
     pub const DOM: u8 = 64;
@@ -275,8 +277,18 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
     let Ok(module) = solid_syntax::parse_source(&allocator, text, source_type) else {
         // Unread: anything may hold.
         let (specifiers, _) = specifiers(text);
+        // What reaches the DOM, by its tokens (a module another dialect writes: `.tsrx`).
+        let dom = if DOM_REACH
+            .iter()
+            .chain(["document", "ref"].iter())
+            .any(|token| text.contains(token))
+        {
+            flags::DOM
+        } else {
+            0
+        };
         return ModuleScan {
-            flags: found | flags::UNREAD,
+            flags: found | (flags::UNREAD & !flags::DOM) | dom,
             specifiers: specifiers.into_iter().map(str::to_owned).collect(),
             parsed: false,
         };
@@ -530,6 +542,89 @@ impl ModuleWalk<'_> {
             .is_none_or(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
     }
 
+    /// Whether `identifier` names an import or a global: code the scan does not read here.
+    fn foreign(&self, identifier: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        match identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        {
+            Some(symbol) => self
+                .scoping
+                .symbol_flags(symbol)
+                .contains(oxc_syntax::symbol::SymbolFlags::Import),
+            None => true,
+        }
+    }
+
+    /// Whether a `ref` value keeps its element among the module's own code: a binding the
+    /// module declares (its code is read here), or a function whose parameter is passed to no
+    /// import or global (the module's own code, read here, reaches what it reaches).
+    fn local_ref(&self, value: &Expression<'_>) -> bool {
+        struct Handed<'w, 's> {
+            walk: &'w ModuleWalk<'s>,
+            element: Option<oxc_syntax::symbol::SymbolId>,
+            handed: bool,
+        }
+        impl<'a> oxc_ast_visit::Visit<'a> for Handed<'_, '_> {
+            fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                let foreign = match call.callee.without_parentheses().get_inner_expression() {
+                    Expression::Identifier(callee) => self.walk.foreign(callee),
+                    _ => false,
+                };
+                if foreign
+                    && call.arguments.iter().any(|argument| {
+                        matches!(argument.as_expression().map(|e| e.without_parentheses()),
+                            Some(Expression::Identifier(identifier))
+                                if identifier.reference_id.get().and_then(|reference| {
+                                    self.walk.scoping.get_reference(reference).symbol_id()
+                                }) == self.element)
+                    })
+                {
+                    self.handed = true;
+                }
+                oxc_ast_visit::walk::walk_call_expression(self, call);
+            }
+        }
+        let parameter = |params: &oxc_ast::ast::FormalParameters<'_>| {
+            params.items.first().and_then(|item| match &item.pattern {
+                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                _ => None,
+            })
+        };
+        match value.without_parentheses().get_inner_expression() {
+            Expression::Identifier(identifier) => !self.foreign(identifier),
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| self.local_ref(element))
+            }),
+            Expression::ArrowFunctionExpression(arrow) => {
+                let mut walk = Handed {
+                    walk: self,
+                    element: parameter(&arrow.params),
+                    handed: false,
+                };
+                oxc_ast_visit::Visit::visit_arrow_function_expression(&mut walk, arrow);
+                !walk.handed
+            }
+            Expression::FunctionExpression(function) => {
+                let mut walk = Handed {
+                    walk: self,
+                    element: parameter(&function.params),
+                    handed: false,
+                };
+                oxc_ast_visit::Visit::visit_function(
+                    &mut walk,
+                    function,
+                    oxc_syntax::scope::ScopeFlags::Function,
+                );
+                !walk.handed
+            }
+            _ => false,
+        }
+    }
+
     /// A specifier the module loads: a string it spells, or (anything else) unknown.
     fn load(&mut self, source: &Expression<'_>) {
         match source.without_parentheses() {
@@ -747,6 +842,20 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
                 self.flags |= flags::BUILD;
             }
         }
+    }
+
+    fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
+        // A `ref` that hands its element to code the scan does not read (an import's
+        // function) may reach any element from it (review 4 B1).
+        if matches!(&attribute.name, oxc_ast::ast::JSXAttributeName::Identifier(name) if name.name == "ref")
+            && let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(container)) =
+                &attribute.value
+            && let Some(value) = container.expression.as_expression()
+            && !self.local_ref(value)
+        {
+            self.flags |= flags::DOM;
+        }
+        oxc_ast_visit::walk::walk_jsx_attribute(self, attribute);
     }
 
     fn visit_try_statement(&mut self, statement: &oxc_ast::ast::TryStatement<'a>) {
