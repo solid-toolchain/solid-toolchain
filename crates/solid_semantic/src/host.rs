@@ -107,8 +107,9 @@ pub struct Uninstrumented {
     /// [`crate::instrumentation::Premise::Read`]: a read of a signal or a store runs no code.
     pub read: Known<bool>,
     /// Review 10 of lane B, B5: the premises a module of the program certainly breaks by a hook
-    /// it installs (a positive installation shape: `enableExternalSource(…)`,
-    /// `OBSERVE.diagnostics.subscribe(…)`, `solid_semantic::instrumentation::installed`), within
+    /// it installs (a positive installation shape: a leading `enableExternalSource(…)` bridge,
+    /// `solid_semantic::instrumentation::installed`; it wraps computations alone, so a
+    /// consumer withdraws only a compute's report with it: review 12 of lane B, R12-1), within
     /// the refuted ones. A `Known(false)` premise outside it is one a module may break (a hook
     /// escaping as a value, a facade, a load of Solid's module, a Babel configuration): it keeps
     /// every proof that stands on the premise from adding a report, and withdraws none; only an

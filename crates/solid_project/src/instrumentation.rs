@@ -361,7 +361,7 @@ pub fn program<R: Resolver>(
         page_known = false;
         incomplete = Some("the page loads no script the host reads".to_owned());
     }
-    let (found, page_modules, page_paths, mut records) = context.read(wave, &mut seen);
+    let (found, page_modules, page_paths, mut records, _) = context.read(wave, &mut seen);
     // The page's fact counts what was found before its program (an injection's hook) too.
     let page_reasons: Vec<Reason> = reasons.iter().chain(&found).cloned().collect();
     // Review 10 of lane B, B6: its closure is known whole only where nothing was assumed of it:
@@ -379,7 +379,17 @@ pub fn program<R: Resolver>(
     reasons.extend(found);
     // Every other module of the walk: what the page's program did not read.
     rest.retain(|module| matches!(module, Module::File(path) if seen.insert(path.clone())));
-    let (found, rest_modules, _, rest_records) = context.read(rest, &mut seen);
+    let (found, rest_modules, _, rest_records, rest_targets) = context.read(rest, &mut seen);
+    // Review 12 of lane B, R12-4: a module of the page's program another module of the project
+    // loads (a test, a worker's entry, another entry) may run in another realm (a test runner,
+    // a worker), without what the page installs first; and where the rest is not read whole
+    // (a note: a module unread, a load unresolved or of no literal), the host cannot rule one
+    // out. Either way the page's install withdraws nothing.
+    let page_set: FxHashSet<&str> = page_paths.iter().map(String::as_str).collect();
+    let other_realm = rest_targets
+        .iter()
+        .any(|target| page_set.contains(target.as_str()))
+        || found.iter().any(|(premises, _)| premises.is_empty());
     records.extend(rest_records);
     reasons.extend(found);
     let modules = page_modules + rest_modules;
@@ -424,7 +434,11 @@ pub fn program<R: Resolver>(
         }
     };
     let uninstrumented = fact(&[&reasons], Premises::NONE);
-    let page_installs = context.leading(&html_pages, page_known, &records);
+    let page_installs = if other_realm {
+        Premises::NONE
+    } else {
+        context.leading(&html_pages, page_known, &records)
+    };
     // The page's own fact: its notes (what the page read assumed) and its program's routes.
     let page_fact = if page_known {
         fact(&[&page_reasons], page_installs)
@@ -462,12 +476,19 @@ struct Waves<'w, R> {
 
 impl<R: Resolver> Waves<'_, R> {
     /// Reads `wave` and every module it loads, transitively, none in `seen` (each added): the
-    /// reasons found, the modules read, and the files read.
+    /// reasons found, the modules read, the files read, their records, and every file a module
+    /// read loads (in `seen` before or not: review 12 of lane B, R12-4).
     fn read(
         &self,
         mut wave: Vec<Module>,
         seen: &mut FxHashSet<String>,
-    ) -> (Vec<Reason>, usize, Vec<String>, Vec<Record>) {
+    ) -> (
+        Vec<Reason>,
+        usize,
+        Vec<String>,
+        Vec<Record>,
+        FxHashSet<String>,
+    ) {
         let Waves {
             root_name,
             walked,
@@ -481,6 +502,7 @@ impl<R: Resolver> Waves<'_, R> {
         let mut reasons: Vec<Reason> = Vec::new();
         let mut files: Vec<String> = Vec::new();
         let mut records: Vec<Record> = Vec::new();
+        let mut targets: FxHashSet<String> = FxHashSet::default();
         let threads = std::thread::available_parallelism()
             .map_or(1, |threads| threads.get())
             .min(8);
@@ -546,13 +568,14 @@ impl<R: Resolver> Waves<'_, R> {
                         .map(|(premises, why)| (premises, relative(&root_name, &why))),
                 );
                 for path in next {
+                    targets.insert(path.clone());
                     if seen.insert(path.clone()) {
                         wave.push(Module::File(path));
                     }
                 }
             }
         }
-        (reasons, modules, files, records)
+        (reasons, modules, files, records, targets)
     }
 
     /// Review 11 of lane B, B6: the premises the program certainly breaks by an install that
@@ -590,7 +613,20 @@ impl<R: Resolver> Waves<'_, R> {
                 solid_html::page::PageScript::Data => true,
                 _ => false,
             });
-        if !all_modules || html.to_ascii_lowercase().contains("async") {
+        // Review 12 of lane B, R12-4: a frame or an embedded document is another realm.
+        let lower = html.to_ascii_lowercase();
+        if !all_modules
+            || lower.contains("async")
+            || ["frame", "<object", "<embed", "<portal", "worker"]
+                .iter()
+                .any(|token| lower.contains(token))
+        {
+            return Premises::NONE;
+        }
+        // Review 12 of lane B, R12-4: a module that may start another realm (a worker, a
+        // worklet, a frame, an in-source test), which may run a module of the program without
+        // the page's install: the realms are not known, no withdrawal.
+        if records.iter().any(|record| record.realm) {
             return Premises::NONE;
         }
         let Some(Script::Src(first)) = scripts.first() else {
@@ -649,6 +685,8 @@ struct Record {
     hook: Premises,
     installs: Premises,
     first: Option<String>,
+    /// [`Routes::realm`] (review 12 of lane B, R12-4).
+    realm: bool,
 }
 
 /// The note of a load no literal names (`solid_semantic::instrumentation::COMPUTED_LOAD`): the
@@ -706,6 +744,7 @@ fn visit<R: Resolver>(
         hook: routes.hook,
         installs: routes.installs,
         first: routes.first.clone(),
+        realm: routes.realm,
     });
     for written in &routes.loads {
         if written == solid_semantic::instrumentation::COMPUTED_LOAD {
@@ -1019,7 +1058,7 @@ fn parse_on_stack(path: &str, text: &str) -> Reading {
 fn key(path: &str, digest: Digest) -> u128 {
     let mut hasher = Xxh3::new();
     for field in [
-        b"solid-project instrumentation routes 4".as_slice(),
+        b"solid-project instrumentation routes 5".as_slice(),
         &FORMAT.to_le_bytes(),
         BUILD_ID.as_bytes(),
         path.as_bytes(),
@@ -1034,7 +1073,11 @@ fn key(path: &str, digest: Digest) -> u128 {
 
 /// A reading's entry: the premises its hooks break, the dynamic load, the loads.
 fn encode(routes: &Routes) -> Vec<u8> {
-    let mut bytes = vec![routes.hook.bits(), routes.installs.bits()];
+    let mut bytes = vec![
+        routes.hook.bits(),
+        routes.installs.bits(),
+        u8::from(routes.realm),
+    ];
     let string = |bytes: &mut Vec<u8>, text: &str| {
         bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
@@ -1076,6 +1119,11 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
     let mut input = Input { bytes, at: 0 };
     let hook = Premises::from_bits(input.take(1)?[0])?;
     let installs = Premises::from_bits(input.take(1)?[0])?;
+    let realm = match input.take(1)?[0] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
     let first = match input.take(1)?[0] {
         0 => None,
         1 => Some(input.string()?),
@@ -1090,6 +1138,7 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
         hook,
         installs,
         first,
+        realm,
         loads,
     })
 }
@@ -1574,6 +1623,7 @@ mod tests {
             installs: Premises::READ,
             loads: vec!["./a".to_owned(), "pkg/x".to_owned()],
             first: Some("./a".to_owned()),
+            realm: true,
         };
         assert_eq!(decode(&encode(&routes)), Some(routes));
         let plain = Routes::default();

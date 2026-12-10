@@ -689,14 +689,29 @@ fact, each asserting `main`'s answer, and the controls) and end to end in
   makes the app's modules neither owned nor refuted, and `no-innerhtml`'s overwrite report
   needs this compiler or the native one attested.
 - **Instrumentation** (B5, B6, B7): a hook withdraws `main`'s report only where it is
-  certainly installed (an import of an attribution engine's entry, a hook export called, an
-  `OBSERVE.diagnostics` subscription, a write through `DEV` or `sharedConfig`); a module the
+  certainly installed (a leading bridge, below); a module the
   page loads takes only the hooks the page's own program installs (a test module's install is
   its runner's program's), any other module the whole walk's; a hook a module only may reach (an escape, a facade, a
   namespace, a dead `import()`) leaves the premise unknown: `main`'s reports stay and no new one
   is made. The page's fact is complete only with no note at all; its scripts are read by an
   HTML tokenizer (comments and `<template>` contents inert, every JavaScript MIME type live, an
   unknown type unfollowed). A configured Babel makes the program unknown.
+- **Installs that withdraw** (review 12 of lane B): the one install that withdraws a report is a
+  leading `enableExternalSource` bridge whose `track` never calls the compute, and it withdraws
+  only a compute's report (`createMemo`, an effect's compute half): it wraps computations
+  alone, so a component's body and a `createRoot` callback still run as written and keep
+  `main`'s report (solid-refresh's memo around a component is a default, not attested:
+  `solid({ refresh: false })`), R12-1. A throwing `OBSERVE.diagnostics` subscriber installs
+  nothing: Solid still throws at the write, with the subscriber's error (R12-2). In a
+  TypeScript module the first import counts only where every compile keeps it (a bare
+  `import "x"`, a binding read as a value, `export *`); one `verbatimModuleSyntax` decides (a
+  binding used as a type alone, `import { type A }`, `import {}`, `export { x } from`) leaves
+  the module evaluated first unknown, and `import type` is skipped (R12-3). A page module
+  another realm may run gets no withdrawal: any module of the program naming a worker, a
+  worklet, a frame or an in-source test, an HTML page with a frame or an embedded document,
+  another module of the project (a test, a worker's entry) loading a page module, or a project
+  module outside the page not read whole (R12-4). A `createRoot` callback's write, never
+  `main`'s, is new and is withheld under an unknown premise.
 
 ## eslint-plugin-solid 0.20.1's invalid cases this rule leaves silent, and #8
 

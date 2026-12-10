@@ -212,9 +212,14 @@ impl Check for NoWriteInPureComputation {
         // the premise where one is reached (`RenderConfig::uninstrumented`; the ruling of
         // 2026-12-10: nothing else is evidence of one). Review 10 of lane B, B5: only a hook
         // certainly installed withdraws `main`'s report; one that may be reached is unknown.
-        if cx.installs_instrumentation(InstrumentedPremise::Write) {
-            return;
-        }
+        //
+        // Review 12 of lane B, R12-1: the one installation shape is a compute bridge
+        // (`enableExternalSource`), which wraps computations alone (`setupComputedNode` →
+        // `wireExternalSource`): a component's body (`createComponent` runs it untracked, in no
+        // computation; solid-refresh's memo around it is a default, not attested:
+        // `solid({ refresh: false })`) and a root's callback still run as written. It withdraws
+        // only the reports of a compute's own code (below, `bridged`).
+        let bridged = cx.installs_instrumentation(InstrumentedPremise::Write);
         // A light walk first: the call-graph facts are built only where a tuple's setter is
         // called directly in a function that may be a scope (a necessary condition of a report).
         let mut walk = Walk {
@@ -533,12 +538,21 @@ impl Check for NoWriteInPureComputation {
             };
             // Review 11 of lane B, B8: what `main` never reports, whatever the holder (a
             // module-level async compute's prefix included).
+            //
+            // Review 12 of lane B: a `createRoot` callback's write is never `main`'s (it has no
+            // such scope), so it is new too: under an unknown premise (a hook reached, or a
+            // bridge installed, which runs root callbacks as written but leaves the premise
+            // unknown) it is not added.
             let added = root.is_some()
                 || at.is_some()
+                || matches!(scope, Scope::Root)
                 || write.asynchronous.is_some()
                 || matches!(scope, Scope::Compute(SolidPrimitive::CreateDeferred))
                 || holder.is_some_and(|holder| calls.anonymous_default() == Some(holder));
             let strict = added || holder.is_none();
+            if bridged && matches!(scope, Scope::Compute(_)) {
+                continue;
+            }
             reports.push((
                 write.span,
                 at,
@@ -575,6 +589,11 @@ impl Check for NoWriteInPureComputation {
             let Some(&scope) = contexts.get(&compute) else {
                 continue;
             };
+            // Review 12 of lane B, R12-1: the callback runs inside the compute, which a bridge
+            // never calls.
+            if bridged && matches!(scope, Scope::Compute(_)) {
+                continue;
+            }
             if region.get(compute) != Reach::Yes {
                 continue;
             }

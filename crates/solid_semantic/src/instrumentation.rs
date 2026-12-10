@@ -320,21 +320,22 @@ pub fn installed(program: &Program<'_>, scoping: &Scoping) -> Premises {
 ///   is one of Solid's runtime entries ([`solid_module`]): no project code runs while it loads;
 /// - its body is import declarations, then, first of all else, an expression statement that is
 ///   the install call;
-/// - the call is one of two shapes whose behaviour is read in Solid 2.0.4's dist and run in
-///   the review's Chromium controls: `enableExternalSource({ factory: () => ({ track: () => …,
-///   … }) })`, a bridge whose `track` takes no parameter and the factory none, so the compute
-///   function it is handed is never called (no write in a compute runs); and
-///   `OBSERVE.diagnostics.subscribe(function () { throw …; })`, a listener whose first statement
-///   throws (a diagnostic emitted stops at it). A listener that returns (`subscribe(() =>
-///   {})`), a `track` that may call the compute, or any other hook changes nothing proven;
+/// - the call is the one shape whose behaviour is read in Solid 2.0.4's dist and run in the
+///   review's Chromium controls: `enableExternalSource({ factory: () => ({ track: () => …, …
+///   }) })`, a bridge whose `track` takes no parameter and the factory none, so the compute
+///   function of a *computation* it is handed is never called (no write in a compute runs).
+///   It wraps computations alone (`setupComputedNode` → `wireExternalSource`): a component's
+///   body, a root's callback run as written, and a consumer withdraws only a compute's report
+///   with it (review 12 of lane B, R12-1). A listener (`OBSERVE.diagnostics.subscribe`), even
+///   one that throws, changes nothing proven (review 12, R12-2: the write still throws, with
+///   the listener's error); a `track` that may call the compute, or any other hook, neither;
 /// - the hook binding is imported by name from Solid and referenced by that call alone.
 pub fn leading_install(program: &Program<'_>, scoping: &Scoping) -> Premises {
     leading_shape(program, scoping).map_or(Premises::NONE, |(premises, _)| premises)
 }
 
 /// [`leading_install`], with the routes [`Reach`] counts for the module where the install is
-/// its only one (the hook's import and its call for `enableExternalSource`, the call alone for
-/// `OBSERVE`, whose import counts none). The installer imports no Solid namespace, no default,
+/// its only one (the hook's import and its call for `enableExternalSource`). The installer imports no Solid namespace, no default,
 /// no `DEV` or `sharedConfig`, re-exports nothing, and binds one hook: anything else may reach
 /// another.
 fn leading_shape(program: &Program<'_>, scoping: &Scoping) -> Option<(Premises, u32)> {
@@ -418,26 +419,10 @@ fn leading_shape(program: &Program<'_>, scoping: &Scoping) -> Option<(Premises, 
             });
         return skips.then(|| (hook_premises("enableExternalSource"), 2));
     }
-    if let Expression::StaticMemberExpression(subscribe) = &call.callee
-        && subscribe.property.name == "subscribe"
-        && let Expression::StaticMemberExpression(diagnostics) = &subscribe.object
-        && diagnostics.property.name == "diagnostics"
-        && only(&diagnostics.object, "OBSERVE")
-    {
-        let body: Option<&FunctionBody<'_>> = match argument {
-            Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
-                ArrowFunctionBody::FunctionBody(body) => Some(body),
-                _ => None,
-            },
-            Expression::FunctionExpression(function) => function.body.as_deref(),
-            _ => None,
-        };
-        if body.is_some_and(|body| {
-            matches!(body.statements.first(), Some(Statement::ThrowStatement(_)))
-        }) {
-            return Some((Premises::ALL, 1));
-        }
-    }
+    // Review 12 of lane B, R12-2: a diagnostics listener that throws installs nothing.
+    // `emitDiagnostic` calls it synchronously before the guard's own `throw`: its error only
+    // replaces Solid's message, and the write is still refused at the same point (Chromium:
+    // `caught: subscriber saw REACTIVE_WRITE_IN_OWNED_SCOPE`, the signal unchanged).
     None
 }
 
@@ -503,22 +488,154 @@ fn returned_object<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e Expressio
 /// Review 11 of lane B, B6: the first module the module requests (`import`, `export … from`, in
 /// source order, types left out) that is not one of Solid's runtime entries or subpaths: the
 /// project module whose evaluation comes first, before the module's own code.
-pub fn first_request(program: &Program<'_>) -> Option<String> {
-    program.body.iter().find_map(|statement| {
-        let source = match statement {
-            Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
-                import.source.value.display().to_string()
-            }
-            Statement::ExportFromDeclaration(export) if !export.export_kind.is_type() => {
-                export.source.value.display().to_string()
-            }
-            Statement::ExportAllDeclaration(export) if !export.export_kind.is_type() => {
-                export.source.value.display().to_string()
-            }
-            _ => return None,
+///
+/// Review 12 of lane B, R12-3: in a TypeScript module the compile may erase a request
+/// (Vite's transform, `verbatimModuleSyntax` off by default, drops an import whose bindings are
+/// used as types alone, and an import of type specifiers alone). A request counts only where it
+/// is kept whatever the configuration ([`typescript_kept`]): a bare `import "x"`, an import one
+/// of whose bindings has a value reference, an `export * from`. One erased under every
+/// configuration (`import type`, `export type … from`) is skipped. Any other (a binding never
+/// used as a value, which `verbatimModuleSyntax` or `preserveValueImports` keeps; `import {}
+/// from`; `export { x } from`, which a whole-program compile may drop): the module evaluated
+/// first is unknown, `None`.
+pub fn first_request(program: &Program<'_>, scoping: &Scoping) -> Option<String> {
+    let typescript = program.source_type.is_typescript();
+    let excluded = if typescript {
+        let mut uses = TypeOnlyUses::default();
+        uses.visit_program(program);
+        uses.references
+    } else {
+        rustc_hash::FxHashSet::default()
+    };
+    for statement in &program.body {
+        let (source, kept) = match statement {
+            Statement::ImportDeclaration(import) => (
+                import.source.value.display().to_string(),
+                if typescript {
+                    typescript_kept(import, scoping, &excluded)
+                } else {
+                    Some(!import.import_kind.is_type())
+                },
+            ),
+            Statement::ExportFromDeclaration(export) => (
+                export.source.value.display().to_string(),
+                if export.export_kind.is_type() {
+                    Some(false)
+                } else if typescript {
+                    None
+                } else {
+                    Some(true)
+                },
+            ),
+            Statement::ExportAllDeclaration(export) => (
+                export.source.value.display().to_string(),
+                Some(!export.export_kind.is_type()),
+            ),
+            _ => continue,
         };
-        (!solid_module(&source) && !subpath(&source)).then_some(source)
-    })
+        if solid_module(&source) || subpath(&source) {
+            // Solid's runtime runs no project code, kept or erased.
+            continue;
+        }
+        match kept {
+            Some(true) => return Some(source),
+            Some(false) => continue,
+            None => return None,
+        }
+    }
+    None
+}
+
+/// Whether a TypeScript module's `import` is kept by the compile (review 12 of lane B, R12-3):
+/// `Some(false)` where every configuration erases it (`import type`), `Some(true)` where every
+/// one keeps it (no specifier list: `import "x"`; a binding with a value reference other than
+/// in `excluded`), `None` otherwise.
+fn typescript_kept(
+    import: &ImportDeclaration<'_>,
+    scoping: &Scoping,
+    excluded: &rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+) -> Option<bool> {
+    if import.import_kind.is_type() {
+        return Some(false);
+    }
+    let Some(specifiers) = &import.specifiers else {
+        return Some(true);
+    };
+    let valued = specifiers.iter().any(|specifier| {
+        if let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier
+            && specifier.import_kind.is_type()
+        {
+            return false;
+        }
+        specifier.local().symbol_id.get().is_some_and(|symbol| {
+            scoping
+                .get_resolved_reference_ids(symbol)
+                .iter()
+                .any(|&reference| {
+                    !excluded.contains(&reference) && {
+                        let flags = scoping.get_reference(reference).flags();
+                        flags.is_value() && !flags.is_type() && !flags.is_value_as_type()
+                    }
+                })
+        })
+    });
+    valued.then_some(true)
+}
+
+/// The references a TypeScript compile may drop with the binding they name, though read as
+/// values (review 12 of lane B, R12-3): a local `export { x }` and `export default x` (dropped
+/// where `x` is a type), `export = x`, and an `import y = x` (dropped where `y` is used as a
+/// type alone).
+#[derive(Default)]
+struct TypeOnlyUses {
+    references: rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>,
+    depth: u32,
+}
+
+impl<'a> Visit<'a> for TypeOnlyUses {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.depth > 0
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.references.insert(reference);
+        }
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        for specifier in &export.specifiers {
+            if let ModuleExportName::IdentifierReference(identifier) = &specifier.local
+                && let Some(reference) = identifier.reference_id.get()
+            {
+                self.references.insert(reference);
+            }
+        }
+        walk::walk_export_named_declaration(self, export);
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        let bare = matches!(
+            export
+                .declaration
+                .as_expression()
+                .map(Expression::without_parentheses),
+            Some(Expression::Identifier(_))
+        );
+        self.depth += u32::from(bare);
+        walk::walk_export_default_declaration(self, export);
+        self.depth -= u32::from(bare);
+    }
+
+    fn visit_ts_export_assignment(&mut self, export: &TSExportAssignment<'a>) {
+        self.depth += 1;
+        walk::walk_ts_export_assignment(self, export);
+        self.depth -= 1;
+    }
+
+    fn visit_ts_import_equals_declaration(&mut self, import: &TSImportEqualsDeclaration<'a>) {
+        self.depth += 1;
+        walk::walk_ts_import_equals_declaration(self, import);
+        self.depth -= 1;
+    }
 }
 
 struct Reach<'s> {
@@ -1251,6 +1368,13 @@ pub struct Routes {
     /// The first project module the module requests ([`first_request`], review 11 of lane B,
     /// B6): what a host follows to find the module evaluated first.
     pub first: Option<String>,
+    /// Review 12 of lane B, R12-4: the module's text names a way to start another realm
+    /// ([`REALM_TOKENS`]: a `Worker`, a `SharedWorker`, a service worker, a worklet's
+    /// `addModule`, `importScripts`, an `import.meta.url` a worker URL is built from, an
+    /// `iframe`, Vitest's in-source tests), which may run a module of the program without what
+    /// the page installed first. Read in the text, comments and strings included: a false hit
+    /// only withholds a withdrawal.
+    pub realm: bool,
     /// The specifiers the module loads at run time, in source order: imports and re-exports
     /// not erased as types, `import("x")`, `require("x")`, `import x = require("x")`; and
     /// [`COMPUTED_LOAD`] for each load no literal names (`import(x)`, `import.meta.glob(…)`,
@@ -1262,9 +1386,25 @@ pub struct Routes {
 /// host proving a program's modules whole needs to know it may load more).
 pub const COMPUTED_LOAD: &str = "\0computed";
 
+/// What [`Routes::realm`] looks for in a module's text (review 12 of lane B, R12-4).
+pub const REALM_TOKENS: &[&str] = &[
+    "Worker",
+    "worker",
+    "Worklet",
+    "worklet",
+    "addModule",
+    "importScripts",
+    "import.meta.url",
+    "iframe",
+    "IFrame",
+    "IFRAME",
+    "srcdoc",
+    "srcDoc",
+    "import.meta.vitest",
+];
+
 /// [`Routes`] of a module. Linear in the module.
 pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
-    let _ = text;
     let mut walk = Reach::new(scoping);
     let mut loads = Loads {
         scoping,
@@ -1293,7 +1433,8 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
     Routes {
         hook,
         installs,
-        first: first_request(program),
+        first: first_request(program, scoping),
+        realm: REALM_TOKENS.iter().any(|token| text.contains(token)),
         loads: loads.loads,
     }
 }
@@ -1482,11 +1623,137 @@ mod tests {
         routes(&module.program, &scoping, code)
     }
 
+    /// [`read`]'s routes, `code` parsed as `source_type`.
+    fn read_as(code: &str, source_type: oxc_span::SourceType) -> Routes {
+        let allocator = oxc_allocator::Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, allocator.alloc_str(code), source_type)
+            .expect("parses");
+        let scoping = oxc_semantic::SemanticBuilder::new()
+            .build(&module.program)
+            .semantic
+            .into_scoping();
+        routes(&module.program, &scoping, code)
+    }
+
+    /// Review 12 of lane B, R12-3: in a TypeScript module a request is the first one evaluated
+    /// only where every compile keeps it; `import type` is skipped; anything a configuration
+    /// decides (`verbatimModuleSyntax`) leaves the first unknown. In JavaScript every non-type
+    /// request is kept.
+    #[test]
+    fn first_request_counts_only_kept_typescript_imports_review12() {
+        let ts = oxc_span::SourceType::tsx();
+        let js = oxc_span::SourceType::jsx();
+        let cases: &[(&str, oxc_span::SourceType, Option<&str>)] = &[
+            // Kept by every compile.
+            (r#"import "./a";"#, ts, Some("./a")),
+            (
+                r#"import { x } from "./a"; console.log(x);"#,
+                ts,
+                Some("./a"),
+            ),
+            (r#"import X from "./a"; const e = <X />;"#, ts, Some("./a")),
+            (r#"import * as N from "./a"; N.f();"#, ts, Some("./a")),
+            (r#"export * from "./a";"#, ts, Some("./a")),
+            (
+                r#"import { x } from "./a"; const y = x as number;"#,
+                ts,
+                Some("./a"),
+            ),
+            // Erased by every compile: skipped.
+            (
+                r#"import type { T } from "./t"; import "./a";"#,
+                ts,
+                Some("./a"),
+            ),
+            (
+                r#"export type { T } from "./t"; import "./a";"#,
+                ts,
+                Some("./a"),
+            ),
+            (
+                r#"import { createSignal } from "solid-js"; import "./a";"#,
+                ts,
+                Some("./a"),
+            ),
+            // Erased by default, kept under `verbatimModuleSyntax`: unknown.
+            (
+                r#"import { T } from "./t"; import "./a"; let v: T;"#,
+                ts,
+                None,
+            ),
+            (r#"import { T } from "./t"; import "./a";"#, ts, None),
+            (r#"import { type T } from "./t"; import "./a";"#, ts, None),
+            (r#"import {} from "./t"; import "./a";"#, ts, None),
+            (
+                r#"import { x } from "./t"; type U = typeof x; import "./a";"#,
+                ts,
+                None,
+            ),
+            (
+                r#"import { x } from "./t"; export { x }; import "./a";"#,
+                ts,
+                None,
+            ),
+            (
+                r#"import { x } from "./t"; export default x; import "./a";"#,
+                ts,
+                None,
+            ),
+            (
+                r#"import { x } from "./t"; import y = x; import "./a";"#,
+                ts,
+                None,
+            ),
+            (
+                r#"import { I } from "./t"; class C implements I {} import "./a";"#,
+                ts,
+                None,
+            ),
+            (r#"export { x } from "./t"; import "./a";"#, ts, None),
+            // JavaScript: nothing is erased.
+            (r#"import { x } from "./t"; import "./a";"#, js, Some("./t")),
+            (r#"export { x } from "./t";"#, js, Some("./t")),
+        ];
+        for (code, source_type, first) in cases {
+            assert_eq!(
+                read_as(code, *source_type).first.as_deref(),
+                *first,
+                "{code}"
+            );
+        }
+    }
+
+    /// Review 12 of lane B, R12-4: a module naming a way to start another realm.
+    #[test]
+    fn realm_tokens_review12() {
+        for (code, realm) in [
+            (
+                "new Worker(new URL('./w.js', import.meta.url), { type: 'module' });",
+                true,
+            ),
+            ("new SharedWorker('/w.js');", true),
+            ("navigator.serviceWorker.register('/sw.js');", true),
+            ("CSS.paintWorklet.addModule('/p.js');", true),
+            ("importScripts('/x.js');", true),
+            ("const u = new URL('./x', import.meta.url);", true),
+            (
+                "document.body.append(document.createElement('iframe'));",
+                true,
+            ),
+            ("if (import.meta.vitest) {}", true),
+            ("import W from './w.js?worker';", true),
+            ("requestAnimationFrame(() => {});", false),
+            ("import { createSignal } from 'solid-js';", false),
+        ] {
+            assert_eq!(read(code).realm, realm, "{code}");
+        }
+    }
+
     /// Review 10 of lane B, B5, and review 11, B6: a premise is installed only by the module's
     /// leading install (every module it requests Solid's, the install its first statement past
     /// the imports, its binding used by that call alone, the module's only route) of a shape
-    /// whose behaviour changes the outcome: a bridge whose `track` never calls the compute, a
-    /// diagnostics listener whose first statement throws. Every other shape, or one placed
+    /// whose behaviour changes the outcome: a bridge whose `track` never calls the compute
+    /// (review 12, R12-2: a throwing diagnostics listener is none). Every other shape, or one placed
     /// where it may not run first, breaks the premise as "may" and installs nothing.
     #[test]
     fn installed_only_from_an_installation_shape_review10() {
@@ -1502,13 +1769,14 @@ mod tests {
                 r#"import { createMemo, enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => { return { "track": () => 0 }; } }); createMemo(() => 1);"#.to_owned(),
                 Premises::ALL,
             ),
+            // Review 12, R12-2: a throwing listener only replaces Solid's error.
             (
                 r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(function () { throw new Error("stop"); });"#.to_owned(),
-                Premises::ALL,
+                Premises::NONE,
             ),
             (
                 r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(() => { throw 1; });"#.to_owned(),
-                Premises::ALL,
+                Premises::NONE,
             ),
             // Review 11, B6: not first, not run, removed or replaced.
             (bridge("console.log(1); ", ""), Premises::NONE),
@@ -1660,6 +1928,7 @@ mod tests {
                 hook: Premises::NONE,
                 installs: Premises::NONE,
                 first: Some("./side".to_owned()),
+                realm: false,
                 loads: [
                     "solid-js", "./side", "./facade", "pkg", "./Page", "./cjs", "./eq"
                 ]
