@@ -101,8 +101,13 @@ describe("projectRoot", () => {
     fs.writeFileSync(page, '<body spellcheck="false"><div id="root"></div></body>\n');
     expect(compiler.projectFileChanged(page)).toBe(true);
     expect(check()).toEqual([]);
-    // A stylesheet moves nothing; outside the root, or under node_modules: nothing.
+    // A stylesheet created moves nothing (no import landed outside); one gone may be where an
+    // import landed: read again. Outside the root, or under node_modules: nothing.
+    expect(check()).toEqual([]);
+    fs.writeFileSync(path.join(dir, "src/app.css"), "a {}\n");
     expect(compiler.projectFileChanged(path.join(dir, "src/app.css"), true)).toBe(false);
+    fs.rmSync(path.join(dir, "src/app.css"));
+    expect(compiler.projectFileChanged(path.join(dir, "src/app.css"), true)).toBe(true);
     expect(compiler.projectFileChanged(path.join(dir, "node_modules/x/a.html"))).toBe(false);
     expect(() => compiler.projectFileChanged("")).toThrow(/takes a file path/);
   });

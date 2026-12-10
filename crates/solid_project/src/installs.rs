@@ -184,6 +184,26 @@ const FOREIGN_COMPONENTS: [&str; 4] = ["vue", "svelte", "astro", "mdx"];
 /// [`program_scan`] reads (as written, with a source extension, or a directory's `index`),
 /// outside its [`UNSCANNED`] directories. A query (`?raw`) is read as its file.
 fn resolves_inside(root: &Path, directory: &Path, specifier: &str) -> bool {
+    landing(directory, specifier).is_some_and(|candidate| read_under(root, &candidate))
+}
+
+/// Whether a relative import that does not land inside ([`resolves_inside`]) lands on project
+/// code that may reach the DOM ([`solid_semantic::program::flags::DOM`]): a file there, not a package's in
+/// `node_modules` (which reaches only what it is handed, as a bare import's). An import that
+/// lands on nothing loads no code (the build fails); a file created there is read again
+/// ([`program_moved`]).
+fn lands_on_page_code(directory: &Path, specifier: &str) -> bool {
+    landing(directory, specifier).is_some_and(|candidate| {
+        !std::path::absolute(&candidate)
+            .ok()
+            .and_then(|path| path.to_str().map(crate::normalize_path))
+            .is_some_and(|path| path.split('/').any(|part| part == "node_modules"))
+    })
+}
+
+/// The file a relative import lands on: the first candidate that is a file, the one a
+/// bundler loads.
+fn landing(directory: &Path, specifier: &str) -> Option<std::path::PathBuf> {
     let specifier = specifier.split(['?', '#']).next().unwrap_or(specifier);
     let base = directory.join(specifier);
     let mut candidates = vec![base.clone()];
@@ -195,11 +215,7 @@ fn resolves_inside(root: &Path, directory: &Path, specifier: &str) -> bool {
         candidates.push(appended.into());
         candidates.push(base.join(format!("index.{extension}")));
     }
-    // The first candidate that is a file is the one a bundler loads.
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .is_some_and(|candidate| read_under(root, &candidate))
+    candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
 /// Whether `file` is one [`program_scan`]'s walk reads: under `root` once `.` and `..` are
@@ -363,12 +379,11 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
     match outside {
         Some(outside) => {
             // What it loads is not read: it may branch on the build, and may write a mark;
-            // project code outside the root may reach the DOM too (a package's, in
-            // `node_modules`, reaches only what it is handed, as a bare import's).
-            let dom = if outside.contains("node_modules/") {
-                0
-            } else {
+            // project code there may reach the DOM too.
+            let dom = if lands_on_page_code(directory, &outside) {
                 program::flags::DOM
+            } else {
+                0
             };
             (
                 scanned.flags
@@ -553,6 +568,30 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         Scratch(directory)
+    }
+
+    /// Review 4 B1: an import landing outside the root on project code may reach the DOM; one
+    /// landing in `node_modules`, or on nothing (a file renamed away), loads no such code.
+    #[test]
+    fn an_import_landing_outside_reaches_the_dom_only_on_project_code() {
+        use solid_semantic::program::flags;
+        let scratch = project(&[
+            ("shared/dom.js", "export const a = 1;\n"),
+            ("app/node_modules/x/index.js", "export const b = 1;\n"),
+            ("app/src/a.js", "import './x.js';\n"),
+        ]);
+        let root = scratch.path().join("app");
+        let module = root.join("src/a.js");
+        let flags_of = |text: &str| scan_file(&root, &module, text).0;
+        let outside = flags_of("import { a } from '../../shared/dom.js';\n");
+        assert_ne!(outside & flags::OUTSIDE, 0);
+        assert_ne!(outside & flags::DOM, 0);
+        let package = flags_of("import { b } from '../node_modules/x/index.js';\n");
+        assert_ne!(package & flags::OUTSIDE, 0);
+        assert_eq!(package & flags::DOM, 0);
+        let missing = flags_of("import { c } from './gone';\n");
+        assert_ne!(missing & flags::OUTSIDE, 0);
+        assert_eq!(missing & flags::DOM, 0);
     }
 
     #[test]

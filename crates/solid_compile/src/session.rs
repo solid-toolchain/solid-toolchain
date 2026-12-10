@@ -294,7 +294,21 @@ impl<'a, 'o> Session<'a, 'o> {
     /// The tree, its scoping and the lint rules' facts slots of this generation
     /// (`solid_check::Shared`, which [`Session::run_checks`] fills): for a reader beside the rules
     /// (the project's cross-module rule) to read the same slots, never derive them again.
+    /// The slots answer whether code outside the module's elements may write them
+    /// (`solid_check::prime_writers_outside`), whether or not a lint rule ran.
     pub fn checked(&mut self) -> (&Module<'a>, &Scoping, &solid_check::Shared) {
+        self.facts(solid_check::NEEDS);
+        {
+            let facts = &self.facts.as_ref().expect("filled").facts;
+            let slots = self.checks.get_or_insert_with(shared);
+            solid_check::prime_writers_outside(
+                &self.module,
+                facts,
+                self.plans.as_ref(),
+                &self.options,
+                slots,
+            );
+        }
         self.scoping();
         let scoping = match &self.facts {
             Some(slot) if slot.scoped => &slot.facts.scoping,
