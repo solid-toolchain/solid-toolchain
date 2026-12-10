@@ -363,14 +363,14 @@ fn what_cannot_reach_it_leaves_the_world_closed() {
             "pattern-other",
             vec![(
                 "src/load.ts",
-                "import { join } from 'node:path';\nexport const load = (n: string) => import(join('/m', n, `${n}.contract.ts`));\n",
+                "import { join } from 'node:path';\nexport const loadContract = (n: string) => import(join('/m', n, `${n}.contract.ts`));\n",
             )],
         ),
         (
             "named-const",
             vec![(
                 "src/load.ts",
-                "const url = '/src/state.ts';\nexport const load = () => import(url);\n",
+                "const url = '/src/state.ts';\nexport const loadState = () => import(url);\n",
             )],
         ),
         // Text naming the stem inside a word, a bundle holding a copy of the code.
@@ -1265,10 +1265,10 @@ export default mergeConfig(base, { plugins: [solid()] });
             );
         }
     }
-    // A config's alias targets in JSON (a spread of it would open the world: its keys are
-    // not known); the control names another file.
+    // A config's alias targets in JSON: no literal path, so the world is open whatever the
+    // table names (review 3, default-deny).
     let table = "import { defineConfig } from 'vite';\nimport aliases from './aliases.json';\nexport default defineConfig({ resolve: { alias: { ui: aliases.ui } } });\n";
-    for (target, expected) in [("/src/Row.tsx", 1), ("/lib/other.ts", 0)] {
+    for (target, expected) in [("/src/Row.tsx", 1), ("/lib/other.ts", 1)] {
         let json = format!(r#"{{ "ui": "{target}" }}"#);
         let fixture = Fixture::new(
             &format!("alias-json-{expected}"),
@@ -1287,12 +1287,14 @@ export default mergeConfig(base, { plugins: [solid()] });
             "alias json {target}"
         );
     }
-    // A config (only on disk) importing what the walk cannot place; the control, a package.
+    // A config (only on disk) importing what the walk cannot place: a package's preset too
+    // (its config is not read: review 3, default-deny); the control, a bundler's package.
     for (test, specifier, expected) in [
         ("subpath", "#config/base", 1),
         ("missing", "./vite.base.js", 1),
         ("own-package", "app/vite.base.js", 1),
-        ("package", "some-preset/vite", 0),
+        ("package", "some-preset/vite", 1),
+        ("bundler", "vite", 0),
     ] {
         let config = format!(
             "import {{ mergeConfig }} from 'vite';\nimport base from '{specifier}';\nexport default mergeConfig(base, {{}});\n"
@@ -1337,7 +1339,9 @@ export default mergeConfig(base, { plugins: [solid()] });
         let project = fixture.project(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]);
         assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1, "{test}");
     }
-    // The same file, no link, imported by nothing: no bundler reads it.
+    // The same file, no link, imported by nothing: a tool may be pointed at it where the walk
+    // does not read (a CI command, an environment variable), so it opens the world (review 3,
+    // default-deny).
     assert_eq!(
         reports_with(
             "config-unlinked",
@@ -1349,7 +1353,7 @@ export default mergeConfig(base, { plugins: [solid()] });
                 ("src/Other.tsx", UI_OTHER),
             ],
         ),
-        0
+        1
     );
 }
 
@@ -1915,5 +1919,433 @@ fn settling_every_answer_is_linear_in_questions_and_texts() {
     assert!(
         large * 2 <= small * 9,
         "work at 16: {small}, at 64: {large} (more than 4.5 times)"
+    );
+}
+
+/// A probe: its name, the files over the base fixture, the reports expected.
+type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, usize);
+
+/// Files over the base fixture.
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// Review 3: the closed world is default-deny. Each probe maps `ui` to `src/Row.tsx` (or may)
+/// where the walk does not read: a config a tool names or that imports no bundler, an alias
+/// value not written as a literal path, Babel reached through another config, a modelled
+/// plugin reading a file the walk does not. Each keeps the true report; each control closes.
+#[test]
+fn review_3_closed_world_holes_keep_the_report() {
+    let babel = "module.exports = { presets: ['solid'], plugins: [['module-resolver', { alias: { ui: './src/Row.tsx' } }]] };\n";
+    let vite = |alias: &str| {
+        format!(
+            "import {{ defineConfig, loadEnv }} from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig(({{ mode }}) => {{\n  const env = loadEnv(mode, process.cwd(), '');\n  return {{ plugins: [solid()], resolve: {{ alias: {{ ui: {alias} }} }} }};\n}});\n"
+        )
+    };
+    let r_env = vite("`/src/${env.UI_COMPONENT}.tsx`");
+    let r_env2 = vite("process.env.UI_ENTRY");
+    let literal = vite("'/lib/other.ts'");
+    let resolved = vite("fileURLToPath(new URL('./lib/other.ts', import.meta.url))").replace(
+        "import solid",
+        "import { fileURLToPath } from 'node:url';\nimport solid",
+    );
+    let cfgflag = |config: &str| {
+        format!(
+            r#"{{ "name": "app", "private": true, "type": "module", "scripts": {{ "dev": "vite --config {config}" }} }}"#
+        )
+    };
+    let r_cfgflag = cfgflag("vite.lib.js");
+    let cfgflag_read = cfgflag("vite.lib.config.js");
+    let tsconfig_paths = |argument: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from 'vite-plugin-solid';\nimport tsconfigPaths from 'vite-tsconfig-paths';\nexport default defineConfig({{ plugins: [solid(), tsconfigPaths({argument})] }});\n"
+        )
+    };
+    let t_proj = tsconfig_paths("{ projects: ['./config/app.json'] }");
+    let t_plain = tsconfig_paths("");
+    let t_root = tsconfig_paths("{ root: './config' }");
+    let method = "import { defineConfig } from 'vite';\nexport default defineConfig({ resolve: { get alias() { return { ui: process.env.UI }; } } });\n";
+    let assigned = "import { defineConfig } from 'vite';\nconst config = defineConfig({ resolve: {} });\nconfig.resolve.alias = { ui: process.env.UI };\nexport default config;\n";
+    let spread = "import { defineConfig } from 'vite';\nconst extra = globalThis.extra;\nexport default defineConfig({ ...extra });\n";
+    let vprojects = |projects: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vitest/config';\nexport default defineConfig({{ test: {{ projects: [{projects}] }} }});\n"
+        )
+    };
+    let c_vprojects = vprojects("'./test/dom.vitest.js'");
+    let inline_projects = vprojects("{ test: { name: 'dom', environment: 'jsdom' } }");
+    let alias_object = "export default { resolve: { alias: { ui: '/src/Row.tsx' } } };\n";
+    let other_alias = "export default { resolve: { alias: { ui: '/lib/other.ts' } } };\n";
+    let cases: Vec<Case<'_>> = vec![
+        // BLOCKER 1: configs a tool names, or that import no bundler.
+        (
+            "r_sb",
+            vec![(
+                ".storybook/main.js",
+                "import path from 'node:path';\nexport default {\n  framework: { name: 'storybook-solidjs-vite' },\n  async viteFinal(config) {\n    config.resolve.alias = { ...config.resolve.alias, ui: path.resolve(import.meta.dirname, '../src/Row.tsx') };\n    return config;\n  },\n};\n",
+            )],
+            1,
+        ),
+        (
+            "r_ws",
+            vec![(
+                "vitest.workspace.js",
+                "export default [{ extends: './vite.config.js', test: { name: 'dom' }, resolve: { alias: { ui: '/src/Row.tsx' } } }];\n",
+            )],
+            1,
+        ),
+        (
+            "r_cfgflag",
+            vec![("package.json", &r_cfgflag), ("vite.lib.js", alias_object)],
+            1,
+        ),
+        (
+            "r_cfgflag_read",
+            vec![
+                ("package.json", &cfgflag_read),
+                ("vite.lib.config.js", other_alias),
+            ],
+            0,
+        ),
+        (
+            "c_vprojects",
+            vec![
+                ("vitest.config.js", &c_vprojects),
+                ("test/dom.vitest.js", alias_object),
+            ],
+            1,
+        ),
+        (
+            "c_vprojects_inline",
+            vec![("vitest.config.js", &inline_projects)],
+            0,
+        ),
+        (
+            "c_creq",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { createRequire } from 'node:module';\nimport { mergeConfig } from 'vite';\nconst req = createRequire(import.meta.url);\nconst base = req('./vite.base.cjs');\nexport default mergeConfig(base, {});\n",
+                ),
+                (
+                    "vite.base.cjs",
+                    "module.exports = { resolve: { alias: { ui: '/src/Row.tsx' } } };\n",
+                ),
+            ],
+            1,
+        ),
+        (
+            "c_dyn2",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { mergeConfig } from 'vite';\nconst { default: base } = await import(new URL('./vite.base.js', import.meta.url).href);\nexport default mergeConfig(base, {});\n",
+                ),
+                ("vite.base.js", alias_object),
+            ],
+            1,
+        ),
+        // BLOCKER 2: alias values not written as literal paths.
+        (
+            "r_env",
+            vec![("vite.config.js", &r_env), (".env", "UI_COMPONENT=Row\n")],
+            1,
+        ),
+        ("r_env2", vec![("vite.config.js", &r_env2)], 1),
+        ("literal", vec![("vite.config.js", &literal)], 0),
+        ("resolved", vec![("vite.config.js", &resolved)], 0),
+        (
+            "c_json",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport { readFileSync } from 'node:fs';\nconst table = JSON.parse(readFileSync('./aliases.json', 'utf8'));\nexport default defineConfig({ resolve: { alias: { ui: table.ui } } });\n",
+                ),
+                ("aliases.json", r#"{ "ui": "/src/Row.tsx" }"#),
+            ],
+            1,
+        ),
+        // BLOCKER 3: Babel through another config.
+        (
+            "r_bcf",
+            vec![
+                (
+                    "webpack.config.js",
+                    "const path = require('path');\nmodule.exports = { module: { rules: [{ test: /\\.jsx$/, loader: 'babel-loader', options: { configFile: path.resolve(__dirname, 'tools/babel.js') } }] } };\n",
+                ),
+                ("tools/babel.js", babel),
+            ],
+            1,
+        ),
+        (
+            "r_jest",
+            vec![
+                (
+                    "jest.config.js",
+                    "module.exports = { transform: { '\\\\.[jt]sx?$': ['babel-jest', { configFile: './tools/babel.js' }] } };\n",
+                ),
+                ("tools/babel.js", babel),
+            ],
+            1,
+        ),
+        (
+            "r_pkgjest2",
+            vec![
+                (
+                    "package.json",
+                    r#"{ "name": "app", "private": true, "jest": { "transform": { "\\.[jt]sx?$": ["babel-jest", { "configFile": "./tools/babel.js" }] } } }"#,
+                ),
+                ("tools/babel.js", babel),
+            ],
+            1,
+        ),
+        // BLOCKER 4: a modelled plugin reading a file the walk does not.
+        (
+            "t_proj",
+            vec![
+                ("vite.config.js", &t_proj),
+                (
+                    "config/app.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "baseUrl": "..", "paths": { "ui": ["src/Row.tsx"] } }, "include": ["../src"] }"#,
+                ),
+            ],
+            1,
+        ),
+        ("t_plain", vec![("vite.config.js", &t_plain)], 0),
+        // Each check alone: the file the config hands on is imported by a script too (no
+        // root), so only the config's own construct opens the world.
+        (
+            "t_root",
+            vec![
+                ("vite.config.js", &t_root),
+                (
+                    "config/tsconfig.json",
+                    r#"{ "compilerOptions": { "baseUrl": "..", "paths": { "ui": ["src/Row.tsx"] } } }"#,
+                ),
+            ],
+            1,
+        ),
+        ("method", vec![("vite.config.js", method)], 1),
+        (
+            "vite_root",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nexport default defineConfig({ root: process.env.SITE });\n",
+            )],
+            1,
+        ),
+        (
+            "cfgflag_imported",
+            vec![
+                ("package.json", &r_cfgflag),
+                ("vite.lib.js", alias_object),
+                ("scripts/run.mjs", "import '../vite.lib.js';\n"),
+            ],
+            1,
+        ),
+        (
+            "creq_imported",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { createRequire } from 'node:module';\nimport { mergeConfig } from 'vite';\nconst req = createRequire(import.meta.url);\nexport default mergeConfig(req('./vite.base.js'), {});\n",
+                ),
+                ("vite.base.js", alias_object),
+                ("scripts/run.mjs", "import '../vite.base.js';\n"),
+            ],
+            1,
+        ),
+        (
+            "dyn_imported",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { mergeConfig } from 'vite';\nconst name = './vite.base.js';\nconst { default: base } = await import(name);\nexport default mergeConfig(base, {});\n",
+                ),
+                ("vite.base.js", alias_object),
+                ("scripts/run.mjs", "import '../vite.base.js';\n"),
+            ],
+            1,
+        ),
+        (
+            "json_whole",
+            vec![
+                (
+                    "vite.config.js",
+                    "import { defineConfig } from 'vite';\nimport { readFileSync } from 'node:fs';\nexport default defineConfig(JSON.parse(readFileSync('./vite.json', 'utf8')));\n",
+                ),
+                (
+                    "vite.json",
+                    r#"{ "resolve": { "alias": { "ui": "/src/Row.tsx" } } }"#,
+                ),
+            ],
+            1,
+        ),
+        ("assigned", vec![("vite.config.js", assigned)], 1),
+        (
+            "assign_into",
+            vec![(
+                "vite.config.js",
+                "import { defineConfig } from 'vite';\nconst config = defineConfig({ resolve: { alias: {} } });\nObject.assign(config.resolve.alias, { ui: process.env.UI });\nexport default config;\n",
+            )],
+            1,
+        ),
+        ("spread", vec![("vite.config.js", spread)], 1),
+    ];
+    let mut wrong = Vec::new();
+    for (test, files, expected) in cases {
+        let mut files = files;
+        files.push(("src/Other.tsx", UI_OTHER));
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Default-deny: a code file nothing imports is a test, a story, a page's script, a config the
+/// walk reads, or a script no tool reads as its config; any other opens the world (an
+/// unreached module exporting a default, a CommonJS module, a loader's hooks).
+#[test]
+fn a_root_no_tool_is_known_to_read_opens_the_world() {
+    let cases: [(&str, Files<'_>, usize); 12] = [
+        (
+            "default-root",
+            &[("lib/tool.js", "export default { a: 1 };\n")],
+            1,
+        ),
+        (
+            "cjs-root",
+            &[("lib/tool.cjs", "module.exports = { a: 1 };\n")],
+            1,
+        ),
+        (
+            "hooks-root",
+            &[(
+                "lib/hooks.mjs",
+                "export async function resolve(s, c, next) { return next(s, c); }\n",
+            )],
+            1,
+        ),
+        (
+            "register-root",
+            &[(
+                "lib/run.mjs",
+                "import { register } from 'node:module';\nregister('./hooks.mjs', import.meta.url);\n",
+            )],
+            1,
+        ),
+        (
+            "bun-root",
+            &[("lib/preload.ts", "Bun.plugin({ name: 'x', setup() {} });\n")],
+            1,
+        ),
+        (
+            "babel-root",
+            &[("lib/run.mjs", "import '@babel/register';\n")],
+            1,
+        ),
+        (
+            "gulpfile",
+            &[("gulpfile.js", "export function build() {}\n")],
+            1,
+        ),
+        // A cycle nothing else imports: each file is a root.
+        (
+            "cycle",
+            &[
+                ("lib/a.js", "import './b.js';\nexport default {};\n"),
+                ("lib/b.js", "import './a.js';\nexport const b = 1;\n"),
+            ],
+            1,
+        ),
+        // Recognised: a script, a test, a story, a declaration file.
+        (
+            "script",
+            &[(
+                "scripts/run.mjs",
+                "import { readFileSync } from 'node:fs';\nexport function run() { return readFileSync('x'); }\n",
+            )],
+            0,
+        ),
+        ("test", &[("src/Row.test.tsx", "export default {};\n")], 0),
+        (
+            "story",
+            &[("src/Row.stories.tsx", "export default { title: 'Row' };\n")],
+            0,
+        ),
+        (
+            "declaration",
+            &[("src/env.d.ts", "export default interface X {}\n")],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, files, expected) in cases {
+        let found = reports_with(test, files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A page's script: an entry, whatever it exports.
+    let page = "<!doctype html><script type=\"module\" src=\"/src/main.tsx\"></script>\n";
+    let main = "import { App } from './App';\nexport default App;\n";
+    assert_eq!(
+        reports_with("page", &[("index.html", page), ("src/main.tsx", main)]),
+        0
+    );
+    assert_eq!(reports_with("no-page", &[("src/main.tsx", main)]), 1);
+}
+
+/// Review 3 (LSP cost): a change on disk at a file the walk never read (an unrelated JSON
+/// file) moves no answer, so none is settled again; one it read (a page) settles them all.
+#[test]
+fn a_change_the_walk_never_read_settles_nothing_again() {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut app = String::new();
+    let mut tags = String::new();
+    for i in 0..16 {
+        files.push((
+            format!("src/R{i}.tsx"),
+            format!(
+                "export function R{i}(props) {{\n  const label = props.label;\n  return <div>{{label}}</div>;\n}}\n"
+            ),
+        ));
+        app.push_str(&format!("import {{ R{i} }} from './R{i}';\n"));
+        tags.push_str(&format!("<R{i} label=\"a\" />"));
+    }
+    app.push_str(&format!("export const App = () => <>{tags}</>;\n"));
+    files.push(("src/App.tsx".to_owned(), app));
+    files.push((
+        "index.html".to_owned(),
+        "<script type=\"module\" src=\"/src/App.tsx\"></script>\n".to_owned(),
+    ));
+    files.push(("site/sizes.json".to_owned(), r#"{ "a": 1 }"#.to_owned()));
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let fixture = Fixture::new("unread-change", &borrowed);
+    let held: Vec<&str> = files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .filter(|path| path.ends_with(".tsx"))
+        .collect();
+    let mut project = fixture.project(&held);
+    assert_eq!(fixture.reported(&project, "src/R0.tsx").len(), 0);
+    fixture.write("site/sizes.json", r#"{ "a": 2 }"#);
+    let json = fixture.path("site/sizes.json");
+    let (unread, _) = solid_kernel::work::counted(|| project.disk_changed(&[json.as_str()]));
+    assert_eq!(fixture.reported(&project, "src/R15.tsx").len(), 0);
+    fixture.write(
+        "index.html",
+        "<script type=\"module\" src=\"/src/App.tsx?v=2\"></script>\n",
+    );
+    let page = fixture.path("index.html");
+    let (read, _) = solid_kernel::work::counted(|| project.disk_changed(&[page.as_str()]));
+    assert_eq!(fixture.reported(&project, "src/R15.tsx").len(), 0);
+    assert!(
+        unread * 10 < read,
+        "an unrelated JSON edit: {unread} units, a page edit: {read}"
     );
 }

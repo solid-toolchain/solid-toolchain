@@ -40,7 +40,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 19;
+pub const FORMAT: u32 = 20;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -281,6 +281,7 @@ impl Writer {
             self.span(*span);
         }
         self.u8(u8::from(facts.bundler_open));
+        self.u8(u8::from(facts.configurable));
     }
 
     fn diagnostic(&mut self, diagnostic: &Diagnostic) {
@@ -490,6 +491,7 @@ impl<'b> Reader<'b> {
                     .collect::<Option<Vec<_>>>()?
             },
             bundler_open: self.bool()?,
+            configurable: self.bool()?,
         })
     }
 

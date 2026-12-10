@@ -931,11 +931,12 @@ impl<R: Resolver> Project<R> {
     pub fn disk_changed(&mut self, paths: &[&str]) -> Update {
         // What the cross-module prop fact's walk holds of the disk (`crate::foreign_props`):
         // the files changed are read again, an add, a removal or a link change walks again.
-        {
+        // Whether it dropped anything the walk read.
+        let moved = {
             let normalized: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
             let normalized: Vec<&str> = normalized.iter().map(String::as_str).collect();
-            self.foreign_props.disk_changed(&normalized);
-        }
+            self.foreign_props.disk_changed(&normalized)
+        };
         let stems: Vec<String> = paths
             .iter()
             .map(|path| normalize_path(path))
@@ -969,9 +970,18 @@ impl<R: Resolver> Project<R> {
             let moved = self.recheck_cross(&readers);
             files.extend(moved);
         }
-        // Any file on disk may open the world the cross-module prop fact closes
+        // A file on disk the walk read may open the world the cross-module prop fact closes
         // (`crate::foreign_props`), or add a way to the component: its answers are computed again
-        // and the files asking them settled again.
+        // and the files asking them settled again. A change at nothing it read (an unrelated
+        // JSON file, an edit of a file it never reads) moves no answer.
+        if !moved {
+            let mut update = Update {
+                change: Change::default(),
+                dirty: Default::default(),
+            };
+            update.dirty.files = files;
+            return update;
+        }
         self.foreign_props.reset();
         let readers: Vec<FileId> = self
             .build_readers()
@@ -2420,13 +2430,13 @@ impl<R: Resolver> Project<R> {
             let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
             self.foreign_props.texts_changed(&roots);
         }
-        if configs.is_empty() {
-            self.foreign_props.reset();
-        } else {
+        // An edit of a held file always settles the answers again (its facts moved).
+        if !configs.is_empty() {
             let configs: Vec<String> = configs.into_iter().map(str::to_owned).collect();
             let configs: Vec<&str> = configs.iter().map(String::as_str).collect();
             self.foreign_props.disk_changed(&configs);
         }
+        self.foreign_props.reset();
         self.reconstant(&dirty.files, init);
         for file in self.reconstant(&extra, Reask::None) {
             if !dirty.files.contains(&file) {
