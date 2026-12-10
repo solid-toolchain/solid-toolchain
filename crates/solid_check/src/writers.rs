@@ -591,6 +591,11 @@ pub struct Writers<'e, 'a> {
     spellings: FxHashMap<String, Vec<(String, Key)>>,
     tag: String,
     space: Space,
+    /// The server may print the element's markup (the build's `render.generate` not known
+    /// `"dom"`; review 9 B1): Solid's server compile drops a `prop:` write and prints each
+    /// spelling of a name as its own attribute, of which the HTML parser keeps the first. So
+    /// neither a forced property nor another spelling is a proof either way there.
+    server_markup: bool,
     /// What code outside the element may write after it is rendered (a `ref`, a query, ...).
     outside: &'e crate::Outside,
 }
@@ -612,6 +617,7 @@ impl<'e, 'a> Writers<'e, 'a> {
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
         space: Space,
+        server_markup: bool,
         scoping: &Scoping,
         consts: &ConstObjects,
         outside: &'e crate::Outside,
@@ -629,6 +635,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             spread,
             tag: tag.to_owned(),
             space,
+            server_markup,
             outside,
         };
         let mut halted = false;
@@ -714,6 +721,29 @@ impl<'e, 'a> Writers<'e, 'a> {
             if !prop_may_reflect(property) {
                 return;
             }
+            // The server's markup keeps the attribute the property would have replaced: a
+            // writer of it, never a proof (review 9 B1).
+            if self.server_markup {
+                let names = prop_reflects(&self.tag, self.space, property)
+                    .map(|name| vec![name])
+                    .or_else(|| prop_may_write(&self.tag, self.space, property));
+                match names {
+                    Some(names) => {
+                        for name in names {
+                            let entry = self.maybe.entry(self.folded(&name)).or_insert(key);
+                            if key > *entry {
+                                *entry = key;
+                            }
+                        }
+                    }
+                    None => {
+                        if self.unknown_attribute.is_none_or(|unknown| key > unknown) {
+                            self.unknown_attribute = Some(key);
+                        }
+                    }
+                }
+                return;
+            }
             let Some(attribute) = prop_reflects(&self.tag, self.space, property) else {
                 match prop_may_write(&self.tag, self.space, property) {
                     Some(names) => {
@@ -740,7 +770,7 @@ impl<'e, 'a> Writers<'e, 'a> {
                     (&mut self.listeners, slot)
                 }
                 Binding::Attribute => {
-                    if self.space == Space::Unknown {
+                    if self.space == Space::Unknown || self.server_markup {
                         let spellings =
                             self.spellings.entry(name.to_ascii_lowercase()).or_default();
                         match spellings.iter_mut().find(|(spelling, _)| spelling == name) {
@@ -775,8 +805,11 @@ impl<'e, 'a> Writers<'e, 'a> {
         }
     }
 
+    /// An HTML element's attribute name, ASCII-lowercased: the same attribute in every
+    /// spelling. Not where the server may print the markup: there each spelling is its own
+    /// attribute until the parser keeps the first (review 9 B1).
     fn folded(&self, name: &str) -> String {
-        if self.space == Space::Html {
+        if self.space == Space::Html && !self.server_markup {
             name.to_ascii_lowercase()
         } else {
             name.to_owned()

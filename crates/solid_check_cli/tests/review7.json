@@ -25,7 +25,8 @@
    "App.jsx:5 no-accessor-as-prop"
   ],
   "expected": [
-   "App.jsx:4 no-unused-signal"
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
   ],
   "files": {
    "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nimport {createSignal} from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title} {...{TITLE:\"Save\"}}>Save</div>, document.getElementById(\"root\"));\n",
@@ -223,7 +224,7 @@
    "App.js:2 valid-use-server"
   ],
   "files": {
-   "App.js": "//\u00a0@ts-nocheck\nexport function load() { const x = 1; \"use server\"; return x; }",
+   "App.js": "// @ts-nocheck\nexport function load() { const x = 1; \"use server\"; return x; }",
    "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
    "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
    "solid-check.json": "{\"serverDirective\":\"use server\",\"render\":{\"hydratable\":false}}"

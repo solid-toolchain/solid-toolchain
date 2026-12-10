@@ -5507,8 +5507,7 @@ fn review_6_probes() {
 /// `prop:` is a proven later writer, silent on both).
 #[test]
 fn review_7_probes() {
-    const NOT_BASE: [&str; 15] = [
-        "base-accessor-title-spread",
+    const NOT_BASE: [&str; 14] = [
         "base-accessor-undefined-spread",
         "base-event-nonfolded-literal",
         "base-event-shadow-undefined",
@@ -5629,11 +5628,13 @@ fn review_7_probes() {
 /// above, `.map` of an empty array) but the listed ones: proven replacements (an HTML
 /// element's reflecting `prop:title`, a later literal spread key, a nullish key), the owner's
 /// out-of-premise rulings (a replaced `toString`, an own `map` on an array) and the positive
-/// controls, each a new report the fixes keep.
+/// controls, each a new report the fixes keep. The `r9-…` probes are review 9's: where a server
+/// may print the markup (`render.generate` not known `"dom"`), a `prop:` write or another
+/// spelling of the name is no proof of replacement (the server drops one and prints the other
+/// beside it), so base's report stands.
 #[test]
 fn review_8_probes() {
-    const NOT_BASE: [&str; 17] = [
-        "a1c-html-a-prop",
+    const NOT_BASE: [&str; 20] = [
         "a3n-event-null-spread",
         "d1-nesting-input",
         "d2c-adds-control",
@@ -5644,12 +5645,18 @@ fn review_8_probes() {
         "lead-event-control",
         "lead-floor-accessor-spread-setchildren",
         "lead-floor-event-distinct-listeners-null-spread",
-        "lead-floor-reflection-html",
         "lead-map-own-method-accessor",
         "lead-map-own-method-aria",
         "lead-map-own-method-event",
         "lead-nesting-input-duplicates",
         "lead-nesting-input-visible",
+        // Review 9 B1: proven replacements only where no server prints the markup
+        // (`generate: "dom"`) or where a same-key merge or duplicate attribute decides.
+        "r9-case-c5",
+        "r9-casessr-c5",
+        "r9-dup-ssr",
+        "r9-ev-ssr-3",
+        "r9-s4-dom-only-prop",
     ];
     // New reports the fixes keep: the gates are not vacuous.
     const CONTROLS: [&str; 7] = [

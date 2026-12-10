@@ -157,6 +157,8 @@ impl Check for EventHandlers {
                 .shared
                 .namespaces(cx.module, cx.options)
                 .space(element.span.start),
+            server_markup: cx.render_config().generate.known()
+                != Some(&solid_semantic::host::OutputMode::Dom),
             custom,
             path: attribute_path(element),
             attributes: &element.attributes,
@@ -348,6 +350,9 @@ struct Element<'e, 'a> {
     tag: &'e str,
     /// The element's proven namespace ([`crate::writers::Namespaces`]).
     space: crate::writers::Space,
+    /// The server may print the element's markup (`render.generate` not known `"dom"`):
+    /// [`crate::writers::Writers::of`] reads no forced property or other spelling as a proof.
+    server_markup: bool,
     custom: bool,
     path: AttributePath,
     attributes: &'e [JSXAttributeItem<'a>],
@@ -409,6 +414,7 @@ impl<'e, 'a> Element<'e, 'a> {
                 self.attributes,
                 self.tag,
                 self.space,
+                self.server_markup,
                 self.scoping,
                 self.consts,
                 self.outside,
