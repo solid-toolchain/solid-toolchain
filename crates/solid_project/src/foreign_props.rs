@@ -768,7 +768,7 @@ impl Disk {
                     // another compiler reads imports from, which opens the world).
                     Some(kind) if kind.is_file() => {
                         listing.files.contains_key(path)
-                            || (Listing::kind(path).is_none() && !Listing::opens(path))
+                            || (Listing::kind(path).is_none() && !Listing::opens(path, Some(root)))
                     }
                     // Gone: nothing listed was there.
                     None => {
@@ -857,7 +857,7 @@ impl Module {
 pub fn reads_on_disk(path: &str) -> bool {
     let path = Path::new(path);
     Listing::kind(path).is_some()
-        || Listing::opens(path)
+        || Listing::opens(path, None)
         || path
             .extension()
             .is_some_and(|extension| extension == "json" || extension == "jsonc")
@@ -891,7 +891,7 @@ impl Listing {
                 && name.ends_with(".json"))
         {
             Some(Kind::Manifest)
-        } else if matches!(extension, "html" | "htm") {
+        } else if PAGE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()) {
             Some(Kind::Page)
         } else {
             None
@@ -902,17 +902,23 @@ impl Listing {
     /// imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`), or a Babel config
     /// (`.babelrc`, `.babelrc.*`, `babel.config.*`: Babel is detected, never modelled; checked
     /// before the code extensions, so `.babelrc.js` is one).
-    fn opens(path: &Path) -> bool {
+    fn opens(path: &Path, root: Option<&Path>) -> bool {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return false;
         };
+        let below = root.map(|root| path.strip_prefix(root).unwrap_or(path));
         name == ".babelrc"
             || name.starts_with(".babelrc.")
             || name.starts_with("babel.config.")
             || name.rsplit_once('.').is_some_and(|(_, extension)| {
-                matches!(extension, "mdx" | "astro" | "vue" | "svelte" | "marko")
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "mdx" | "astro" | "vue" | "svelte" | "marko"
+                    // Page templates that write no `<script` tag (review 6 B4).
+                    | "pug" | "jade" | "haml" | "slim"
+                )
             })
-            || (Listing::kind(path).is_none() && unread_config(path, name))
+            || (Listing::kind(path).is_none() && unread_config(below, name))
     }
 
     /// One walk of the directories under `root` (but `node_modules` and `.git`), reading
@@ -941,7 +947,7 @@ impl Listing {
                     // A link named as a text the walk reads (a config, a manifest, a page) or
                     // as one that opens the world: its target, read under its own name, is not
                     // read as one. Open.
-                    if Listing::opens(&entry.path())
+                    if Listing::opens(&entry.path(), Some(root))
                         || Listing::kind(&entry.path()).is_some_and(|kind| kind != Kind::Code)
                     {
                         return None;
@@ -965,11 +971,13 @@ impl Listing {
                     continue;
                 }
                 let path = entry.path();
-                if Listing::opens(&path) {
+                if Listing::opens(&path, Some(root)) {
                     return None;
                 }
                 if let Some(kind) = Listing::kind(&path) {
                     listing.files.insert(path, kind);
+                } else if markup_page(&path)? {
+                    listing.files.insert(path, Kind::Page);
                 }
             }
         }
@@ -981,6 +989,95 @@ impl Listing {
         listing.sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Some(listing)
     }
+}
+
+/// The extensions of the files the walk reads as pages ([`Kind::Page`]): HTML, and the
+/// templates a server renders as HTML (a backend's page that loads the dev server's modules:
+/// Vite's backend integration, review 6 B4).
+const PAGE_EXTENSIONS: [&str; 41] = [
+    "html",
+    "htm",
+    "shtml",
+    "shtm",
+    "xhtml",
+    "xht",
+    "php",
+    "phtml",
+    "php3",
+    "php4",
+    "php5",
+    "erb",
+    "rhtml",
+    "gohtml",
+    "tmpl",
+    "tpl",
+    "twig",
+    "njk",
+    "nunjucks",
+    "hbs",
+    "handlebars",
+    "mustache",
+    "ejs",
+    "eta",
+    "liquid",
+    "jinja",
+    "jinja2",
+    "j2",
+    "cshtml",
+    "vbhtml",
+    "razor",
+    "jsp",
+    "jspx",
+    "aspx",
+    "ascx",
+    "vm",
+    "ftl",
+    "eex",
+    "heex",
+    "edge",
+    "cfm",
+];
+
+/// Whether a file of no kind the walk lists (at `path`) is a page by its text: it holds a
+/// `<script` tag (case aside) and its extension is neither inert ([`INERT_EXTENSIONS`]) nor
+/// a data format's (JSON, YAML, TOML), which no server renders as a page (review 6 B4: a page
+/// of any other extension may load the module), and it is text: a NUL byte in its first 8 KiB
+/// marks a binary file (git's test: audio samples, archives), which is no page. `None` when it
+/// cannot be read (open).
+fn markup_page(path: &Path) -> Option<bool> {
+    use std::io::Read;
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if INERT_EXTENSIONS.contains(&extension)
+        || matches!(
+            extension,
+            "json" | "jsonc" | "json5" | "yaml" | "yml" | "toml"
+                // Binary formats (read no further than their name).
+                | "flac" | "aif" | "aiff" | "opus" | "aac" | "wma" | "mkv" | "avi" | "bin"
+                | "exe" | "dll" | "so" | "dylib" | "a" | "o" | "jar" | "class" | "db"
+                | "sqlite" | "psd" | "glb" | "7z" | "rar" | "xz" | "bz2" | "zst" | "br"
+        )
+    {
+        return Some(false);
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(8192).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return Some(false);
+    }
+    file.read_to_end(&mut bytes).ok()?;
+    Some(holds_script_tag(&bytes))
+}
+
+/// Whether `bytes` spell `<script` (case aside).
+fn holds_script_tag(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(at, &byte)| {
+        byte == b'<'
+            && bytes
+                .get(at + 1..at + 7)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(b"script"))
+    })
 }
 
 impl Part {
@@ -1131,8 +1228,10 @@ fn json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// release tools read ([`INERT_DIRECTORIES`]). Any other file (an asset, a document, another
 /// language's source, a table of data, a lockfile) is no tool's config by its name: a config
 /// that imports it is read ([`Kind::Data`]), and a `package.json` script naming it as a config
-/// opens the world.
-fn unread_config(path: &Path, name: &str) -> bool {
+/// opens the world. `below` is the file's path under the walk's root: a directory above the root
+/// is no part of the repository (a checkout under `~/.cargo` or `…/test-results`, review 6 B5);
+/// `None` (no root known) reads no directory as inert.
+fn unread_config(below: Option<&Path>, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let (stem, extension) = match lower.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, extension),
@@ -1148,7 +1247,7 @@ fn unread_config(path: &Path, name: &str) -> bool {
         || TOOL_FILES.contains(&lower.as_str());
     named
         && !inert_other(&lower, stem)
-        && !path.parent().is_some_and(|directory| {
+        && !below.and_then(Path::parent).is_some_and(|directory| {
             directory.components().any(|part| {
                 part.as_os_str()
                     .to_str()
@@ -1239,8 +1338,11 @@ const INERT_EXTENSIONS: [&str; 74] = [
 ];
 
 /// The names of files a tool reads by name that hold no `config`, `conf.` or `rc`: Vitest's
-/// workspace, Bun's, Cloudflare's, Nx's, Angular's, nodemon's and Cypress's configs.
-const TOOL_FILES: [&str; 18] = [
+/// workspace, Bun's, Cloudflare's, Nx's, Angular's, nodemon's and Cypress's configs, Jest's preset.
+const TOOL_FILES: [&str; 19] = [
+    // A package's Jest preset (`preset: "@org/jest"` reads `jest-preset.json` at its root: a
+    // workspace package's is under the repository, review 6 B2).
+    "jest-preset.json",
     "vitest.workspace.json",
     "vitest.workspace.jsonc",
     "vitest.workspace.yaml",
@@ -1285,7 +1387,14 @@ const INERT_DIRECTORIES: [&str; 14] = [
 /// by code as strings), linters, formatters, commit, review and release tools, deploy hosts
 /// (their build command is an accepted premise) and app shells (Tauri, Capacitor).
 fn inert_other(lower: &str, stem: &str) -> bool {
-    const DOTFILES: [&str; 36] = [
+    const DOTFILES: [&str; 42] = [
+        // A `.git` file: a worktree's or a submodule's pointer to its repository (review 6 N6).
+        ".git",
+        ".eslintcache",
+        ".gitlab-ci.yml",
+        ".travis.yml",
+        ".firebaserc",
+        ".sentryclirc",
         ".gitignore",
         ".gitattributes",
         ".gitkeep",
@@ -2237,6 +2346,12 @@ fn declaration_file(path: &Path) -> bool {
 /// not have. A dynamic `import` in the page's markup outside its scripts (an event handler's
 /// attribute, a `javascript:` URL) opens it too.
 fn page_part(text: &str) -> Option<Part> {
+    // A page that mentions Babel (its standalone build, `Babel.registerPlugin`, a `text/babel`
+    // script) may compile any module it loads with any plugin: Babel is detected, never
+    // modelled (review 6 B3).
+    if crate::foreign_config::mentions_babel(text) {
+        return None;
+    }
     let lower = text.to_ascii_lowercase();
     let mut part = Part::default();
     // The decoded strings of the import maps, indexed with the text.
@@ -2263,10 +2378,6 @@ fn page_part(text: &str) -> Option<Part> {
         markup.push_str(&text[from..open]);
         from = close;
         let body = &text[open..close];
-        if let Some(src) = tag_attribute(tag, tag_lower, "src") {
-            part.scripts.push(src.to_owned());
-            continue;
-        }
         let kind = tag_attribute(tag_lower, tag_lower, "type")
             .map(|kind| kind.trim().to_owned())
             .unwrap_or_default();
@@ -2316,8 +2427,13 @@ fn page_part(text: &str) -> Option<Part> {
         .iter()
         .any(|language| kind.contains(language))
             || matches!(kind.rsplit(['/', '-']).next(), Some("ts"));
+        // Checked before `src`: a compiled script loaded by `src` is compiled too (review 6 B3).
         if compiled {
             return None;
+        }
+        if let Some(src) = tag_attribute(tag, tag_lower, "src") {
+            part.scripts.push(src.to_owned());
+            continue;
         }
         if module || classic || (!data && kind != "importmap") {
             // An inline script; or one of a type the browser does not run, which only code
@@ -2338,14 +2454,19 @@ fn page_part(text: &str) -> Option<Part> {
             if read.bundler_open || !read.loads.closed {
                 return None;
             }
+            // The specifiers as the browser decodes them (`'./src/\u0052ow.jsx'`) name the
+            // module where the raw text does not (review 6 B1); a module or classic script's
+            // are the page's entries too.
             if module || classic {
-                part.scripts.extend(named);
-            } else {
-                part.loaded.extend(named);
+                part.scripts.extend(named.iter().cloned());
             }
+            part.loaded.extend(named);
             part.globs.extend(read.loads.globs);
             part.loaded.extend(read.loads.loaded);
             part.globals.extend(read.globals);
+        } else if data && !kind.contains("json") && markup_imports(body) {
+            // A template's markup, injected, runs its handlers' `import(…)` (review 6 N5).
+            return None;
         } else if kind == "importmap" && body.contains("\\u") {
             let value = crate::foreign_config::parse_jsonc(body)?;
             json_strings(&value, &mut strings);

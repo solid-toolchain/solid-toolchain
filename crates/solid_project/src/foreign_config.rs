@@ -273,6 +273,17 @@ pub(crate) fn drives_bundler(program: &Program<'_>) -> bool {
     })
 }
 
+/// Whether a Jest `preset` names a file (`./test/preset.json`, `/abs/preset.js`,
+/// `<rootDir>/preset.json`: Jest reads one starting with `.` or absolute as a path) rather than
+/// a package's name.
+pub(crate) fn preset_is_path(preset: &str) -> bool {
+    preset.starts_with('.')
+        || preset.starts_with('/')
+        || preset.starts_with('\\')
+        || preset.contains("<rootDir>")
+        || preset.as_bytes().get(1) == Some(&b':')
+}
+
 /// Whether `text` mentions Babel anywhere (case aside): a name, a `babel-loader`, `babel-jest`,
 /// `@babel/*` or `@rollup/plugin-babel` string, a comment. Babel is detected, never modelled
 /// (owner ruling, 2026-12-10): a config, a manifest or a script that names it opens the world.
@@ -1216,6 +1227,9 @@ fn names_unmodelled_keys(expression: &Expression<'_>) -> bool {
             };
             match key_name(&item.key) {
                 Ok(Some("inject" | "moduleNameMapper" | "babel")) | Err(()) => true,
+                Ok(Some("preset")) => !matches!(item.value.without_parentheses(),
+                    Expression::StringLiteral(preset)
+                        if preset.value.as_str().is_some_and(|preset| !preset_is_path(preset))),
                 Ok(Some(key)) if UNREAD_KEYS.contains(&key) => true,
                 Ok(Some("projects" | "workspace")) => !inline_projects(&item.value),
                 Ok(Some("extends")) => !extends_read(&item.value),
@@ -1324,6 +1338,14 @@ impl<'a> Visit<'a> for Keys<'_> {
                 }
             }
             Some("babel" | "inject" | "moduleNameMapper") => self.open = true,
+            // Jest's `preset` names a file of options (a `moduleNameMapper`) the walk does not
+            // read (review 6 B2): only a package's name (`ts-jest`, Nitro's `node-server`) is.
+            Some("preset")
+                if !matches!(self.eval(&it.value, 0),
+                    Some(Value::Text(preset)) if !preset_is_path(&preset)) =>
+            {
+                self.open = true;
+            }
             // `configFile: false`: no config file read.
             Some("configFile")
                 if matches!(it.value.without_parentheses(),
@@ -1352,6 +1374,7 @@ impl<'a> Visit<'a> for Keys<'_> {
                             | "babel"
                             | "inject"
                             | "moduleNameMapper"
+                            | "preset"
                             | "projects"
                             | "workspace"
                             | "extends"
@@ -1416,6 +1439,7 @@ impl<'a> Visit<'a> for Keys<'_> {
                                     | "presets"
                                     | "babel"
                                     | "inject"
+                                    | "preset"
                                     | "projects"
                                     | "workspace"
                                     | "extends"
@@ -1652,6 +1676,19 @@ pub(crate) fn manifest_opens(name: &str, text: &str) -> bool {
     }
     if text.contains("moduleNameMapper") {
         return true;
+    }
+    // Jest's `preset` (in its `jest` key) naming a file: its options are not read (review 6 B2).
+    if text.contains("preset") {
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
+            return true;
+        };
+        if let Some(preset) = manifest.get("jest").and_then(|jest| jest.get("preset"))
+            && !preset
+                .as_str()
+                .is_some_and(|preset| !preset_is_path(preset))
+        {
+            return true;
+        }
     }
     if !mentions_babel(text) {
         return false;

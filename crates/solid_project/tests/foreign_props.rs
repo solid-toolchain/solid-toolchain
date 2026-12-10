@@ -2931,3 +2931,220 @@ fn a_tool_config_of_no_listed_kind_created_on_disk_moves_the_answer() {
     project.disk_changed(&[page.as_str()]);
     assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
 }
+
+/// Review 6: five defaults kept the world closed where base reported `Row`. B1: an inline
+/// page script's specifier written with a JS escape (`'./src/Row.tsx'`) names the module
+/// to the browser, not to the page's raw text; B2: a Jest `preset` naming a file of options (a
+/// `moduleNameMapper`) the walk never read; B3: a `src` script of a compiled type, and a page
+/// that drives Babel; B4: a page of another extension (`.shtml`, a backend's `.php` template,
+/// any file holding `<script`); B5: an inert directory's name above the repository. N5: a
+/// template's handler `import(…)`; N6: a `.git` file, `.eslintcache` and CI files are inert.
+/// Each probe keeps the report; each control shows the closed world stays closed.
+#[test]
+fn review_6_fallback_defaults_keep_the_report() {
+    let page = |body: &str| format!("<div id=\"app\"></div>\n{body}\n");
+    let module = |code: &str| page(&format!("<script type=\"module\">\n{code}\n</script>"));
+    // B1: the backslash is in the page's text.
+    let escaped =
+        module("import * as m from './src/\\u0052ow.tsx';\nconsole.log(Object.values(m)[0]);");
+    let escaped_other = module("import './lib/\\u0078.css';");
+    let escaped_classic =
+        page("<script>\nimport('./src/\\u0052ow.tsx').then((m) => console.log(m));\n</script>");
+    let escaped_classic_other = page("<script>\nimport('./lib/\\u0078.css');\n</script>");
+    // B2.
+    let mapper = r#"{ "testEnvironment": "jsdom", "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#;
+    let jest_manifest = |preset: &str| {
+        format!(
+            r#"{{ "name": "app", "private": true, "type": "module", "jest": {{ "preset": "{preset}" }} }}"#
+        )
+    };
+    let manifest_path = jest_manifest("./test/preset.json");
+    let manifest_root_dir = jest_manifest("<rootDir>/test/preset.json");
+    let manifest_package = jest_manifest("ts-jest");
+    let jest_config = |preset: &str| {
+        format!("export default {{ testEnvironment: 'jsdom', preset: {preset} }};\n")
+    };
+    let config_path = jest_config("'./test/preset.json'");
+    let config_computed = jest_config("process.env.PRESET");
+    let config_package = jest_config("'ts-jest'");
+    let config_nitro = "export default { nitro: { preset: 'node-server' } };\n";
+    // B3.
+    let babel_src =
+        page("<script type=\"text/babel\" data-presets=\"solid\" src=\"/src/App.tsx\"></script>");
+    let typescript_src = page("<script type=\"text/typescript\" src=\"/src/App.tsx\"></script>");
+    let babel_driver =
+        page("<script>\nBabel.registerPlugin('live', () => ({ visitor: {} }));\n</script>");
+    let babel_standalone = page(
+        "<script src=\"https://unpkg.com/@babel/standalone/babel.min.js\"></script>\n<script type=\"module\" src=\"/src/App.tsx\"></script>",
+    );
+    let module_src = page("<script type=\"module\" src=\"/src/App.tsx\"></script>");
+    // B4.
+    let names_row = module("import { Row } from '/src/Row.tsx';\nconsole.log(Row);");
+    let names_none = module("console.log(1);");
+    let php = "<?php $title = 'x'; ?>\n<div id=\"app\"></div>\n<script type=\"module\">import 'http://localhost:5173/@vite/client'; import 'http://localhost:5173/src/Row.tsx';</script>\n";
+    let upper_tag =
+        "<div id=\"app\"></div>\n<SCRIPT type=\"module\">import '/src/Row.tsx';</SCRIPT>\n";
+    let late_nul = format!("{}\0{upper_tag}", " ".repeat(9000));
+    // N5.
+    let template = |handler: &str| {
+        page(&format!(
+            "<script type=\"text/html\" id=\"t\"><button onclick=\"{handler}\">go</button></script>"
+        ))
+    };
+    let template_import = template("import('./src/' + 'R' + 'ow.tsx')");
+    let template_plain = template("go()");
+    let mut wrong = Vec::new();
+    let cases: Vec<Case<'_>> = vec![
+        // B1
+        ("b1-module", vec![("other.html", &escaped)], 1),
+        ("b1-module-other", vec![("other.html", &escaped_other)], 0),
+        ("b1-classic", vec![("other.html", &escaped_classic)], 1),
+        (
+            "b1-classic-other",
+            vec![("other.html", &escaped_classic_other)],
+            0,
+        ),
+        // B2
+        (
+            "b2-manifest-path",
+            vec![
+                ("package.json", &manifest_path),
+                ("test/preset.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "b2-manifest-root-dir",
+            vec![
+                ("package.json", &manifest_root_dir),
+                ("test/preset.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "b2-manifest-package",
+            vec![("package.json", &manifest_package)],
+            0,
+        ),
+        (
+            "b2-config-path",
+            vec![
+                ("jest.config.mjs", &config_path),
+                ("test/preset.json", mapper),
+            ],
+            1,
+        ),
+        (
+            "b2-config-computed",
+            vec![("jest.config.mjs", &config_computed)],
+            1,
+        ),
+        (
+            "b2-config-package",
+            vec![("jest.config.mjs", &config_package)],
+            0,
+        ),
+        ("b2-config-nitro", vec![("app.config.mjs", config_nitro)], 0),
+        ("b2-preset-file", vec![("jest-preset.json", mapper)], 1),
+        ("b2-preset-unnamed", vec![("test/preset.json", mapper)], 0),
+        // B3
+        ("b3-babel-src", vec![("other.html", &babel_src)], 1),
+        (
+            "b3-typescript-src",
+            vec![("other.html", &typescript_src)],
+            1,
+        ),
+        ("b3-babel-driver", vec![("other.html", &babel_driver)], 1),
+        (
+            "b3-babel-standalone",
+            vec![("other.html", &babel_standalone)],
+            1,
+        ),
+        ("b3-module-src", vec![("other.html", &module_src)], 0),
+        // B4
+        ("b4-shtml", vec![("public/other.shtml", &names_row)], 1),
+        (
+            "b4-shtml-plain",
+            vec![("public/other.shtml", &names_none)],
+            0,
+        ),
+        ("b4-xhtml", vec![("public/other.xhtml", &names_row)], 1),
+        ("b4-php", vec![("templates/page.php", php)], 1),
+        ("b4-upper-ext", vec![("public/OTHER.HTML", &names_row)], 1),
+        ("b4-content", vec![("views/page.view", upper_tag)], 1),
+        (
+            "b4-content-plain",
+            vec![("views/page.view", "<div>Row</div>")],
+            0,
+        ),
+        (
+            "b4-pug",
+            vec![("views/page.pug", "script(src='/src/Row.tsx')")],
+            1,
+        ),
+        (
+            "b4-json",
+            vec![("src/locales/en.json", "{ \"a\": \"<script>Row\" }")],
+            0,
+        ),
+        // A binary file (a NUL byte first) is no page, whatever bytes follow.
+        (
+            "b4-binary",
+            vec![(
+                "samples/kick.sfz2",
+                "\0\0<script type=\"module\">import '/src/Row.tsx';</script>",
+            )],
+            0,
+        ),
+        // A NUL byte past the first 8 KiB: text, read.
+        ("b4-late-nul", vec![("views/page.view", &late_nul)], 1),
+        // N5
+        ("n5-template", vec![("other.html", &template_import)], 1),
+        (
+            "n5-template-plain",
+            vec![("other.html", &template_plain)],
+            0,
+        ),
+        // N6
+        (
+            "n6-git-file",
+            vec![("vendor/sub/.git", "gitdir: ../../.git/modules/sub")],
+            0,
+        ),
+        ("n6-eslintcache", vec![(".eslintcache", "[]")], 0),
+        ("n6-gitlab-ci", vec![(".gitlab-ci.yml", "build: {}")], 0),
+        ("n6-travis", vec![(".travis.yml", "language: node_js")], 0),
+        // B5: an inert directory's name above the repository is no part of it.
+        (
+            "b5/test-results/proj",
+            vec![("jest.config.json", mapper)],
+            1,
+        ),
+        ("b5/.cargo/proj", vec![("jest.config.json", mapper)], 1),
+        (
+            "b5/test-results/proj-inert",
+            vec![(".github/jest.config.json", mapper)],
+            0,
+        ),
+    ];
+    for (test, files, expected) in cases {
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("solid-foreign-props-b5"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 6 B5: `reads_on_disk` (no walk root) reads no directory as inert, so a host
+/// forwards an edit of a config under one.
+#[test]
+fn reads_on_disk_reads_no_ancestor_as_inert() {
+    assert!(solid_project::reads_on_disk(
+        "/home/u/.cargo/git/checkouts/app/jest.config.json"
+    ));
+    assert!(solid_project::reads_on_disk(
+        "/srv/test-results/app/other.shtml"
+    ));
+}
