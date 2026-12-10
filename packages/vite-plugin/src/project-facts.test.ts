@@ -165,6 +165,27 @@ describe('projectRoot', () => {
     expect(warnings).toHaveLength(2);
   });
 
+  // Review 5 FN6: a manifest under the root is one the root's package scan reads (another
+  // JSX runtime owns the package it marks), so an edit of it reads the root again.
+  it('reads the root again when a nested manifest changes', async () => {
+    const warnings = await dev(
+      {
+        'package.json': '{ "name": "app" }\n',
+        'index.html': PAGE,
+        'src/App.jsx': APP,
+        'src/package.json': '{ "dependencies": { "react": "19.0.0" } }\n',
+      },
+      async (server, root) => {
+        await requested(server);
+        const manifest = path.join(root, 'src/package.json');
+        writeFileSync(manifest, '{ "dependencies": {} }\n');
+        await changed(server, manifest, 'update');
+        await requested(server);
+      },
+    );
+    expect(warnings).toHaveLength(1);
+  });
+
   it('leaves the modules alone when an edit moves no fact', async () => {
     const warnings = await dev(
       {

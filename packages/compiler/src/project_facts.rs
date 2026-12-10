@@ -106,7 +106,8 @@ pub fn invalidate_project_facts() {
 /// the facts of each root read whose program scan it may move
 /// (`solid_project::installs::program_moved`: a page, a module created or removed, one whose
 /// scan flags or imports' landing moved, or a path created or removed where an import may
-/// now land) or whose manifests it is (a `package.json` above the root).
+/// now land) or whose manifests it is (a `package.json` at or above the root, or under it
+/// outside `node_modules`).
 /// Whether any was dropped. A dev server calls it on every file event; an edit that moves
 /// nothing keeps the facts read.
 #[napi(js_name = "projectFileChanged")]
@@ -121,9 +122,19 @@ pub fn project_file_changed(file: String, created_or_removed: Option<bool>) -> b
     let before = map.len();
     map.retain(|root, facts| {
         let root = std::path::Path::new(root);
-        let manifest_above = path.file_name() == Some(std::ffi::OsStr::new("package.json"))
-            && path.parent().is_some_and(|parent| root.starts_with(parent));
-        !(manifest_above
+        // A manifest at or above the root, or one under it the package scan reads
+        // (`solid_project::installs::jsx_packages`: not in `node_modules` or `.git`; review 5
+        // FN6).
+        let manifest = path.file_name() == Some(std::ffi::OsStr::new("package.json"))
+            && path.parent().is_some_and(|parent| {
+                root.starts_with(parent)
+                    || parent.strip_prefix(root).is_ok_and(|rest| {
+                        !rest.components().any(|part| {
+                            part.as_os_str() == "node_modules" || part.as_os_str() == ".git"
+                        })
+                    })
+            });
+        !(manifest
             || solid_project::installs::program_moved(
                 Some(&facts.program),
                 root,

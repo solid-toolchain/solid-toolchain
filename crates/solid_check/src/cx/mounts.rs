@@ -175,17 +175,71 @@ fn unwritten(cx: &CheckCx<'_, '_>, name: &str, value: Option<&JSXAttributeValue<
     }
 }
 
+/// Whether a `style` value may hide its element's subtree: a CSS text or an object the
+/// constants know, naming no `display`, `visibility` or `content-visibility` (in any spelling),
+/// does not; anything else may (`style={{ display: "none" }}`: no state is exposed below it,
+/// and no field there is shown; review 5 B5).
+fn style_may_hide(cx: &CheckCx<'_, '_>, value: Option<&JSXAttributeValue<'_>>) -> bool {
+    let hides = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["display", "visibility"]
+            .iter()
+            .any(|property| text.contains(property))
+            || text.contains('\\')
+    };
+    let Some(value) = value else {
+        return false;
+    };
+    if let JSXAttributeValue::ExpressionContainer(container) = value
+        && let Some(Expression::ObjectExpression(object)) = container
+            .expression
+            .as_expression()
+            .map(|expression| expression.without_parentheses().get_inner_expression())
+    {
+        return object.properties.iter().any(|property| match property {
+            oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) => property
+                .key
+                .static_name()
+                .is_none_or(|key| match key.as_js_str().as_str() {
+                    Some(key) => hides(key),
+                    None => true,
+                }),
+            _ => true,
+        });
+    }
+    match cx.attribute_value(value) {
+        Value::Known(Const::String(text)) => hides(&text),
+        Value::Known(Const::Null | Const::Undefined | Const::Bool(false)) => false,
+        _ => true,
+    }
+}
+
 /// The marks a native element may write on its subtree: an attribute that writes one
 /// ([`attribute_mark`], `attr:`/`prop:`/`bool:` spellings too) whose value does not leave it
 /// unwritten, a spread that may hold one (not closed: `CheckCx::spreads_closed`), a `ref` no
 /// fact proves writes nothing (`CheckCx::ref_writes_nothing`: code handed the element may write
-/// any).
+/// any). A `style` that may hide it ([`style_may_hide`]) hides; a `<fieldset>` that may be
+/// `disabled` disables the fields below it, whose spelling is then shown neither way (marked
+/// as a `spellcheck` writer; a field in its first `<legend>` is not disabled, and is silent
+/// too; review 5 B5).
 fn own_marks(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str]) -> u8 {
     let both = flags::SPELLCHECK | flags::HIDES;
     let mut marks = 0;
-    if !cx.spreads_closed(element, &["spellcheck", "aria-hidden", "hidden", "inert"]) {
+    if !cx.spreads_closed(
+        element,
+        &[
+            "spellcheck",
+            "aria-hidden",
+            "hidden",
+            "inert",
+            "style",
+            "disabled",
+        ],
+    ) {
         marks |= both;
     }
+    let fieldset = matches!(&element.opening_element.name,
+        JSXElementName::Identifier(tag) if tag.name.eq_ignore_ascii_case("fieldset"));
     for item in &element.opening_element.attributes {
         let JSXAttributeItem::Attribute(attribute) = item else {
             continue;
@@ -216,6 +270,18 @@ fn own_marks(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>, except: &[&str]) ->
         let mark = attribute_mark(name);
         if mark != 0 && !unwritten(cx, name, attribute.value.as_ref()) {
             marks |= mark;
+        }
+        if name.eq_ignore_ascii_case("style")
+            && (matches!(&attribute.name, JSXAttributeName::NamespacedName(_))
+                || style_may_hide(cx, attribute.value.as_ref()))
+        {
+            marks |= flags::HIDES;
+        }
+        if fieldset
+            && name.eq_ignore_ascii_case("disabled")
+            && !unwritten(cx, name, attribute.value.as_ref())
+        {
+            marks |= flags::SPELLCHECK;
         }
     }
     marks

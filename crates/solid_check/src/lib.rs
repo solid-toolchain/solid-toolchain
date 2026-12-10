@@ -791,7 +791,7 @@ pub fn prime_writers_outside(
             fix_output: FixOutput::Changes,
             out: &mut scratch,
         };
-        cx.writers_outside();
+        cx.outside_writers();
     }
 }
 

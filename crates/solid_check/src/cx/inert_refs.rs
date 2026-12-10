@@ -105,6 +105,12 @@ impl CheckCx<'_, '_> {
             .any(|around| span.end <= around.end)
     }
 
+    /// Whether code outside the element written with `items` may write it after Solid does
+    /// (review 4 B1): [`Outside::reaches`].
+    pub(crate) fn writers_outside(&self, items: &[JSXAttributeItem<'_>]) -> bool {
+        self.outside_writers().reaches(items)
+    }
+
     /// Whether code outside an element may write it after Solid does (review 4 B1): the
     /// writer set of every element of the module is then unknown. Code that reaches an element
     /// it was not handed (a parent's or a sibling's `ref` through `firstElementChild`, a query
@@ -113,20 +119,38 @@ impl CheckCx<'_, '_> {
     /// module alone), this one included, that may reach the DOM
     /// ([`solid_semantic::program::flags::DOM`]); or a `ref` anywhere in the module that
     /// [`CheckCx::ref_writes_nothing`] does not answer (an object's `ref` key: any but a
-    /// literal). One walk on first use, kept for the module's host rule
-    /// ([`crate::Shared::writers_outside`]).
-    pub(crate) fn writers_outside(&self) -> bool {
-        *self.shared.outside.get_or_init(|| {
-            let own =
-                solid_semantic::program::walk_flags(&self.module.program, &self.facts.scoping);
-            let reaches = match self.options.host.program {
-                Some(scan) => scan.reaches_dom(self.options.host.module_path, own),
+    /// literal). Code that reaches one element by an id the module or another spells
+    /// (`document.getElementById("banner").title = …`) writes only an element that may carry
+    /// that id ([`Outside::ids`], review 5 FN1). One walk on first use, kept for the module's
+    /// host rule ([`crate::Shared::writers_outside`]).
+    pub(crate) fn outside_writers(&self) -> &Outside {
+        self.shared.outside.get_or_init(|| {
+            let (own, own_ids) =
+                solid_semantic::program::walk_scan(&self.module.program, &self.facts.scoping);
+            let path = self.options.host.module_path;
+            let (reaches, mut ids) = match self.options.host.program {
+                Some(scan) => (
+                    scan.reaches_dom(path, own),
+                    scan.page_reached
+                        .iter()
+                        .chain(
+                            scan.module_ids
+                                .iter()
+                                .filter(|(module, _)| Some(&**module) != path)
+                                .flat_map(|(_, ids)| ids.iter()),
+                        )
+                        .chain(own_ids.iter())
+                        .cloned()
+                        .collect::<Vec<Box<str>>>(),
+                ),
                 // No root read: the module as a compile host checks it, alone (the other
                 // modules are the root's question, as `Host::compiles` reads them elsewhere).
-                None => own & solid_semantic::program::flags::DOM != 0,
+                None => (own & solid_semantic::program::flags::DOM != 0, own_ids),
             };
+            ids.sort_unstable();
+            ids.dedup();
             if reaches {
-                return true;
+                return Outside { any: true, ids };
             }
             let mut any = AnyRef {
                 scoping: &self.facts.scoping,
@@ -135,7 +159,10 @@ impl CheckCx<'_, '_> {
                 unanswered: false,
             };
             any.visit_program(&self.module.program);
-            any.unanswered
+            Outside {
+                any: any.unanswered,
+                ids,
+            }
         })
     }
 
@@ -177,11 +204,57 @@ impl CheckCx<'_, '_> {
     }
 }
 
+/// What code outside an element may write ([`CheckCx::outside_writers`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Outside {
+    /// Code that may reach any element.
+    any: bool,
+    /// The ids code reaches one element by and writes it, sorted (review 5 FN1).
+    ids: Vec<Box<str>>,
+}
+
+impl Outside {
+    /// Whether that code may write the element written with `items`: any element, or one that
+    /// may carry an id it reaches (a spread, an `id` the module does not spell as a literal, or
+    /// one of those ids).
+    pub(crate) fn reaches(&self, items: &[JSXAttributeItem<'_>]) -> bool {
+        self.any || (!self.ids.is_empty() && may_carry(items, &self.ids))
+    }
+}
+
+/// Whether the element written with `items` may carry one of `ids` (sorted).
+fn may_carry(items: &[JSXAttributeItem<'_>], ids: &[Box<str>]) -> bool {
+    items.iter().any(|item| match item {
+        JSXAttributeItem::SpreadAttribute(_) => true,
+        JSXAttributeItem::Attribute(attribute) => {
+            let name = match &attribute.name {
+                JSXAttributeName::Identifier(name) => name.name.as_str(),
+                JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+            };
+            if !name.eq_ignore_ascii_case("id") {
+                return false;
+            }
+            match &attribute.value {
+                Some(JSXAttributeValue::StringLiteral(id)) => match id.value.as_str() {
+                    // A character reference: the text is not the value.
+                    Some(id) if !id.contains('&') => {
+                        ids.binary_search_by(|known| (**known).cmp(id)).is_ok()
+                    }
+                    _ => true,
+                },
+                _ => true,
+            }
+        }
+    })
+}
+
 impl crate::Shared {
     /// [`CheckCx::writers_outside`] for a host's rule that has no facts of the module
     /// (`solid_project`'s no-accessor-as-prop): the run's answer, else unknown (`true`).
-    pub fn writers_outside(&self) -> bool {
-        self.outside.get().copied().unwrap_or(true)
+    pub fn writers_outside(&self, items: &[JSXAttributeItem<'_>]) -> bool {
+        self.outside
+            .get()
+            .is_none_or(|outside| outside.reaches(items))
     }
 
     /// [`CheckCx::ref_writes_nothing`] for a host's rule that has no facts of the module

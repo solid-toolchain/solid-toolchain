@@ -31,10 +31,11 @@
 //!   property value or the argument of Solid's `useContext` (same identity): no member write,
 //!   no export, nothing it is handed to. (A program that defines `Provider` on
 //!   `Function.prototype` is not modeled: no Solid program does.)
-//! - **Solid 2 runs it**: a compile host emits for Solid 2.0.4's runtime; elsewhere every copy
-//!   of `solid-js` the module can load is proven Solid 2 ([`Ask::SolidTwo`]: each exports
-//!   `isEqual`, which no 1.x release does; the project host's resolver). A Solid 1 module, or
-//!   one with no Solid installed (a lint fixture), has a context with a `Provider`, or runs
+//! - **Solid 2 runs it**: every copy of `solid-js` the module can load is proven Solid 2
+//!   ([`Ask::SolidTwo`]: each exports `isEqual`, which no 1.x release does; the project host's
+//!   resolver), in a compile host too, whose `createContext` is still the installed package's
+//!   (review 5 B6: a legacy package of a mixed workspace links 1.x). A Solid 1 module, or one
+//!   with no Solid installed (a lint fixture), has a context with a `Provider`, or runs
 //!   nowhere: silent.
 //! - **TypeScript** (TS2339 on the member, `report_where_accepted`): with Solid's types the
 //!   member is TypeScript's error in a file it checks; reported in a file it does not check,
@@ -294,14 +295,11 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             )
         };
         let diagnostic = cx.diagnostic(span, message, Vec::new());
-        // A compile emits for Solid 2.0.4's runtime: the module runs on it.
-        if cx.host_compiles() {
-            cx.report_where_accepted(&[TS_NO_PROPERTY], span, diagnostic);
-            continue;
-        }
-        // Elsewhere, every copy of `solid-js` the module can load must be Solid 2: a 1.x
-        // context has its `Provider` (a Solid 1 fixture with no Solid installed is not a
-        // Solid 2 program).
+        // Every copy of `solid-js` the module can load must be Solid 2: a 1.x context has its
+        // `Provider` (a Solid 1 fixture with no Solid installed is not a Solid 2 program). A
+        // compile host too: it emits JSX for Solid 2.0.4's runtime, but `createContext` is the
+        // installed package's, which a legacy package of a mixed workspace links to 1.x
+        // (review 5 B6; a plain call is left as written).
         let Some((token, import)) = &create_import else {
             continue;
         };

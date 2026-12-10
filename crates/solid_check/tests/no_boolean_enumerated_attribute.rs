@@ -293,10 +293,6 @@ fn elements_not_checked() {
 fn code_at_mount_elsewhere_is_not_asked() {
     for (jsx, span) in [
         (
-            "<div><i ref={props.r} /><b autocorrect={false}>x</b></div>",
-            "autocorrect={false}",
-        ),
-        (
             "<div><my-el /><b autocorrect={false}>x</b></div>",
             "autocorrect={false}",
         ),
@@ -318,14 +314,15 @@ fn code_at_mount_elsewhere_is_not_asked() {
             "<div><b is=\"my-b\" /><b autocorrect={false}>x</b></div>",
             "autocorrect={false}",
         ),
-        (
-            "<><i ref={props.r} /><p autocorrect={false} /></>",
-            "autocorrect={false}",
-        ),
     ] {
         reported(jsx, &[span]);
     }
     for jsx in [
+        // A sibling's `ref` handing its element to code the module does not read may reach
+        // this one (`nextElementSibling`) and write its attribute after Solid does
+        // (`CheckCx::writers_outside`, review 5 B4).
+        "<div><i ref={props.r} /><b autocorrect={false}>x</b></div>",
+        "<><i ref={props.r} /><p autocorrect={false} /></>",
         // A module that writes `spellcheck` through the DOM may write it on an ancestor of the
         // field (review 4 B2).
         "<div><i ref={(el) => el.parentNode.querySelector(\"input\").setAttribute(\"spellcheck\", \"true\")} /><input spellcheck={false} /></div>",
@@ -1396,4 +1393,152 @@ fn spellcheck_on_a_url_field() {
         &["spellcheck={false}"],
     );
     silent("<input type=\"email\" spellcheck={false} />");
+}
+
+/// Review 5 B4: code outside the element that may reach it writes any of its attributes after
+/// Solid does (`CheckCx::writers_outside`): a query at mount (`onSettled`), a page's script,
+/// another module's. Code that reaches one element by another id writes only that one.
+#[test]
+fn outside_writers_of_the_state() {
+    let source = |body: &str| {
+        format!(
+            "import {{ onSettled }} from \"solid-js\";\nimport {{ render }} from \"@solidjs/web\";\nconst Button = () => {{\n  onSettled(() => {{ {body} }});\n  return <button id=\"label\" aria-pressed={{true}}>Save</button>;\n}};\nrender(() => <Button />, document.getElementById(\"root\"));\n"
+        )
+    };
+    for (body, expected) in [
+        (
+            "document.getElementById(\"label\").setAttribute(\"aria-pressed\", \"true\");",
+            0,
+        ),
+        (
+            "document.querySelector(\"button\").ariaPressed = \"true\";",
+            0,
+        ),
+        (
+            "document.getElementById(\"label\").ariaPressed = \"true\";",
+            0,
+        ),
+        // Another id: that element alone.
+        (
+            "document.getElementById(\"banner\").setAttribute(\"aria-pressed\", \"true\");",
+            1,
+        ),
+        ("document.title = \"Saved\";", 1),
+    ] {
+        assert_eq!(run(&JSX, &source(body)).0.len(), expected, "{body}");
+    }
+    // Another module's query, or a page's script, by the program scan.
+    let mut scan = solid_semantic::program::ProgramScan::bare("/app");
+    scan.page_ids = vec!["root".into()];
+    let plain = "import { render } from \"@solidjs/web\";\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n";
+    assert_eq!(run_in(&scan, plain).len(), 1);
+    let mut other = scan.clone();
+    other.modules = vec![(
+        "/app/src/other.js".into(),
+        solid_semantic::program::flags::DOM,
+    )];
+    assert_eq!(run_in(&other, plain).len(), 0);
+    let mut page = scan.clone();
+    page.page_marks = solid_semantic::program::flags::DOM;
+    assert_eq!(run_in(&page, plain).len(), 0);
+    let mut by_id = scan.clone();
+    by_id.module_ids = vec![("/app/src/other.js".into(), vec!["label".into()])];
+    assert_eq!(run_in(&by_id, plain).len(), 0);
+    by_id.module_ids = vec![("/app/src/other.js".into(), vec!["banner".into()])];
+    assert_eq!(run_in(&by_id, plain).len(), 1);
+    by_id.module_ids = Vec::new();
+    by_id.page_reached = vec!["label".into()];
+    assert_eq!(run_in(&by_id, plain).len(), 0);
+    // A spread or an `id` the module does not spell may carry the id reached.
+    by_id.page_reached = vec!["banner".into()];
+    let spread = "import { render } from \"@solidjs/web\";\nconst rest = { \"data-x\": \"1\" };\nrender(() => <button {...rest} aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n";
+    assert_eq!(run_in(&by_id, spread).len(), 0);
+    let named = "import { render } from \"@solidjs/web\";\nconst name = [\"ban\", \"ner\"].join(\"\");\nrender(() => <button id={name} aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n";
+    assert_eq!(run_in(&by_id, named).len(), 0);
+}
+
+/// Review 5 B5: an ancestor's `style` that may hide the subtree (no state is exposed below
+/// it, no field shown), and a `<fieldset>` that may be disabled (its fields are not edited,
+/// their spelling shown neither way). A `style` naming neither `display` nor `visibility`
+/// hides nothing, nor does `disabled={false}`.
+#[test]
+fn hidden_and_disabled_ancestors() {
+    for jsx in [
+        "<div style={{ display: \"none\" }}><button aria-pressed={true}>Save</button></div>",
+        "<div style=\"visibility: hidden\"><button aria-pressed={true}>Save</button></div>",
+        "<div style={{ \"content-visibility\": \"hidden\" }}><button aria-pressed={true}>Save</button></div>",
+        "<div style={props.s}><button aria-pressed={true}>Save</button></div>",
+        "<div style={{ ...props.s }}><button aria-pressed={true}>Save</button></div>",
+        "<button style={{ display: \"none\" }} aria-pressed={true}>Save</button>",
+        "<div style={{ display: \"none\" }}><input spellcheck={false} /></div>",
+        "<fieldset disabled><input spellcheck={false} /></fieldset>",
+        "<fieldset disabled={props.d}><input spellcheck={false} /></fieldset>",
+        "<fieldset disabled><legend><input spellcheck={false} /></legend></fieldset>",
+    ] {
+        silent(jsx);
+    }
+    for (jsx, span) in [
+        (
+            "<div style={{ color: \"red\" }}><button aria-pressed={true}>Save</button></div>",
+            "aria-pressed={true}",
+        ),
+        (
+            "<div style=\"color: red\"><button aria-pressed={true}>Save</button></div>",
+            "aria-pressed={true}",
+        ),
+        (
+            "<fieldset><input spellcheck={false} /></fieldset>",
+            "spellcheck={false}",
+        ),
+        (
+            "<fieldset disabled={false}><input spellcheck={false} /></fieldset>",
+            "spellcheck={false}",
+        ),
+        // A disabled fieldset disables fields, not a state's exposure.
+        (
+            "<fieldset disabled><button aria-pressed={true}>Save</button></fieldset>",
+            "aria-pressed={true}",
+        ),
+    ] {
+        reported(jsx, &[span]);
+    }
+    // Through a component the module mounts.
+    let source = "import { render } from \"@solidjs/web\";\nconst Field = () => <input spellcheck={false} />;\nrender(() => <fieldset disabled><Field /></fieldset>, document.getElementById(\"root\"));\n";
+    assert!(run(&JSX, source).0.is_empty());
+    let source = "import { render } from \"@solidjs/web\";\nconst Button = () => <button aria-pressed={true}>Save</button>;\nrender(() => <div style={{ display: \"none\" }}><Button /></div>, document.getElementById(\"root\"));\n";
+    assert!(run(&JSX, source).0.is_empty());
+}
+
+/// [`run`] with the program scan `scan`.
+fn run_in(scan: &solid_semantic::program::ProgramScan, source: &str) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::jsx()).expect("parses");
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        hydratable: Known::Known(false),
+        ..dom_render()
+    };
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        host: Host {
+            programs: TypeScope::Unchecked,
+            render: &render,
+            program: Some(scan),
+            module_path: Some("/app/src/view.jsx"),
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("the rule");
+    solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+        &solid_check::Shared::default(),
+    )
+    .diagnostics
 }

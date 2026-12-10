@@ -209,7 +209,8 @@ fn an_unsaved_text_is_typed_from_its_overlay() {
     let mut project = load(&root);
     let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     pass(&mut project, &mut oracle);
-    // The editor's text (not on disk): `count` now comes from a plain function.
+    // The editor's text (not on disk): `count` now comes from a plain function, whose source
+    // text `data-title` would set (no fix: nothing to call).
     let view = root.join("src/view.tsx").to_string_lossy().into_owned();
     let text = VIEW.replace("const count = useCounter();", "const count = () => 1;");
     project.update(&view, &text);
@@ -219,7 +220,10 @@ fn an_unsaved_text_is_typed_from_its_overlay() {
     project.apply_types(&batch, reply);
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
-        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"]
+        [
+            "solid/no-accessor-as-prop: count",
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",
+        ]
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -457,7 +461,10 @@ fn a_tsrx_file_is_typed_through_its_content_mapper() {
         project.apply_types(&batch, reply);
         assert_eq!(
             shown(&project, &root, path),
-            ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)"],
+            [
+                "solid/no-accessor-as-prop: count",
+                "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>)",
+            ],
             "{path}"
         );
     }

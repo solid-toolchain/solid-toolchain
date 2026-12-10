@@ -83,7 +83,7 @@ pub struct Shared {
     imports: imports::Cells,
     inert_refs: inert_refs::Cells,
     /// [`CheckCx::writers_outside`]'s answer for the module.
-    outside: std::cell::OnceCell<bool>,
+    outside: std::cell::OnceCell<inert_refs::Outside>,
     /// [`inert_refs`] with no signal setter, for a host's rule with no facts
     /// ([`Shared::ref_writes_nothing`]).
     inert_refs_plain: inert_refs::Cells,

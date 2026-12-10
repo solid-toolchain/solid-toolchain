@@ -646,6 +646,12 @@ fn kept_everywhere(
     let Some(render) = cx.render() else {
         return false;
     };
+    // Code outside the element that may reach it (a query in `onSettled`, a parent's `ref`
+    // through `firstElementChild`, a page's script) may write any of its attributes after
+    // Solid does, `role` too (`CheckCx::writers_outside`; review 5 B4).
+    if cx.writers_outside(&element.opening_element.attributes) {
+        return false;
+    }
     let node = element.node_id();
     // The parser makes an element of it where it is written: not dropped in a `<select>` or an
     // `<option>` a `select` may be open around, replaced by an ancestor's `innerHTML`, inert

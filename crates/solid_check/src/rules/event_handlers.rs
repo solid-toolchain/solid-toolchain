@@ -162,7 +162,7 @@ impl Check for EventHandlers {
             consts: cx.shared.const_objects(cx.module, &cx.facts.scoping),
             refs_write_nothing: crate::writers::refs_answered(&element.attributes, |value| {
                 cx.ref_writes_nothing(value)
-            }) && !cx.writers_outside(),
+            }) && !cx.writers_outside(&element.attributes),
             writers: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();

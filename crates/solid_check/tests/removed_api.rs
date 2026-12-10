@@ -1352,7 +1352,9 @@ fn a_context_s_provider_where_typescript_checks_the_file() {
 /// The 2026-12-10 corpus delta (eslint-plugin-solid's `test/valid/stores/context/counter.tsx`,
 /// a Solid 1 lint fixture with no Solid installed): a context's `Provider` is missing only in
 /// Solid 2, so a check-only host reports it only where every copy of `solid-js` the module can
-/// load is proven Solid 2 (`Ask::SolidTwo`); a compile host emits for Solid 2.0.4's runtime.
+/// load is proven Solid 2 (`Ask::SolidTwo`). A compile host too (review 5 B6): it emits JSX for
+/// Solid 2.0.4's runtime, but `createContext` is the installed package's, which a legacy
+/// package of a mixed workspace links to 1.x (a context with its `Provider`).
 #[test]
 fn a_context_s_provider_needs_solid_2_installed() {
     let source = "// @ts-nocheck\nimport { createSignal, createContext, useContext } from \"solid-js\";\nconst CounterContext = createContext();\nexport function CounterProvider(props) {\n  return <CounterContext.Provider value={1}>{props.children}</CounterContext.Provider>;\n}\nexport function useCounter() { return useContext(CounterContext); }\n";
@@ -1373,10 +1375,28 @@ fn a_context_s_provider_needs_solid_2_installed() {
     let compiled = Run {
         compiles: true,
         ..run
+    };
+    for answer in [Answer::Unknown, Answer::No] {
+        let ran = compiled.go(source, |ask, _| match ask {
+            Ask::SolidTwo => answer,
+            _ => Answer::Unknown,
+        });
+        assert!(ran.diagnostics.is_empty(), "compiled, {answer:?}");
     }
-    .go(source, |_, _| Answer::Unknown);
-    assert_eq!(
-        texts(source, &compiled.diagnostics),
-        ["CounterContext.Provider"]
+    let ran = compiled.go(source, solid_2_0_4);
+    assert_eq!(texts(source, &ran.diagnostics), ["CounterContext.Provider"]);
+    // A plain call in a compiled module (review 5 B6's legacy probe): the same proof.
+    let call = "// @ts-nocheck\nimport { createContext, createRoot } from \"solid-js\";\nconst Theme = createContext();\ncreateRoot(() => {\n  let out = Theme.Provider({ value: \"dark\", children: \"ok\" });\n  while (typeof out === \"function\") out = out();\n  console.log(out);\n});\n";
+    let plain = Run {
+        source_type: SourceType::mjs(),
+        ..compiled
+    };
+    assert!(
+        plain
+            .go(call, |_, _| Answer::Unknown)
+            .diagnostics
+            .is_empty()
     );
+    let ran = plain.go(call, solid_2_0_4);
+    assert_eq!(texts(call, &ran.diagnostics), ["Theme.Provider"]);
 }

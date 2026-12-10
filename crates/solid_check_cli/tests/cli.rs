@@ -4417,8 +4417,9 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "w1-E",
             "{\"render\":{\"hydratable\":false}}",
+            // The query reaches `#a5` alone (review 5 FN1): the `<p>` carries no id.
             "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const G = () => <p title={h} />;\n",
-            &[][..],
+            &["5 no-accessor-as-prop"][..],
         ),
         (
             "w1-control",
@@ -5185,8 +5186,12 @@ fn the_manifests_say_whose_jsx_and_which_browser() {
 fn root_facts_match_the_compilers_project_root() {
     let table: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
+            // The repository's, from this crate or from `tools/types`' build of this file.
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/compiler/tests/host_facts_parity.json"),
+                .ancestors()
+                .map(|dir| dir.join("packages/compiler/tests/host_facts_parity.json"))
+                .find(|table| table.is_file())
+                .expect("the parity table"),
         )
         .unwrap(),
     )
@@ -5227,4 +5232,108 @@ fn root_facts_match_the_compilers_project_root() {
         assert_eq!(reports, expected, "{name}\n{out}");
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// Review 5, `solid/no-accessor-as-prop` with the program scan: a function set as `title` is
+/// reported unless code outside the element may write it after Solid does. B1: another
+/// module's `ref` handing its element to a prop's function, which walks to the sibling
+/// (destructured `nextElementSibling`). B2: the children handed to a component under another
+/// prop. B3: the checked module's own import landing outside the root on project code. FN1: a
+/// write through `getElementById` of another id reaches that element alone.
+#[test]
+fn outside_writers_of_a_function_title() {
+    const RULE: &str = "solid/no-accessor-as-prop";
+    const PAGE: &str = "<!doctype html><div id=\"banner\"></div><div id=\"root\"></div><script type=\"module\" src=\"./src/App.jsx\"></script>\n";
+    let case = |name: &str, root: &str, files: &[(&str, &str)]| {
+        let mut all = vec![GIT, ("index.html", PAGE)];
+        all.extend_from_slice(files);
+        let dir = layout(name, &all);
+        let (_, out, _) = run(&dir.join(root), &["--no-cache"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        out.contains(RULE)
+    };
+    const TITLE: &str = "<div id=\"label\" title={() => \"Save\"}>Save</div>";
+    let app = |before: &str, jsx: &str| {
+        format!(
+            "// @ts-nocheck\nimport {{ render }} from '@solidjs/web';\n{before}\nrender(() => {jsx}, document.getElementById('root'));\n"
+        )
+    };
+    // FN1.
+    let banner = app("document.getElementById('banner').title = 'Status';", TITLE);
+    assert!(case("r5-fn1", "", &[("src/App.jsx", &banner)]));
+    let same = app("document.getElementById('label').title = 'Save';", TITLE);
+    assert!(!case("r5-fn1-same", "", &[("src/App.jsx", &same)]));
+    let walked = app(
+        "document.getElementById('banner').nextElementSibling.title = 'Save';",
+        TITLE,
+    );
+    assert!(!case("r5-fn1-walk", "", &[("src/App.jsx", &walked)]));
+    // B1, and its control (the decorator's `ref` keeps its element).
+    let decorated = app(
+        "import { Decorator } from './Decorator.jsx';\nconst labelNext = (el) => queueMicrotask(() => { const { nextElementSibling } = el; nextElementSibling.title = 'Save'; });",
+        &format!("<main><Decorator elementRef={{labelNext}} />{TITLE}</main>"),
+    );
+    let forwarding = "// @ts-nocheck\nexport const Decorator = (props) => {\n  const forward = (el) => props.elementRef(el);\n  return <span ref={forward} />;\n};\n";
+    assert!(!case(
+        "r5-b1",
+        "",
+        &[
+            ("src/App.jsx", &decorated),
+            ("src/Decorator.jsx", forwarding)
+        ]
+    ));
+    let plain = app(
+        "import { Decorator } from './Decorator.jsx';",
+        &format!("<main><Decorator />{TITLE}</main>"),
+    );
+    let keeping = "// @ts-nocheck\nlet span;\nexport const Decorator = () => <span ref={(el) => (span = el)} onClick={() => span.focus()} />;\n";
+    assert!(case(
+        "r5-b1-control",
+        "",
+        &[("src/App.jsx", &plain), ("src/Decorator.jsx", keeping)]
+    ));
+    // B2, and the children inserted in place.
+    let labeler = |handed: &str| {
+        app(
+            &format!(
+                "import {{ untrack }} from 'solid-js';\nfunction Labeler(props) {{ const target = untrack(() => props.target); target.title = 'Save'; return target; }}\nconst Card = (props) => <section>{{props.children}}</section>;\nconst Layout = (props) => {handed};"
+            ),
+            &format!("<Layout>{TITLE}</Layout>"),
+        )
+    };
+    assert!(!case(
+        "r5-b2",
+        "",
+        &[(
+            "src/App.jsx",
+            &labeler("<Labeler target={props.children} />")
+        )]
+    ));
+    assert!(case(
+        "r5-b2-control",
+        "",
+        &[("src/App.jsx", &labeler("<Card>{props.children}</Card>"))]
+    ));
+    // B3: the root is `app/`; the import lands beside it, on project code.
+    let outside = app("import { label } from '../../shared.js';\nlabel();", TITLE);
+    let shared = "export function label() { queueMicrotask(() => { document.getElementById('label').title = 'Save'; }); }\n";
+    assert!(!case(
+        "r5-b3",
+        "app",
+        &[
+            ("app/index.html", PAGE),
+            ("app/src/App.jsx", &outside),
+            ("shared.js", shared)
+        ]
+    ));
+    let inside = app("", TITLE);
+    assert!(case(
+        "r5-b3-control",
+        "app",
+        &[
+            ("app/index.html", PAGE),
+            ("app/src/App.jsx", &inside),
+            ("shared.js", shared)
+        ]
+    ));
 }

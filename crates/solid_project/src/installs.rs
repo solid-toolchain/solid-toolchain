@@ -301,14 +301,28 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         };
         let directory = path.parent().unwrap_or(root);
         if SOURCES.contains(&extension.as_str()) {
-            let flags = match read() {
-                Some(text) => scan_file(root, path, &text).0,
-                None => program::flags::UNREAD,
+            let (flags, ids) = match read() {
+                Some(text) => {
+                    let scanned = scan_file(root, path, &text);
+                    (scanned.0, scanned.2)
+                }
+                None => (program::flags::UNREAD, Vec::new()),
             };
             match frame(path) {
-                Some(path) => scan.modules.push((path.into(), flags)),
+                Some(path) => {
+                    if !ids.is_empty() {
+                        scan.module_ids.push((
+                            path.clone().into(),
+                            ids.into_iter().map(Into::into).collect(),
+                        ));
+                    }
+                    scan.modules.push((path.into(), flags));
+                }
                 // A module no host can name: its flags count for every module.
-                None => scan.page_marks |= flags,
+                None => {
+                    scan.page_marks |= flags;
+                    scan.page_reached.extend(ids.into_iter().map(Into::into));
+                }
             }
         } else if extension == "html" || extension == "htm" {
             match read() {
@@ -340,9 +354,10 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                                     })
                         })
                     };
-                    let (marks, ids) = program::page_marks(&text, &script);
+                    let (marks, ids, reached) = program::page_marks(&text, &script);
                     scan.page_marks |= marks;
                     scan.page_ids.extend(ids);
+                    scan.page_reached.extend(reached);
                 }
                 None => scan.page_marks |= program::flags::UNREAD,
             }
@@ -353,20 +368,28 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         }
     }
     scan.modules.sort_unstable();
+    scan.module_ids.sort_unstable();
     scan.page_ids.sort_unstable();
     scan.page_ids.dedup();
+    scan.page_reached.sort_unstable();
+    scan.page_reached.dedup();
     scan
 }
 
 /// A source module's flags as [`program_scan`] keeps them ([`program::scan_module`] in its
 /// path's dialect), with [`flags::OUTSIDE`] and [`flags::BUILD`] where a relative import lands
 /// on no file the scan reads ([`resolves_inside`]: it may branch on the build, review lane-a
-/// B1), and that import.
+/// B1), and that import; and the ids its code reaches an element by
+/// ([`program::ModuleScan::ids`]). Where it lands on project code, [`flags::OUTSIDE_DOM`] too
+/// (kept apart from the module's own [`flags::DOM`]: review 5 B3).
+///
+/// [`flags::OUTSIDE_DOM`]: solid_semantic::program::flags::OUTSIDE_DOM
+/// [`program::ModuleScan::ids`]: solid_semantic::program::ModuleScan::ids
 ///
 /// [`program::scan_module`]: solid_semantic::program::scan_module
 /// [`flags::OUTSIDE`]: solid_semantic::program::flags::OUTSIDE
 /// [`flags::BUILD`]: solid_semantic::program::flags::BUILD
-fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
+fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>, Vec<String>) {
     use solid_semantic::program;
     let directory = path.parent().unwrap_or(root);
     let source_type =
@@ -381,7 +404,7 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
             // What it loads is not read: it may branch on the build, and may write a mark;
             // project code there may reach the DOM too.
             let dom = if lands_on_page_code(directory, &outside) {
-                program::flags::DOM
+                program::flags::DOM | program::flags::OUTSIDE_DOM
             } else {
                 0
             };
@@ -393,9 +416,10 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>) {
                     | program::flags::HIDES
                     | dom,
                 Some(outside),
+                scanned.ids,
             )
         }
-        None => (scanned.flags, None),
+        None => (scanned.flags, None, scanned.ids),
     }
 }
 
@@ -481,8 +505,19 @@ pub fn program_moved(
     };
     // An import landing outside: read again; one that landed outside (`OUTSIDE` kept) and now
     // lands inside changes the flags too.
-    let (flags, outside) = scan_file(root, path, &text);
-    outside.is_some() || flags != before
+    let (flags, outside, ids) = scan_file(root, path, &text);
+    let ids_before = scan
+        .module_ids
+        .iter()
+        .find(|(module, _)| **module == *framed)
+        .map_or(&[][..], |(_, ids)| &ids[..]);
+    outside.is_some()
+        || flags != before
+        || ids.len() != ids_before.len()
+        || ids
+            .iter()
+            .zip(ids_before)
+            .any(|(id, before)| **id != **before)
 }
 
 /// Whether a manifest names React's or Preact's runtime and no package of Solid's
