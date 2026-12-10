@@ -22,13 +22,17 @@
 //!   as a config, a manifest or a page (its target is not read as one), a file another compiler
 //!   reads imports from (`.mdx`, `.astro`, `.vue`, `.svelte`, `.marko`), and any Babel config
 //!   or mention (`.babelrc*`, `babel.config.*`, the word in a config, a manifest outside its
-//!   dependency lists, or a script: Babel is detected, never modelled).
+//!   dependency lists, or a script: Babel is detected, never modelled). Any other file a tool
+//!   may find by its name (a dotfile, a `*config*`, `*conf.*` or `*rc` name, `bunfig.toml`,
+//!   `vitest.workspace.json`, …) opens it unless known inert (linters, formatters, editors, CI,
+//!   release and deploy tools, environment files: [`unread_config`], review 5 P2).
 //!
 //!   The closed world is *default-deny* (review 3): every code file nothing imports (a root:
 //!   a graph file no graph file imports, every code file the graph does not hold, every file of
 //!   a cycle no root reaches) must be recognised, or the world is open. Recognised: a
 //!   TypeScript declaration file; a test or a story by the runners' default globs; a module an
-//!   HTML page's `<script src>` loads, or an inline script imports (tags case aside); a config
+//!   HTML page's `<script src>` loads, or an inline script imports (tags case aside; each inline
+//!   script is read as code: [`page_part`], review 5 P1); a config
 //!   read in full (`*.config.*`, a bundler's driver, every file one imports, at any depth:
 //!   [`crate::foreign_config`]); and a script no
 //!   tool reads as its config ([`configurable`]: no default export, no CommonJS export, no
@@ -594,9 +598,10 @@ struct Disk {
     /// The [`Index`] of each graph file's watched text, by its facts (the `Arc` kept, so the
     /// address names these facts until dropped): read once per version of the text.
     indexes: FxHashMap<usize, (Arc<FileFacts>, Arc<Index>)>,
-    /// Each repository's watched texts merged, with the indexes merged (by address, in order):
-    /// merged again only when one of them changes.
-    merged: FxHashMap<PathBuf, (Vec<usize>, Arc<Index>)>,
+    /// Each repository's watched texts merged, with the indexes merged (in order, the `Arc`s
+    /// kept: an address names one index until dropped, review 5 N1): merged again only when
+    /// one of them changes.
+    merged: FxHashMap<PathBuf, (Vec<Arc<Index>>, Arc<Index>)>,
     /// The paths the walk asked the disk about outside its listing (a config's import, a
     /// TypeScript config's `extends`, found or not): a change at one moves the walk.
     probed: FxHashSet<PathBuf>,
@@ -907,6 +912,7 @@ impl Listing {
             || name.rsplit_once('.').is_some_and(|(_, extension)| {
                 matches!(extension, "mdx" | "astro" | "vue" | "svelte" | "marko")
             })
+            || (Listing::kind(path).is_none() && unread_config(path, name))
     }
 
     /// One walk of the directories under `root` (but `node_modules` and `.git`), reading
@@ -988,13 +994,7 @@ impl Part {
         let name = path.file_name()?.to_str()?;
         let typescript = name.starts_with("tsconfig") || name.starts_with("jsconfig");
         match kind {
-            // HTML lowercases tag names: `<SCRIPT>` is a script (review 4).
-            Kind::Page if !text.to_ascii_lowercase().contains("<script") => Some(Part::default()),
-            Kind::Page => Some(Part {
-                scripts: page_scripts(&text),
-                watched: Some(Arc::new(Index::of(&text))),
-                ..Part::default()
-            }),
+            Kind::Page => page_part(&text),
             Kind::Code => Part::code(path.to_str()?, text),
             // A config whose plugins or aliases may add a way to the module the graph does not
             // see ([`crate::foreign_config`]): `None`. What it imports is a config too (an
@@ -1038,17 +1038,17 @@ impl Part {
                             .and_then(serde_json::Value::as_str)
                             .map(str::to_owned)
                     }),
-                watched: Some(Arc::new(Index::of(&text))),
+                watched: Some(Arc::new(json_index(&text)?)),
                 ..Part::default()
             }),
             Kind::Extends => Some(Part {
                 aliases: crate::foreign_config::manifest_aliases("tsconfig.json", &text),
                 extends: crate::foreign_config::tsconfig_extends(&text),
-                watched: Some(Arc::new(Index::of(&text))),
+                watched: Some(Arc::new(json_index(&text)?)),
                 ..Part::default()
             }),
             Kind::Data => Some(Part {
-                watched: Some(Arc::new(Index::of(&text))),
+                watched: Some(Arc::new(json_index(&text)?)),
                 ..Part::default()
             }),
         }
@@ -1087,6 +1087,291 @@ impl Part {
         part.watched = Some(Arc::new(Index::of(&text)));
         Some(part)
     }
+}
+
+/// The [`Index`] of a JSON text the walk watches (a manifest, a TypeScript config, a table a
+/// config imports): a `\u` escape spells a name the raw text does not (`"\u0052ow"`), so a
+/// text holding one is indexed with its strings decoded (keys and values); `None` (open) when
+/// such a text does not parse (review 5 N2).
+fn json_index(text: &str) -> Option<Index> {
+    if !text.contains("\\u") {
+        return Some(Index::of(text));
+    }
+    let value = crate::foreign_config::parse_jsonc(text)?;
+    let mut found = Vec::new();
+    json_strings(&value, &mut found);
+    Some(Index::with_strings(text, &found))
+}
+
+/// Every string of a JSON value, keys and values, decoded.
+fn json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(string) => out.push(string.clone()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                json_strings(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                out.push(key.clone());
+                json_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a file the walk does not read (no code, manifest or page: at `path`, named `name`)
+/// may be a tool's configuration: *default-deny* for every other file (review 5 P2: a
+/// `jest.config.json`'s `moduleNameMapper` maps a specifier to the module, and no text the walk
+/// reads names it). A file a tool may find by its name (a dotfile, a name holding `config` or
+/// `conf.` or whose stem ends in `rc`, or one of [`TOOL_FILES`]) opens the world, unless it is
+/// a known inert one ([`inert_other`]) or sits in a directory only editors, CI services and
+/// release tools read ([`INERT_DIRECTORIES`]). Any other file (an asset, a document, another
+/// language's source, a table of data, a lockfile) is no tool's config by its name: a config
+/// that imports it is read ([`Kind::Data`]), and a `package.json` script naming it as a config
+/// opens the world.
+fn unread_config(path: &Path, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let (stem, extension) = match lower.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, extension),
+        _ => (lower.as_str(), ""),
+    };
+    if INERT_EXTENSIONS.contains(&extension) {
+        return false;
+    }
+    let named = lower.starts_with('.')
+        || lower.contains("config")
+        || lower.contains("conf.")
+        || stem.ends_with("rc")
+        || TOOL_FILES.contains(&lower.as_str());
+    named
+        && !inert_other(&lower, stem)
+        && !path.parent().is_some_and(|directory| {
+            directory.components().any(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(|part| INERT_DIRECTORIES.contains(&part))
+            })
+        })
+}
+
+/// The extensions of files no tool reads as a configuration that may move a module: images,
+/// fonts, media, documents, stylesheets, archives, source maps, lockfiles, logs, shaders,
+/// shell scripts (a build command outside `package.json` is an accepted premise), markup data
+/// and other languages' sources.
+const INERT_EXTENSIONS: [&str; 74] = [
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "bmp",
+    "tif",
+    "tiff",
+    "svg",
+    "icns",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "mp3",
+    "mp4",
+    "webm",
+    "wav",
+    "ogg",
+    "m4a",
+    "mov",
+    "pdf",
+    "zip",
+    "gz",
+    "tgz",
+    "age",
+    "md",
+    "markdown",
+    "txt",
+    "rst",
+    "adoc",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "styl",
+    "map",
+    "lock",
+    "lockb",
+    "snap",
+    "csv",
+    "tsv",
+    "jsonl",
+    "xml",
+    "wasm",
+    "glsl",
+    "frag",
+    "vert",
+    "sh",
+    "ps1",
+    "bat",
+    "log",
+    "patch",
+    "diff",
+    "tsbuildinfo",
+    "rs",
+    "go",
+    "py",
+    "rb",
+    "java",
+    "kt",
+    "swift",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "cs",
+    "zig",
+    "jl",
+    "nix",
+];
+
+/// The names of files a tool reads by name that hold no `config`, `conf.` or `rc`: Vitest's
+/// workspace, Bun's, Cloudflare's, Nx's, Angular's, nodemon's and Cypress's configs.
+const TOOL_FILES: [&str; 18] = [
+    "vitest.workspace.json",
+    "vitest.workspace.jsonc",
+    "vitest.workspace.yaml",
+    "vitest.workspace.yml",
+    "vitest.projects.json",
+    "bunfig.toml",
+    "wrangler.toml",
+    "wrangler.json",
+    "wrangler.jsonc",
+    "project.json",
+    "workspace.json",
+    "angular.json",
+    "nodemon.json",
+    "cypress.json",
+    "parcel.json",
+    "snowpack.json",
+    "rspack.json",
+    "rsbuild.json",
+];
+
+/// The directories whose files only editors, CI services, version control, Cargo and release
+/// tools read (a hidden one: no build tool's config is looked for there).
+const INERT_DIRECTORIES: [&str; 14] = [
+    ".github",
+    ".gitlab",
+    ".circleci",
+    ".idea",
+    ".vscode",
+    ".fleet",
+    ".zed",
+    ".devcontainer",
+    ".changeset",
+    ".husky",
+    ".cargo",
+    ".turbo",
+    ".vercel",
+    "test-results",
+];
+
+/// Whether a file found by a tool's name (`lower`, its stem `stem`) is a tool's known to move
+/// no module: version control, editors, package managers' settings, environment files (read
+/// by code as strings), linters, formatters, commit, review and release tools, deploy hosts
+/// (their build command is an accepted premise) and app shells (Tauri, Capacitor).
+fn inert_other(lower: &str, stem: &str) -> bool {
+    const DOTFILES: [&str; 36] = [
+        ".gitignore",
+        ".gitattributes",
+        ".gitkeep",
+        ".gitmodules",
+        ".keep",
+        ".mailmap",
+        ".npmignore",
+        ".prettierignore",
+        ".eslintignore",
+        ".stylelintignore",
+        ".dockerignore",
+        ".vercelignore",
+        ".gcloudignore",
+        ".assetsignore",
+        ".editorconfig",
+        ".nvmrc",
+        ".node-version",
+        ".tool-versions",
+        ".python-version",
+        ".ruby-version",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".ds_store",
+        ".nojekyll",
+        ".htaccess",
+        ".browserslistrc",
+        ".watchmanconfig",
+        ".flowconfig",
+        ".gitpod.yml",
+        ".envrc",
+        ".mcp.json",
+        ".cargo_vcs_info.json",
+        ".last-run.json",
+        ".corpus-complete",
+        ".stackblitzrc",
+    ];
+    // Tools whose configs (`.<tool>rc*`, `<tool>.config.json`, `.<tool>.json`, `<tool>.*`)
+    // lint, format, spell-check, review, release, deploy or wrap the app: none resolves a
+    // module for a build or a test.
+    const TOOLS: [&str; 33] = [
+        "prettier",
+        "eslint",
+        "stylelint",
+        "markdownlint",
+        "lintstaged",
+        "lint-staged",
+        "commitlint",
+        "cspell",
+        "renovate",
+        "biome",
+        "dprint",
+        "oxlint",
+        "oxfmt",
+        "rustfmt",
+        "release-it",
+        "release-please",
+        "release-please-config",
+        "versionrc",
+        "czrc",
+        "huskyrc",
+        "all-contributorsrc",
+        "remarkrc",
+        "textlintrc",
+        "ncurc",
+        "coderabbit",
+        "codecov",
+        "pre-commit-config",
+        "lighthouserc",
+        "clean-package",
+        "tauri",
+        "capacitor",
+        "vercel",
+        "netlify",
+    ];
+    let bare = stem.trim_start_matches('.');
+    DOTFILES.contains(&lower)
+        || lower == ".env"
+        || lower.starts_with(".env.")
+        || lower.starts_with(".dev.vars")
+        || TOOLS.iter().any(|tool| {
+            bare == *tool
+                || bare.starts_with(&format!("{tool}rc"))
+                || bare.starts_with(&format!("{tool}."))
+                || bare.starts_with(&format!("{tool}-"))
+        })
 }
 
 /// What the walk of one repository found, for any module in it.
@@ -1497,12 +1782,13 @@ impl World {
             let last = last.rsplit('/').next().unwrap_or(last);
             world.specifiers.dots |= matches!(last, "" | "." | "..");
         }
-        let key: Vec<usize> = watched
-            .iter()
-            .map(|index| Arc::as_ptr(index) as usize)
-            .collect();
         world.index = match disk.merged.get(root) {
-            Some((at, merged)) if *at == key => merged.clone(),
+            Some((at, merged))
+                if at.len() == watched.len()
+                    && at.iter().zip(&watched).all(|(a, b)| Arc::ptr_eq(a, b)) =>
+            {
+                merged.clone()
+            }
             _ => {
                 let mut merged = Index::default();
                 for index in &watched {
@@ -1511,7 +1797,7 @@ impl World {
                 }
                 let merged = Arc::new(merged);
                 disk.merged
-                    .insert(root.to_path_buf(), (key, merged.clone()));
+                    .insert(root.to_path_buf(), (watched, merged.clone()));
                 merged
             }
         };
@@ -1935,61 +2221,184 @@ fn declaration_file(path: &Path) -> bool {
         })
 }
 
-/// The `src` of each `<script>` of an HTML page (`text`), as written, and each literal
-/// specifier an inline script (one with no `src`) imports (`import "/src/App.jsx"`): the
-/// modules the page loads (tag and attribute names case aside, as HTML reads them).
-fn page_scripts(text: &str) -> Vec<String> {
+/// What an HTML page (`text`) adds to the world: the `src` of each `<script>`, as written, and
+/// each literal specifier an inline script (one with no `src`) imports (`import
+/// "/src/App.jsx"`): the modules the page loads (tag and attribute names case aside, as HTML
+/// reads them; `<SCRIPT>` is a script, review 4). Its text is watched when it holds a script.
+///
+/// Each inline script is read as a code file the walk reads from disk ([`disk_loads`], review 5
+/// P1): one that does not parse, loads a module by a computed name not traced, or drives a
+/// bundler opens the world; its globs, the specifiers it loads by name and the names it reads
+/// with no binding count as a code file's. An inline import map's strings are read decoded
+/// ([`json_index`]); a data block of a known type (JSON, a template, a shader, speculation
+/// rules) runs nothing; a script of a type a runtime compiles (`text/babel`, `text/typescript`)
+/// opens the world; one of any other type (`text/x-dc`, run by code reading its text, as
+/// `eval` runs a string) is read as code too, and every word of it is a name the module must
+/// not have. A dynamic `import` in the page's markup outside its scripts (an event handler's
+/// attribute, a `javascript:` URL) opens it too.
+fn page_part(text: &str) -> Option<Part> {
     let lower = text.to_ascii_lowercase();
-    let mut found = Vec::new();
-    for (at, _) in lower.match_indices("<script") {
+    let mut part = Part::default();
+    // The decoded strings of the import maps, indexed with the text.
+    let mut strings: Vec<String> = Vec::new();
+    // The page's markup outside its scripts' bodies.
+    let mut markup = String::new();
+    let mut from = 0;
+    let mut scripts = false;
+    while let Some(found_at) = lower[from..].find("<script") {
         solid_kernel::work::tick();
+        scripts = true;
+        let at = from + found_at;
         let Some(end) = lower[at..].find('>') else {
+            markup.push_str(&text[from..]);
+            from = text.len();
             break;
         };
-        let tag = &text[at..at + end];
-        let tag_lower = &lower[at..at + end];
-        let before = found.len();
-        page_script_src(tag, tag_lower, &mut found);
-        if found.len() == before {
-            // An inline script: the modules its code imports by name.
-            let body = &text[at + end + 1..];
-            let close = lower[at + end + 1..].find("</script").unwrap_or(body.len());
-            found.extend(specifiers("inline.mjs", &body[..close]).unwrap_or_default());
+        let open = at + end + 1;
+        let tag = &text[at..open - 1];
+        let tag_lower = &lower[at..open - 1];
+        let close = lower[open..]
+            .find("</script")
+            .map_or(text.len(), |close| open + close);
+        markup.push_str(&text[from..open]);
+        from = close;
+        let body = &text[open..close];
+        if let Some(src) = tag_attribute(tag, tag_lower, "src") {
+            part.scripts.push(src.to_owned());
+            continue;
+        }
+        let kind = tag_attribute(tag_lower, tag_lower, "type")
+            .map(|kind| kind.trim().to_owned())
+            .unwrap_or_default();
+        let module = kind == "module";
+        let classic = matches!(
+            kind.split(';').next().unwrap_or("").trim(),
+            "" | "text/javascript"
+                | "application/javascript"
+                | "text/ecmascript"
+                | "application/ecmascript"
+                | "application/x-javascript"
+                | "application/x-ecmascript"
+                | "text/x-javascript"
+                | "text/x-ecmascript"
+                | "text/jscript"
+                | "text/livescript"
+                | "text/javascript1.0"
+                | "text/javascript1.1"
+                | "text/javascript1.2"
+                | "text/javascript1.3"
+                | "text/javascript1.4"
+                | "text/javascript1.5"
+        );
+        let data = matches!(
+            kind.as_str(),
+            "application/json"
+                | "application/ld+json"
+                | "speculationrules"
+                | "text/template"
+                | "text/x-template"
+                | "text/html"
+                | "text/plain"
+                | "text/markdown"
+        ) || kind.starts_with("x-shader/");
+        // A type naming a language a runtime compiles to JavaScript (Babel's standalone
+        // `text/babel`, JSX, TypeScript, CoffeeScript): what it adds is not read. Open.
+        let compiled = [
+            "babel",
+            "jsx",
+            "tsx",
+            "typescript",
+            "coffee",
+            "sucrase",
+            "esbuild",
+            "swc",
+        ]
+        .iter()
+        .any(|language| kind.contains(language))
+            || matches!(kind.rsplit(['/', '-']).next(), Some("ts"));
+        if compiled {
+            return None;
+        }
+        if module || classic || (!data && kind != "importmap") {
+            // An inline script; or one of a type the browser does not run, which only code
+            // reading its text can (a runner evaluating it, as `eval` does): read as code too,
+            // and every word of it may name the module (a runner may read it as anything).
+            let names: &[&str] = if module {
+                &["inline.mjs"]
+            } else if classic {
+                &["inline.cjs"]
+            } else {
+                strings.extend(words(body));
+                &["inline.mjs", "inline.cjs"]
+            };
+            let read = names
+                .iter()
+                .find_map(|name| Some((specifiers(name, body)?, disk_loads(name, body)?)));
+            let (named, read) = read?;
+            if read.bundler_open || !read.loads.closed {
+                return None;
+            }
+            if module || classic {
+                part.scripts.extend(named);
+            } else {
+                part.loaded.extend(named);
+            }
+            part.globs.extend(read.loads.globs);
+            part.loaded.extend(read.loads.loaded);
+            part.globals.extend(read.globals);
+        } else if kind == "importmap" && body.contains("\\u") {
+            let value = crate::foreign_config::parse_jsonc(body)?;
+            json_strings(&value, &mut strings);
         }
     }
-    found
+    markup.push_str(&text[from.min(text.len())..]);
+    if markup_imports(&markup) {
+        return None;
+    }
+    if scripts {
+        part.watched = Some(Arc::new(Index::with_strings(text, &strings)));
+    }
+    Some(part)
 }
 
-/// The `src` attribute of one `<script` tag (`tag`, `tag_lower` its lowercase), if any.
-fn page_script_src(tag: &str, tag_lower: &str, found: &mut Vec<String>) {
-    {
-        let mut from = 0;
-        while let Some(found_at) = tag_lower[from..].find("src") {
-            let start = from + found_at;
-            from = start + 3;
-            if tag_lower[..start]
-                .chars()
-                .next_back()
-                .is_some_and(|before| !before.is_whitespace())
-            {
-                continue;
-            }
-            let rest = tag[start + 3..].trim_start();
-            let Some(rest) = rest.strip_prefix('=') else {
-                continue;
-            };
-            let rest = rest.trim_start();
-            let value = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or(""),
-                _ => rest
-                    .split(|c: char| c.is_whitespace() || c == '>')
-                    .next()
-                    .unwrap_or(""),
-            };
-            found.push(value.to_owned());
-            break;
+/// Whether a page's markup outside its scripts (`markup`) spells a dynamic `import` (`import(`,
+/// `import (`, `import /* … */ (`): code an event handler's attribute or a `javascript:` URL
+/// runs, which no script of the page holds.
+fn markup_imports(markup: &str) -> bool {
+    markup.match_indices("import").any(|(at, _)| {
+        let rest = markup[at + "import".len()..].trim_start();
+        rest.starts_with('(') || rest.starts_with("/*") || rest.starts_with("//")
+    })
+}
+
+/// The value of the attribute `name` (lowercase) of one tag (`tag`, `tag_lower` its lowercase),
+/// if written, as written.
+fn tag_attribute<'t>(tag: &'t str, tag_lower: &str, name: &str) -> Option<&'t str> {
+    let mut from = 0;
+    while let Some(found_at) = tag_lower[from..].find(name) {
+        let start = from + found_at;
+        from = start + name.len();
+        if tag_lower[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|before| !before.is_whitespace())
+        {
+            continue;
         }
+        let rest = tag[start + name.len()..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        return Some(match rest.chars().next() {
+            Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or(""),
+            _ => rest
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()
+                .unwrap_or(""),
+        });
     }
+    None
 }
 
 /// The names `scoping`'s program reads as values with no binding, sorted.
@@ -2063,7 +2472,7 @@ fn loads_of(text: &str, program: &Program<'_>, scoping: &Scoping) -> LoadFacts {
     let mut loads = Loads {
         facts: &mut facts,
         scoping,
-        constants: constants.literals,
+        constants: std::mem::take(&mut constants.literals),
         computed: Vec::new(),
         open: false,
         evaluates: false,
@@ -2077,7 +2486,7 @@ fn loads_of(text: &str, program: &Program<'_>, scoping: &Scoping) -> LoadFacts {
     }
     // A computed specifier: the pattern of its last path segment, where traced.
     for span in computed {
-        match segment_at(program, scoping, &constants.inits, span, 0) {
+        match segment_at(program, scoping, &constants, span, 0) {
             Some(pattern) => facts.globs.push(pattern),
             None => {
                 facts.closed = false;
@@ -3293,14 +3702,116 @@ fn literal(expression: &Expression<'_>) -> Option<String> {
     }
 }
 
-/// The `const` bindings holding a literal, and every `const` binding's initializer (by span).
+/// The `const` bindings holding a literal, every `const` binding's initializer (by span), and
+/// every imported binding's module and imported name (`default`, `*` for a namespace).
 #[derive(Default)]
 struct Constants {
     literals: FxHashMap<SymbolId, String>,
     inits: FxHashMap<SymbolId, Span>,
+    /// A `const x = require("…")` namespace: the `require` reference, which must have no
+    /// binding.
+    imports: FxHashMap<SymbolId, (String, String, Option<ReferenceId>)>,
+}
+
+impl Constants {
+    /// The module and imported name of `symbol`'s import, if it is one.
+    fn import(&self, scoping: &Scoping, symbol: SymbolId) -> Option<(&str, &str)> {
+        let (source, name, require) = self.imports.get(&symbol)?;
+        if let Some(require) = require
+            && scoping.get_reference(*require).symbol_id().is_some()
+        {
+            return None;
+        }
+        Some((source, name))
+    }
+
+    /// The function of Node's `path` or `url` module `callee` names (`join`, `path.join`,
+    /// `path.posix.join`, `posix.join`), resolved through its binding (a local `resolve` is
+    /// none, review 5 P3); the global `String` (no binding) too.
+    fn path_function(&self, scoping: &Scoping, callee: &Expression<'_>) -> Option<String> {
+        let symbol = |identifier: &IdentifierReference<'_>| {
+            identifier
+                .reference_id
+                .get()
+                .map(|reference| scoping.get_reference(reference).symbol_id())
+        };
+        let path_module = |source: &str| {
+            matches!(
+                source.strip_prefix("node:").unwrap_or(source),
+                "path" | "path/posix" | "path/win32" | "url"
+            )
+        };
+        match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => match symbol(identifier)? {
+                None => (identifier.name == "String").then(|| "String".to_owned()),
+                Some(bound) => {
+                    let (source, name) = self.import(scoping, bound)?;
+                    path_module(source).then(|| name.to_owned())
+                }
+            },
+            Expression::StaticMemberExpression(member) => {
+                let mut object = member.object.get_inner_expression();
+                let mut posix = false;
+                if let Expression::StaticMemberExpression(inner) = object
+                    && matches!(inner.property.name.as_str(), "posix" | "win32")
+                {
+                    object = inner.object.get_inner_expression();
+                    posix = true;
+                }
+                let Expression::Identifier(object) = object else {
+                    return None;
+                };
+                let (source, name) = self.import(scoping, symbol(object)??)?;
+                (path_module(source)
+                    && (matches!(name, "default" | "*")
+                        || (!posix && matches!(name, "posix" | "win32"))))
+                .then(|| member.property.name.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `callee` is the global `URL` or `URL` imported from Node's `url` module.
+    fn url_class(&self, scoping: &Scoping, callee: &Expression<'_>) -> bool {
+        let Expression::Identifier(identifier) = callee.get_inner_expression() else {
+            return false;
+        };
+        let Some(reference) = identifier.reference_id.get() else {
+            return false;
+        };
+        match scoping.get_reference(reference).symbol_id() {
+            None => identifier.name == "URL",
+            Some(bound) => self.import(scoping, bound).is_some_and(|(source, name)| {
+                source.strip_prefix("node:").unwrap_or(source) == "url" && name == "URL"
+            }),
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Constants {
+    fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
+        let Some(source) = it.source.value.as_str() else {
+            return;
+        };
+        for specifier in it.specifiers.iter().flatten() {
+            let (local, imported) = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                    (&named.local, named.imported.name().as_str().to_owned())
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
+                    (&default.local, "default".to_owned())
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
+                    (&namespace.local, "*".to_owned())
+                }
+            };
+            if let Some(symbol) = local.symbol_id.get() {
+                self.imports
+                    .insert(symbol, (source.to_owned(), imported, None));
+            }
+        }
+    }
+
     fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
         if it.kind == oxc_ast::ast::VariableDeclarationKind::Const {
             for declarator in &it.declarations {
@@ -3311,6 +3822,18 @@ impl<'a> Visit<'a> for Constants {
                     self.inits.insert(symbol, init.span());
                     if let Some(value) = literal(init) {
                         self.literals.insert(symbol, value);
+                    }
+                    // `const path = require("node:path")`: the module's namespace (a `require`
+                    // a local binding shadows is no import: its callee has a binding).
+                    if let Expression::CallExpression(call) = init.get_inner_expression()
+                        && let Expression::Identifier(callee) = call.callee.get_inner_expression()
+                        && callee.name == "require"
+                        && let Some(reference) = callee.reference_id.get()
+                        && call.arguments.len() == 1
+                        && let Some(source) = call.arguments[0].as_expression().and_then(literal)
+                    {
+                        self.imports
+                            .insert(symbol, (source, "*".to_owned(), Some(reference)));
                     }
                 }
             }
@@ -3998,13 +4521,13 @@ impl<'a> Visit<'a> for MockUses<'_> {
 fn segment_at(
     program: &oxc_ast::ast::Program<'_>,
     scoping: &Scoping,
-    inits: &FxHashMap<SymbolId, Span>,
+    constants: &Constants,
     span: Span,
     depth: u32,
 ) -> Option<String> {
     struct Find<'f> {
         scoping: &'f Scoping,
-        inits: &'f FxHashMap<SymbolId, Span>,
+        constants: &'f Constants,
         span: Span,
         depth: u32,
         found: Option<Option<String>>,
@@ -4019,7 +4542,7 @@ fn segment_at(
                 self.found = Some(segment_of(
                     self.program,
                     self.scoping,
-                    self.inits,
+                    self.constants,
                     it,
                     self.depth,
                 ));
@@ -4033,7 +4556,7 @@ fn segment_at(
     }
     let mut find = Find {
         scoping,
-        inits,
+        constants,
         span,
         depth,
         found: None,
@@ -4045,13 +4568,15 @@ fn segment_at(
 
 /// A glob of the last path segment a specifier expression gives: a string's or a template's
 /// (each substitution `*`), through a `const` binding, `join`/`resolve`'s last argument,
-/// `pathToFileURL`/`fileURLToPath`/`String`/`normalize`'s first, `new URL(x, …)`'s `x`,
+/// `pathToFileURL`/`fileURLToPath`/`String`/`normalize`'s first (Node's `path` and `url`
+/// functions and the global `String`, each through its binding: [`Constants::path_function`]),
+/// `new URL(x, …)`'s `x` (the global or `url`'s `URL`),
 /// and `.href`/`.pathname`. `None` when it is none of these, or the segment is empty, `.` or
 /// `..` (named by what comes before).
 fn segment_of(
     program: &oxc_ast::ast::Program<'_>,
     scoping: &Scoping,
-    inits: &FxHashMap<SymbolId, Span>,
+    constants: &Constants,
     expression: &Expression<'_>,
     depth: u32,
 ) -> Option<String> {
@@ -4068,7 +4593,7 @@ fn segment_of(
         segment_of(
             program,
             scoping,
-            inits,
+            constants,
             argument.as_expression()?,
             depth + 1,
         )
@@ -4094,18 +4619,21 @@ fn segment_of(
                 .reference_id
                 .get()
                 .and_then(|reference| scoping.get_reference(reference).symbol_id())?;
-            segment_at(program, scoping, inits, *inits.get(&symbol)?, depth + 1)
+            segment_at(
+                program,
+                scoping,
+                constants,
+                *constants.inits.get(&symbol)?,
+                depth + 1,
+            )
         }
         Expression::CallExpression(call) => {
-            let name = match call.callee.get_inner_expression() {
-                Expression::Identifier(callee) => callee.name.as_str(),
-                Expression::StaticMemberExpression(member) => member.property.name.as_str(),
-                _ => return None,
-            };
+            // Through its binding: a local helper named `resolve` is none (review 5 P3).
+            let name = constants.path_function(scoping, &call.callee)?;
             if call.arguments.iter().any(Argument::is_spread) {
                 return None;
             }
-            match name {
+            match name.as_str() {
                 "join" | "resolve" => argument(&call.arguments, true),
                 "pathToFileURL" | "fileURLToPath" | "String" | "normalize" => {
                     argument(&call.arguments, false)
@@ -4113,16 +4641,16 @@ fn segment_of(
                 _ => None,
             }
         }
-        Expression::NewExpression(new) => match new.callee.get_inner_expression() {
-            Expression::Identifier(callee) if callee.name == "URL" => {
-                argument(&new.arguments, false)
-            }
-            _ => None,
-        },
+        Expression::NewExpression(new)
+            if constants.url_class(scoping, &new.callee)
+                && !new.arguments.iter().any(Argument::is_spread) =>
+        {
+            argument(&new.arguments, false)
+        }
         Expression::StaticMemberExpression(member)
             if matches!(member.property.name.as_str(), "href" | "pathname") =>
         {
-            segment_of(program, scoping, inits, &member.object, depth + 1)
+            segment_of(program, scoping, constants, &member.object, depth + 1)
         }
         _ => None,
     }

@@ -1795,7 +1795,7 @@ pub(crate) fn is_bundler(specifier: &str) -> bool {
 }
 
 /// JSON with comments and trailing commas (TypeScript's configs, `deno.jsonc`), parsed.
-fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+pub(crate) fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
     if let Ok(value) = serde_json::from_str(text) {
         return Some(value);
     }

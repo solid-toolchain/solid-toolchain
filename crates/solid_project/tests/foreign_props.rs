@@ -2654,3 +2654,280 @@ fn an_inline_module_s_import_is_a_page_entry() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Review 5 (fallback audit): three defaults decided "closed" alone and lost `Row`'s report.
+/// P1: an inline page script was never read as code (a computed `import()` there); P2: a file
+/// of no listed kind was never read (a `jest.config.json`'s `moduleNameMapper`); P3: a callee
+/// named like a `path` function was trusted by its name (a local `resolve`). N2: a watched
+/// JSON text's `\u` escape spelled a name its raw text does not. Each probe keeps the report;
+/// each control shows which part of the check decides (the closed world stays closed).
+#[test]
+fn review_5_fallback_defaults_keep_the_report() {
+    let page = |body: &str| format!("<div id=\"app\"></div>\n{body}\n");
+    let module = |code: &str| page(&format!("<script type=\"module\">\n{code}\n</script>"));
+    // P1: inline scripts.
+    let computed = module(
+        "const name = 'R' + 'ow';\nconst { Row } = await import(`./src/${name}.tsx`);\nconsole.log(Row);",
+    );
+    let traced_other = module("const name = 'x';\nawait import(`./lib/${name}.css`);");
+    let unparsable = module("const = ;");
+    let parsable = module("console.log(1);");
+    let classic = page("<script>\nvar n = 'R' + 'ow';\nimport('./src/' + n + '.tsx');\n</script>");
+    let classic_plain = page("<script>\nwindow.theme = localStorage.theme;\n</script>");
+    let babel = page("<script type=\"text/babel\">\nconsole.log(1);\n</script>");
+    let typescript = page("<script type=\"text/typescript\">\nconsole.log(1);\n</script>");
+    // A type the browser does not run (a runner reading its text): read as code, and every
+    // word of it is a name (synkopa's `text/x-dc` design page).
+    let runner = |code: &str| page(&format!("<script type=\"text/x-dc\">\n{code}\n</script>"));
+    let runner_plain = runner("const TOTAL = 128;\nshow(TOTAL);");
+    let runner_word = runner("show('load Row');");
+    let runner_computed = runner("const n = 'R' + 'ow';\nimport(`./src/${n}.tsx`);");
+    let runner_unparsable = runner("load Row from widgets");
+    let data = page(
+        "<script type=\"application/json\">{ \"a\": 1 }</script>\n<script type=\"application/ld+json\">{}</script>",
+    );
+    let handler = page("<button onclick=\"import('./src/' + 'R' + 'ow.tsx')\">go</button>");
+    let handler_plain = page("<button onclick=\"go()\">go</button>\n<p>import/export</p>");
+    // P2: files of no listed kind.
+    let mapper = r#"{ "testEnvironment": "jsdom", "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#;
+    // P3: a computed import through a callee named like a `path` function.
+    let loader = |head: &str, call: &str| {
+        format!(
+            "{head}\nasync function main() {{\n  const loaded = await import({call});\n  console.log(loaded);\n}}\nvoid main();\n"
+        )
+    };
+    let local_resolve = loader(
+        "const resolve = (name, extension) => `./${name}.${extension}`;",
+        "resolve('Row', 'tsx')",
+    );
+    let local_join = loader(
+        "function join(...parts) { return './' + parts[0] + '.tsx'; }",
+        "join('Row', 'x.css')",
+    );
+    let local_string = loader(
+        "const String = (name) => './' + name + '.tsx';",
+        "String('Row')",
+    );
+    let local_url = loader(
+        "class URL { constructor() { this.href = './R' + 'ow.tsx'; } }",
+        "new URL('./lib/x.css', import.meta.url).href",
+    );
+    // A global `resolve` (another script's): no `path` function.
+    let global_resolve = loader("", "resolve('./lib', 'x.css')");
+    let shadowed_require = loader(
+        "const require = () => ({ join: (a) => './' + a + '.tsx' });\nconst path = require('node:path');",
+        "path.join('Row', 'x.css')",
+    );
+    let imported_resolve = loader(
+        "import { resolve } from 'node:path';",
+        "resolve('./lib', 'x.css')",
+    );
+    let renamed_join = loader("import { join as j } from 'path';", "j('./lib', 'x.css')");
+    let default_path = loader(
+        "import path from 'node:path';",
+        "path.posix.join('./lib', 'x.css')",
+    );
+    let required_path = loader(
+        "const path = require('path');",
+        "path.join('./lib', 'x.css')",
+    );
+    let global_string = loader("", "String('./lib/x.css')");
+    let global_url = loader("", "new URL('./lib/x.css', import.meta.url).href");
+    let imported_url = loader(
+        "import { URL } from 'node:url';",
+        "new URL('./lib/x.css', import.meta.url).pathname",
+    );
+    // N2: an import map or a TypeScript config whose escape spells `Row`, with a changing
+    // site through `ui`.
+    let through_ui = "import { createSignal } from 'solid-js';
+import { Row } from 'ui';
+const [n] = createSignal('a');
+export const Other = () => <Row label={n()} />;
+";
+    let import_map = |target: &str| {
+        page(&format!(
+            "<script type=\"importmap\">{{ \"imports\": {{ \"ui\": \"/src/{target}.tsx\" }} }}</script>\n<script type=\"module\" src=\"/src/Other.tsx\"></script>"
+        ))
+    };
+    let escaped_map = import_map("\\u0052ow");
+    let escaped_other_map = import_map("\\u004fther");
+    let tsconfig = |target: &str| {
+        format!(r#"{{ "compilerOptions": {{ "paths": {{ "ui": ["./src/{target}.tsx"] }} }} }}"#)
+    };
+    let escaped_paths = tsconfig("\\u0052ow");
+    let escaped_other_paths = tsconfig("\\u004fther");
+    let broken_escaped = r#"{ "compilerOptions": { "paths": { "ui": ["./src/\u004fther.tsx"] } "#;
+    let mut wrong = Vec::new();
+    let cases: Vec<Case<'_>> = vec![
+        // P1
+        ("p1-computed", vec![("other.html", &computed)], 1),
+        ("p1-traced-other", vec![("other.html", &traced_other)], 0),
+        ("p1-unparsable", vec![("other.html", &unparsable)], 1),
+        ("p1-parsable", vec![("other.html", &parsable)], 0),
+        ("p1-classic", vec![("other.html", &classic)], 1),
+        ("p1-classic-plain", vec![("other.html", &classic_plain)], 0),
+        ("p1-babel", vec![("other.html", &babel)], 1),
+        ("p1-typescript", vec![("other.html", &typescript)], 1),
+        ("p1-runner-plain", vec![("other.html", &runner_plain)], 0),
+        ("p1-runner-word", vec![("other.html", &runner_word)], 1),
+        (
+            "p1-runner-computed",
+            vec![("other.html", &runner_computed)],
+            1,
+        ),
+        (
+            "p1-runner-unparsable",
+            vec![("other.html", &runner_unparsable)],
+            1,
+        ),
+        ("p1-data", vec![("other.html", &data)], 0),
+        ("p1-handler", vec![("other.html", &handler)], 1),
+        ("p1-handler-plain", vec![("other.html", &handler_plain)], 0),
+        // P2
+        ("p2-jest-json", vec![("jest.config.json", mapper)], 1),
+        ("p2-swcrc", vec![(".swcrc", "{}")], 1),
+        ("p2-parcelrc", vec![(".parcelrc", "{}")], 1),
+        ("p2-bunfig", vec![("bunfig.toml", "preload = []")], 1),
+        ("p2-workspace", vec![("vitest.workspace.json", "[]")], 1),
+        ("p2-yaml-config", vec![("tool.config.yaml", "a: 1")], 1),
+        (
+            "p2-nested-config",
+            vec![("packages/a/jest.config.json", mapper)],
+            1,
+        ),
+        ("p2-data-json", vec![("src/locales/en.json", mapper)], 0),
+        ("p2-readme", vec![("README.md", "# Row")], 0),
+        ("p2-gitignore", vec![(".gitignore", "dist")], 0),
+        ("p2-prettierrc", vec![(".prettierrc", "{}")], 0),
+        ("p2-env", vec![(".env.local", "VITE_A=1")], 0),
+        ("p2-asset", vec![("public/logo.png", "png")], 0),
+        (
+            "p2-ci",
+            vec![(".github/workflows/config.yml", "on: push")],
+            0,
+        ),
+        ("p2-changeset", vec![(".changeset/config.json", "{}")], 0),
+        ("p2-tauri", vec![("app/tauri.conf.json", "{}")], 0),
+        (
+            "p2-rust",
+            vec![("crates/a/src/config.rs", "fn main() {}")],
+            0,
+        ),
+        // P3
+        (
+            "p3-local-resolve",
+            vec![("src/Other.tsx", &local_resolve)],
+            1,
+        ),
+        ("p3-local-join", vec![("src/Other.tsx", &local_join)], 1),
+        ("p3-local-string", vec![("src/Other.tsx", &local_string)], 1),
+        ("p3-local-url", vec![("src/Other.tsx", &local_url)], 1),
+        (
+            "p3-shadowed-require",
+            vec![("src/Other.tsx", &shadowed_require)],
+            1,
+        ),
+        (
+            "p3-global-resolve",
+            vec![("src/Other.tsx", &global_resolve)],
+            1,
+        ),
+        (
+            "p3-imported-resolve",
+            vec![("src/Other.tsx", &imported_resolve)],
+            0,
+        ),
+        ("p3-renamed-join", vec![("src/Other.tsx", &renamed_join)], 0),
+        ("p3-default-path", vec![("src/Other.tsx", &default_path)], 0),
+        (
+            "p3-required-path",
+            vec![("src/Other.tsx", &required_path)],
+            0,
+        ),
+        (
+            "p3-global-string",
+            vec![("src/Other.tsx", &global_string)],
+            0,
+        ),
+        ("p3-global-url", vec![("src/Other.tsx", &global_url)], 0),
+        ("p3-imported-url", vec![("src/Other.tsx", &imported_url)], 0),
+        // N2
+        (
+            "n2-import-map",
+            vec![("index.html", &escaped_map), ("src/Other.tsx", through_ui)],
+            1,
+        ),
+        (
+            "n2-import-map-other",
+            vec![
+                ("index.html", &escaped_other_map),
+                ("src/Other.tsx", through_ui),
+            ],
+            0,
+        ),
+        (
+            "n2-paths",
+            vec![
+                ("tsconfig.json", &escaped_paths),
+                ("src/Other.tsx", through_ui),
+            ],
+            1,
+        ),
+        (
+            "n2-paths-other",
+            vec![
+                ("tsconfig.json", &escaped_other_paths),
+                ("src/Other.tsx", through_ui),
+            ],
+            0,
+        ),
+        (
+            "n2-paths-broken",
+            vec![
+                ("tsconfig.json", broken_escaped),
+                ("src/Other.tsx", through_ui),
+            ],
+            1,
+        ),
+    ];
+    for (test, files, expected) in cases {
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 5 P2 in a live session: a `jest.config.json` created after the walk walks the
+/// repository again and opens the world; removed, it closes it again.
+#[test]
+fn a_tool_config_of_no_listed_kind_created_on_disk_moves_the_answer() {
+    let fixture = Fixture::new(
+        "created-config",
+        &[("src/Row.tsx", ROW), ("src/App.tsx", APP)],
+    );
+    let mut project = fixture.project(&["src/Row.tsx", "src/App.tsx"]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+    let config = fixture.path("jest.config.json");
+    assert!(solid_project::reads_on_disk(&config));
+    assert!(solid_project::reads_on_disk(&fixture.path(".swcrc")));
+    fixture.write(
+        "jest.config.json",
+        r#"{ "moduleNameMapper": { "^ui$": "<rootDir>/src/Row.tsx" } }"#,
+    );
+    project.disk_changed(&[config.as_str()]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+    std::fs::remove_file(&config).unwrap();
+    project.disk_changed(&[config.as_str()]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 0);
+    // A page added that names the module: the watched texts' merged index is built again
+    // (review 5 N1: the merged index is kept only for the same indexes).
+    fixture.write(
+        "other.html",
+        "<script type=\"module\" src=\"/src/App.tsx\"></script>\n<a href=\"/src/Row.tsx\">row</a>\n",
+    );
+    let page = fixture.path("other.html");
+    project.disk_changed(&[page.as_str()]);
+    assert_eq!(fixture.reported(&project, "src/Row.tsx").len(), 1);
+}
