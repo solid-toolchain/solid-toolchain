@@ -714,6 +714,11 @@ pub struct Routes {
     /// The specifiers the module loads at run time, in source order: imports and re-exports
     /// not erased as types, `import("x")`, `require("x")`, `import x = require("x")`.
     pub loads: Vec<String>,
+    /// The module may load a module no literal names (`import(x)`, a global `require(x)`,
+    /// `import.meta.glob(…)`): an ordinary program loads no hook so (the ruling of 2026-12-10),
+    /// but such a load may bring in any module of the project, so a host that scopes the fact to
+    /// what a page loads together scopes this module's to the whole project.
+    pub opaque: bool,
 }
 
 /// [`Routes`] of a module. Linear in the module.
@@ -724,6 +729,7 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
         scoping,
         loads: Vec::new(),
         hook: false,
+        opaque: false,
     };
     for statement in &program.body {
         if let Statement::ImportDeclaration(import) = statement {
@@ -741,6 +747,7 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
     Routes {
         hook,
         loads: loads.loads,
+        opaque: loads.opaque,
     }
 }
 
@@ -774,8 +781,9 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
         fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
             // A specifier no literal names: an ordinary program loads none of Solid's hook
             // entries so (the owner's ruling of 2026-12-10).
-            if let Some(specifier) = literal(&import.source) {
-                self.loads.load(specifier);
+            match literal(&import.source) {
+                Some(specifier) => self.loads.load(specifier),
+                None => self.loads.opaque = true,
             }
             walk::walk_import_expression(self, import);
         }
@@ -797,6 +805,16 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
 
         fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
             self.walk.visit_member_expression_only(member);
+            // `import.meta.glob(…)`, `import.meta.globEager(…)`: modules no literal names.
+            if let MemberExpression::StaticMemberExpression(member) = member
+                && matches!(
+                    member.object.without_parentheses(),
+                    Expression::ImportMeta(_)
+                )
+                && member.property.name.starts_with("glob")
+            {
+                self.loads.opaque = true;
+            }
             walk::walk_member_expression(self, member);
         }
 
@@ -824,6 +842,7 @@ struct Loads<'s> {
     scoping: &'s Scoping,
     loads: Vec<String>,
     hook: bool,
+    opaque: bool,
 }
 
 impl Loads<'_> {
@@ -848,10 +867,14 @@ impl Loads<'_> {
         if let Expression::Identifier(callee) = callee.without_parentheses()
             && callee.name == "require"
             && self.global(callee)
-            && let [argument] = arguments
-            && let Some(specifier) = argument.as_expression().and_then(literal)
         {
-            self.load(specifier);
+            match arguments {
+                [argument] => match argument.as_expression().and_then(literal) {
+                    Some(specifier) => self.load(specifier),
+                    None => self.opaque = true,
+                },
+                _ => self.opaque = true,
+            }
         }
     }
 }
@@ -919,8 +942,18 @@ mod tests {
                 ]
                 .map(str::to_owned)
                 .to_vec(),
+                opaque: false,
             }
         );
+        for (code, opaque) in [
+            ("import(name);", true),
+            ("require(name);", true),
+            ("import.meta.glob('./*.ts', { eager: true });", true),
+            ("const require = (x) => x; require(name);", false),
+            ("import('./a'); require('./b'); import.meta.env.DEV;", false),
+        ] {
+            assert_eq!(read(code).opaque, opaque, "{code}");
+        }
         for (code, hook) in [
             (r#"import { setReadWatch } from "solid-js";"#, true),
             (

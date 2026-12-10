@@ -268,7 +268,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
             let mut checks = config
                 .checks()
                 .resolved_with(options.platform, options.conditions.as_deref())
-                .with_uninstrumented(program.uninstrumented.clone());
+                .with_program(&program);
             // The type layer answers the type questions: the grants only it can make are asked.
             checks.answers_types = answers_types;
             checks

@@ -1940,3 +1940,101 @@ fn records_listeners_mutating_nodes() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Review 7 of lane B, the parent's scoreboard: eslint-plugin-solid 0.20.1's invalid cases of
+/// `no-write-in-pure-computation` #0 (aliased imports), #1, #4 (a store updater), #5 (`{ name }`)
+/// and #6 (`const opts = { name }`), each a module-level memo whose compute writes. Each case is
+/// written as the suite has it, with `__t` marks around the write and inside its argument:
+/// the development build evaluates the argument (a signal read: ordinary code) and then throws
+/// `REACTIVE_WRITE_IN_OWNED_SCOPE` in the setter, before the write lands (`ok` never logged).
+const ESLINT_CASES: &[(&str, &str)] = &[
+    (
+        "eslint-0",
+        r#"import { createSignal as signal, createMemo as memo } from "solid-js";
+const [count, setCount] = signal(0);
+const bad = memo(() => {
+  __t("w"), setCount((__t("arg"), count() + 1)), __t("ok");
+  return count();
+});"#,
+    ),
+    (
+        "eslint-1",
+        r#"import { createSignal, createMemo } from "solid-js";
+const [count, setCount] = createSignal(0);
+const bad = createMemo(() => {
+  __t("w"), setCount((__t("arg"), count() + 1)), __t("ok");
+  return count();
+});"#,
+    ),
+    (
+        "eslint-4",
+        r#"import { createStore, createMemo } from "solid-js";
+const [store, setStore] = createStore({ count: 0 });
+const bad = createMemo(() => {
+  __t("w"), setStore((draft) => (__t("arg"), draft.count++)), __t("ok");
+  return store.count;
+});"#,
+    ),
+    (
+        "eslint-5",
+        r#"import { createSignal, createMemo } from "solid-js";
+const [count, setCount] = createSignal(0, { name: "count" });
+const bad = createMemo(() => {
+  __t("w"), setCount((__t("arg"), count() + 1)), __t("ok");
+  return count();
+});"#,
+    ),
+    (
+        "eslint-6",
+        r#"import { createSignal, createMemo } from "solid-js";
+const opts = { name: "count" };
+const [count, setCount] = createSignal(0, opts);
+const bad = createMemo(() => {
+  __t("w"), setCount((__t("arg"), count() + 1)), __t("ok");
+  return count();
+});"#,
+    ),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn eslint_headline_cases_throw_review7() {
+    // The memo stores what its compute threw; `after()` reads it, and logs the code.
+    let after = "\nexport function after() { try { bad(); __t(\"read\"); } catch (error) { __t(\"threw \" + (error.code || error.message)); } }\n";
+    let cases: Vec<(String, String)> = ESLINT_CASES
+        .iter()
+        .map(|(id, body)| ((*id).to_owned(), format!("{body}{after}")))
+        .collect();
+    let ran = run_dev(&cases);
+    const THREW: &str = "threw [REACTIVE_WRITE_IN_OWNED_SCOPE] Writing to reactive state inside an owned scope (component, computation) is not allowed. Move the write outside or set the `ownedWrite` option if this is intentional. (in computed)@after|";
+    let mut failures = Vec::new();
+    for ((id, source), ran) in cases.iter().zip(&ran) {
+        // The rule reports the write (under a host that proves the program fact).
+        // The suite's own text, the write marked by flags the rule proves complete.
+        let checked = source
+            .replace("__t(\"w\"), ", "__w(\"w\"), ")
+            .replace("(__t(\"arg\"), count() + 1)", "count() + 1")
+            .replace("(__t(\"arg\"), draft.count++)", "draft.count++")
+            .replace(", __t(\"ok\")", ", __ok(\"w\")");
+        let reported = reported(&flagged(&checked));
+        let store = *id == "eslint-4";
+        let expected: Vec<String> = if store {
+            // The store's guard throws before it calls the updater.
+            vec!["w@setup|".to_owned(), THREW.to_owned()]
+        } else {
+            // The argument (a signal read) is evaluated, then the setter throws.
+            vec![
+                "w@setup|".to_owned(),
+                "arg@setup|".to_owned(),
+                THREW.to_owned(),
+            ]
+        };
+        if ran.trace != expected || reported != ["w"] {
+            failures.push(format!(
+                "{id}: trace {:?}, errors {:?}, reported {reported:?}",
+                ran.trace, ran.errors
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -121,6 +121,10 @@ pub struct Program {
     pub reasons: Vec<String>,
     /// The modules read.
     pub modules: usize,
+    /// Per code file of the walk the program reads, the fact over the modules a page or an
+    /// entry loads with it ([`realms`]: review 7 of lane B), where it differs from
+    /// [`Program::uninstrumented`]; the others take that one.
+    pub by_file: FxHashMap<String, Uninstrumented>,
 }
 
 impl Program {
@@ -229,6 +233,8 @@ pub fn program<R: Resolver>(
         .collect();
     let mut seen: FxHashSet<String> = FxHashSet::default();
     let mut wave: Vec<Module> = Vec::new();
+    // The realms' graph: each module read, by name, and each page with its scripts.
+    let mut graph = Graph::default();
     for (path, _) in files {
         if !tooling(path) && !solid_semantic::host::test_module(path) && seen.insert(path.clone()) {
             wave.push(Module::File(path.clone()));
@@ -256,19 +262,29 @@ pub fn program<R: Resolver>(
     }
     for (html, scripts) in pages(root) {
         let page_name = html;
-        for script in scripts {
+        let page_node = graph.node(&format!("page {page_name}"));
+        for (index, script) in scripts.into_iter().enumerate() {
             match script {
-                Script::Inline { code, module } => wave.push(Module::Inline {
-                    page: page_name.clone(),
-                    code,
-                    module,
-                }),
+                Script::Inline { code, module } => {
+                    let inline = graph.node(&inline_name(&page_name, index));
+                    graph.edges[page_node].push(inline);
+                    wave.push(Module::Inline {
+                        page: page_name.clone(),
+                        index,
+                        code,
+                        module,
+                    });
+                }
                 Script::Src(path) => {
+                    let script = graph.node(&path);
+                    graph.edges[page_node].push(script);
                     if seen.insert(path.clone()) {
                         wave.push(Module::File(path));
                     }
                 }
                 Script::Unfollowed(why) => {
+                    // A script the host does not read may load any module of the project.
+                    graph.opaque[page_node] = true;
                     reasons.push((
                         Premises::NONE,
                         format!("{}: {why}", shown(&root_name, &page_name)),
@@ -284,7 +300,7 @@ pub fn program<R: Resolver>(
     while !wave.is_empty() {
         modules += wave.len();
         let chunk = wave.len().div_ceil(threads);
-        let results: Vec<(Vec<Reason>, Vec<String>)> = std::thread::scope(|scope| {
+        let results: Vec<(Vec<Reason>, Vec<(String, Node)>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = wave
                 .chunks(chunk.max(1))
                 .map(|chunk| {
@@ -292,8 +308,9 @@ pub fn program<R: Resolver>(
                     scope.spawn(move || {
                         let lookup = Lookup::new(walked);
                         let mut reasons = Vec::new();
-                        let mut next = Vec::new();
+                        let mut nodes = Vec::new();
                         for module in chunk {
+                            let mut node = Node::default();
                             visit(
                                 module,
                                 given,
@@ -303,10 +320,11 @@ pub fn program<R: Resolver>(
                                 store,
                                 memo,
                                 &mut reasons,
-                                &mut next,
+                                &mut node,
                             );
+                            nodes.push((module.name(), node));
                         }
-                        (reasons, next)
+                        (reasons, nodes)
                     })
                 })
                 .collect();
@@ -323,15 +341,22 @@ pub fn program<R: Resolver>(
                 .collect()
         });
         wave = Vec::new();
-        for (found, next) in results {
+        for (found, nodes) in results {
             reasons.extend(
                 found
                     .into_iter()
                     .map(|(premises, why)| (premises, relative(&root_name, &why))),
             );
-            for path in next {
-                if seen.insert(path.clone()) {
-                    wave.push(Module::File(path));
+            for (name, node) in nodes {
+                let at = graph.node(&name);
+                graph.hook[at] = node.hook;
+                graph.opaque[at] |= node.opaque;
+                for path in node.next {
+                    let target = graph.node(&path);
+                    graph.edges[at].push(target);
+                    if seen.insert(path.clone()) {
+                        wave.push(Module::File(path));
+                    }
                 }
             }
         }
@@ -341,15 +366,180 @@ pub fn program<R: Resolver>(
     let proven = |premise: Premise| {
         Known::Known(!reasons.iter().any(|(premises, _)| premises.breaks(premise)))
     };
+    let uninstrumented = Uninstrumented {
+        write: proven(Premise::Write),
+        warn: proven(Premise::Warn),
+        read: proven(Premise::Read),
+    };
+    // Review 7 of lane B: a module's premises are those of what a page or an entry loads with
+    // it, where the whole project's are refuted.
+    let mut by_file = FxHashMap::default();
+    if uninstrumented != Uninstrumented::PROVEN {
+        let realm = realms(&graph);
+        for (path, _) in files {
+            if let Some(&at) = graph.index.get(path.as_str())
+                && let Some(premises) = realm[at]
+            {
+                let fact = facts_of(premises);
+                if fact != uninstrumented {
+                    by_file.insert(path.clone(), fact);
+                }
+            }
+        }
+    }
     Program {
-        uninstrumented: Uninstrumented {
-            write: proven(Premise::Write),
-            warn: proven(Premise::Warn),
-            read: proven(Premise::Read),
-        },
+        uninstrumented,
         reasons: finish(reasons),
         modules,
+        by_file,
     }
+}
+
+/// The premises proven where `refuted` are the ones refuted.
+fn facts_of(refuted: Premises) -> Uninstrumented {
+    let proven = |premise: Premise| Known::Known(!refuted.breaks(premise));
+    Uninstrumented {
+        write: proven(Premise::Write),
+        warn: proven(Premise::Warn),
+        read: proven(Premise::Read),
+    }
+}
+
+/// The modules read and the pages, by name, with what each one's own code reaches and loads.
+#[derive(Default)]
+struct Graph {
+    index: FxHashMap<String, usize>,
+    hook: Vec<Premises>,
+    opaque: Vec<bool>,
+    edges: Vec<Vec<usize>>,
+}
+
+impl Graph {
+    fn node(&mut self, name: &str) -> usize {
+        if let Some(&at) = self.index.get(name) {
+            return at;
+        }
+        let at = self.hook.len();
+        self.index.insert(name.to_owned(), at);
+        self.hook.push(Premises::NONE);
+        self.opaque.push(false);
+        self.edges.push(Vec::new());
+        at
+    }
+}
+
+/// An inline script's name in [`Graph`].
+fn inline_name(page: &str, index: usize) -> String {
+    format!("{page} inline script {index}")
+}
+
+/// Per node of `graph`, the premises refuted over what may run with it (review 7 of lane B):
+/// every root that loads it (a page, or a module no module read loads: a source of the graph's
+/// condensation, an ES module cycle included), and every module each such root loads. A realm
+/// holding a module that may load one the host does not follow ([`Node::opaque`]) may hold any:
+/// the whole graph's premises. Linear in the graph (Tarjan's components, then one pass each
+/// way over their order).
+fn realms(graph: &Graph) -> Vec<Option<Premises>> {
+    let count = graph.hook.len();
+    let all = graph
+        .hook
+        .iter()
+        .fold(Premises::NONE, |all, hook| all.with(*hook));
+    // Tarjan's strongly connected components, iteratively; emitted children first.
+    let mut component = vec![usize::MAX; count];
+    let mut order: Vec<Vec<usize>> = Vec::new();
+    let mut index = vec![usize::MAX; count];
+    let mut low = vec![0usize; count];
+    let mut on_stack = vec![false; count];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0;
+    for start in 0..count {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        let mut calls: Vec<(usize, usize)> = vec![(start, 0)];
+        index[start] = next_index;
+        low[start] = next_index;
+        next_index += 1;
+        stack.push(start);
+        on_stack[start] = true;
+        while let Some(&mut (node, ref mut edge)) = calls.last_mut() {
+            solid_kernel::work::tick();
+            if let Some(&target) = graph.edges[node].get(*edge) {
+                *edge += 1;
+                if index[target] == usize::MAX {
+                    index[target] = next_index;
+                    low[target] = next_index;
+                    next_index += 1;
+                    stack.push(target);
+                    on_stack[target] = true;
+                    calls.push((target, 0));
+                } else if on_stack[target] {
+                    low[node] = low[node].min(index[target]);
+                }
+                continue;
+            }
+            calls.pop();
+            if let Some(&(parent, _)) = calls.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if low[node] == index[node] {
+                let id = order.len();
+                let mut members = Vec::new();
+                while let Some(member) = stack.pop() {
+                    on_stack[member] = false;
+                    component[member] = id;
+                    members.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                order.push(members);
+            }
+        }
+    }
+    // What each component loads, itself included (children first in `order`).
+    let mut below: Vec<(Premises, bool)> = vec![(Premises::NONE, false); order.len()];
+    let mut parents: Vec<bool> = vec![false; order.len()];
+    for (id, members) in order.iter().enumerate() {
+        let mut found = (Premises::NONE, false);
+        for &member in members {
+            found.0 = found.0.with(graph.hook[member]);
+            found.1 |= graph.opaque[member];
+            for &target in &graph.edges[member] {
+                let child = component[target];
+                if child != id {
+                    parents[child] = true;
+                    found.0 = found.0.with(below[child].0);
+                    found.1 |= below[child].1;
+                }
+            }
+        }
+        below[id] = found;
+    }
+    // What runs with each component: a root's own load, or every parent's (roots first).
+    let mut with: Vec<(Premises, bool)> = vec![(Premises::NONE, false); order.len()];
+    for id in (0..order.len()).rev() {
+        if !parents[id] {
+            with[id] = below[id];
+        }
+        let here = with[id];
+        for &member in &order[id] {
+            for &target in &graph.edges[member] {
+                let child = component[target];
+                if child != id {
+                    with[child].0 = with[child].0.with(here.0);
+                    with[child].1 |= here.1;
+                }
+            }
+        }
+    }
+    (0..count)
+        .map(|node| {
+            let (premises, opaque) = with[component[node]];
+            Some(if opaque { all } else { premises })
+        })
+        .collect()
 }
 
 /// A module to read: a file, or a page's inline script.
@@ -357,12 +547,34 @@ enum Module {
     File(String),
     Inline {
         page: String,
+        index: usize,
         code: String,
         module: bool,
     },
 }
 
-/// Reads `module`, pushing the hooks it reaches and what it assumes to `reasons` and the files it loads to `next`.
+impl Module {
+    /// Its name in [`Graph`].
+    fn name(&self) -> String {
+        match self {
+            Module::File(path) => path.clone(),
+            Module::Inline { page, index, .. } => inline_name(page, *index),
+        }
+    }
+}
+
+/// What [`visit`] read of one module, for the realms ([`realms`]): the premises its own hooks
+/// break, whether it may load a module the host does not follow, and the files it loads.
+#[derive(Default)]
+struct Node {
+    hook: Premises,
+    opaque: bool,
+    next: Vec<String>,
+}
+
+/// Reads `module`, pushing the hooks it reaches and what it assumes to `reasons`, and to `node`
+/// its own hooks, whether it may load a module the host does not follow, and the files it
+/// loads.
 #[allow(clippy::too_many_arguments)]
 fn visit<R: Resolver>(
     module: &Module,
@@ -373,7 +585,7 @@ fn visit<R: Resolver>(
     store: Option<&dyn Store>,
     memo: &Memo,
     reasons: &mut Vec<Reason>,
-    next: &mut Vec<String>,
+    node: &mut Node,
 ) {
     let mut push = |premises: Premises, why: String| reasons.push((premises, why));
     let (path, reading) = match module {
@@ -381,7 +593,9 @@ fn visit<R: Resolver>(
             path.as_str(),
             read(path, given.get(path.as_str()).copied(), store, memo),
         ),
-        Module::Inline { page, code, module } => {
+        Module::Inline {
+            page, code, module, ..
+        } => {
             let name = if *module { "inline.mjs" } else { "inline.cjs" };
             (page.as_str(), Arc::new(parse(name, code)))
         }
@@ -390,9 +604,12 @@ fn visit<R: Resolver>(
         Reading::Routes(routes) => routes,
         Reading::Unreadable(why) => {
             push(Premises::NONE, format!("{path}: {why}"));
+            node.opaque = true;
             return;
         }
     };
+    node.hook = routes.hook;
+    node.opaque = routes.opaque;
     if !routes.hook.is_empty() {
         push(routes.hook, format!("{path}: may reach a Solid hook"));
     }
@@ -408,6 +625,7 @@ fn visit<R: Resolver>(
                     "{path}: imports `{written}`, which `resolve.alias` rewrites (another runtime)"
                 ),
             );
+            node.opaque = true;
             continue;
         }
         let specifier = aliased.as_deref().unwrap_or(written);
@@ -436,6 +654,7 @@ fn visit<R: Resolver>(
                         "{path}: imports `{specifier}`, which resolves into the project (another runtime)"
                     ),
                 );
+                node.opaque = true;
             }
             continue;
         }
@@ -444,6 +663,7 @@ fn visit<R: Resolver>(
                 Premises::NONE,
                 format!("{path}: imports `{specifier}`: {why}"),
             );
+            node.opaque = true;
             continue;
         }
         if builtin(specifier) {
@@ -452,6 +672,7 @@ fn visit<R: Resolver>(
                     Premises::NONE,
                     format!("{path}: imports `{specifier}`, which compiles code"),
                 );
+                node.opaque = true;
             }
             continue;
         }
@@ -465,7 +686,7 @@ fn visit<R: Resolver>(
                         ),
                     );
                 } else {
-                    next.push(target);
+                    node.next.push(target);
                 }
             }
             Resolution::External => {
@@ -474,6 +695,9 @@ fn visit<R: Resolver>(
                         Premises::NONE,
                         format!("{path}: imports `{specifier}`: {why}"),
                     );
+                    // A package not installed loads nothing; any other code the host does not
+                    // read may load any module of the project.
+                    node.opaque |= why != NOT_INSTALLED;
                 }
             }
             Resolution::Unresolved | Resolution::Deferred => {
@@ -485,6 +709,9 @@ fn visit<R: Resolver>(
         }
     }
 }
+
+/// [`external`]'s reason for a package that is not installed.
+const NOT_INSTALLED: &str = "the package is not installed";
 
 /// A tool's config (`vite.config.ts`, `eslint.config.js`, `tailwind.config.cjs`): Node runs it
 /// at build time, no page loads it (a module that imports one reads it as any other).
@@ -603,7 +830,7 @@ fn external(importer: &str, specifier: &str) -> Option<&'static str> {
             .is_file()
     });
     if !installed {
-        Some("the package is not installed")
+        Some(NOT_INSTALLED)
     } else if asset(specifier) {
         None
     } else {
@@ -704,7 +931,7 @@ fn parse_on_stack(path: &str, text: &str) -> Reading {
 fn key(path: &str, digest: Digest) -> u128 {
     let mut hasher = Xxh3::new();
     for field in [
-        b"solid-project instrumentation routes 2".as_slice(),
+        b"solid-project instrumentation routes 3".as_slice(),
         &FORMAT.to_le_bytes(),
         BUILD_ID.as_bytes(),
         path.as_bytes(),
@@ -719,7 +946,7 @@ fn key(path: &str, digest: Digest) -> u128 {
 
 /// A reading's entry: the premises its hooks break, the dynamic load, the loads.
 fn encode(routes: &Routes) -> Vec<u8> {
-    let mut bytes = vec![routes.hook.bits()];
+    let mut bytes = vec![routes.hook.bits() | if routes.opaque { OPAQUE_BIT } else { 0 }];
     let string = |bytes: &mut Vec<u8>, text: &str| {
         bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
@@ -752,14 +979,23 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
         }
     }
     let mut input = Input { bytes, at: 0 };
-    let hook = Premises::from_bits(input.take(1)?[0])?;
+    let first = input.take(1)?[0];
+    let hook = Premises::from_bits(first & !OPAQUE_BIT)?;
+    let opaque = first & OPAQUE_BIT != 0;
     let count = input.u32()?;
     let mut loads = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         loads.push(input.string()?);
     }
-    (input.at == bytes.len()).then_some(Routes { hook, loads })
+    (input.at == bytes.len()).then_some(Routes {
+        hook,
+        loads,
+        opaque,
+    })
 }
+
+/// [`encode`]'s bit for [`Routes::opaque`], beside the premises' three.
+const OPAQUE_BIT: u8 = 0x80;
 
 /// A script of a page.
 enum Script {
