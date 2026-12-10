@@ -254,10 +254,15 @@ impl Check for NoStoreMutationOutsideSetter {
         // call creating the store (before it, the read throws in its temporal dead zone). The
         // executes filter keeps only a write it proves runs (`Entry::Module`).
         let closure = Closure::of(cx, &stores, &found);
+        // Review 11 of lane B, B8: a program the host refuses as read (a Babel configuration
+        // may drop or move the write; a page loading code the host did not read) gets `main`'s
+        // answer: no module-body write (new), and every timer write `main` reports.
+        let opaque = cx.opaque_program();
         let module_writes: Vec<(Span, Span)> = found
             .iter()
             .filter(|write| {
-                completes_operation(cx, &closure, &kinds, &uses, write, false)
+                !opaque
+                    && completes_operation(cx, &closure, &kinds, &uses, write, false)
                     && write.logical.is_none_or(|operator| {
                         write.path.is_none()
                             && writes_through(
@@ -321,7 +326,12 @@ impl Check for NoStoreMutationOutsideSetter {
             })
             .map(|registration| registration.callback)
             .collect();
-        let timer_writes: Vec<(Span, Span, SymbolId)> = if timers.is_empty() {
+        // Review 11 of lane B, B9: `main`'s predicate decides a timer write (a depth-one write in
+        // the callback's own code), asked where `main` asks (its target); a stricter reading
+        // only withdraws one with a proof that nothing is written ([`unwritten`]: a logical
+        // assignment that short-circuits, a compound one that throws, over a seed nothing can
+        // have changed), never on an unknown key, seed, right-hand side or hook.
+        let timer_writes: Vec<(Span, SymbolId)> = if timers.is_empty() {
             Vec::new()
         } else {
             found
@@ -329,23 +339,9 @@ impl Check for NoStoreMutationOutsideSetter {
                 .filter(|write| {
                     write.path.is_none()
                         && timers.contains(&calls.enclosing(write.target.start))
-                        && completes_operation(cx, &closure, &kinds, &uses, write, true)
-                        // A logical assignment writes only where its read does not
-                        // short-circuit it (`state.flag ||= false` over a seeded `true` never
-                        // reaches the trap: no warning, nothing to report).
-                        && write.logical.is_none_or(|operator| {
-                            writes_through(
-                                cx,
-                                &closure,
-                                &seeds,
-                                member_reads,
-                                called,
-                                write,
-                                operator,
-                            )
-                        })
+                        && (opaque || !unwritten(cx, &closure, &kinds, &seeds, &uses, write))
                 })
-                .map(|write| (write.target, write.span, write.store))
+                .map(|write| (write.target, write.store))
                 .collect()
         };
         if module_writes.is_empty() && timer_writes.is_empty() {
@@ -370,11 +366,10 @@ impl Check for NoStoreMutationOutsideSetter {
             let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
             cx.report_where_accepted_at(&REJECTED, target, at, diagnostic);
         }
-        for (target, span, store) in timer_writes {
+        for (target, store) in timer_writes {
             if wrapped.contains_key(&store) && outside_every_setter(cx, &timers, target) {
-                // Asked at the whole write: the trap runs once its value is evaluated.
                 let diagnostic = cx.diagnostic(target, MESSAGE, Vec::new());
-                cx.report_where_accepted_at(&REJECTED, target, span, diagnostic);
+                cx.report_where_accepted(&REJECTED, target, diagnostic);
             }
         }
     }
@@ -484,6 +479,78 @@ fn writes_through(
         _ => false,
     };
     writes && store_closed(cx, closure, member_reads, called, write.store)
+}
+
+/// Review 11 of lane B, B9: whether a timer's depth-one `write` provably writes nothing: its
+/// key static, the seed's value there a primitive literal nothing but a write outside every
+/// setter can have changed (the store and its setter not exported, [`store_closed`]), and
+/// either a logical assignment that short-circuits over it (`state.flag ||= x` over a seeded
+/// `true`) or a compound one whose operation throws over it and a literal right-hand side
+/// ([`operation_throws`]: `state.n += 1` over a seeded `0n`). Anything not known is no proof.
+fn unwritten(
+    cx: &CheckCx<'_, '_>,
+    closure: &Closure,
+    kinds: &Kinds,
+    seeds: &FxHashMap<(SymbolId, String), Seeded>,
+    uses: &Uses,
+    write: &Write,
+) -> bool {
+    let (Some(key), None) = (&write.key, &write.path) else {
+        return false;
+    };
+    let proven = match (write.logical, write.operation) {
+        (Some(operator), _) => seeds
+            .get(&(write.store, key.clone()))
+            .is_some_and(|seeded| match operator {
+                AssignmentOperator::LogicalOr => seeded.truthy,
+                AssignmentOperator::LogicalAnd => !seeded.truthy,
+                AssignmentOperator::LogicalNullish => !seeded.nullish,
+                _ => false,
+            }),
+        (None, Operation::Compound(operator, Some(right))) => {
+            match kinds.get(&write.store).and_then(|keys| keys.get(key)) {
+                Some(&Some(seed)) => operation_throws(operator, seed, right),
+                // A key the seed lacks reads `undefined`, but for one `Object.prototype` holds.
+                None if !OBJECT_PROTOTYPE.contains(&key.as_str())
+                    && kinds.contains_key(&write.store) =>
+                {
+                    operation_throws(operator, Literal::Other, right)
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    proven
+        && !uses.exports.contains(&write.store)
+        && closure
+            .setters
+            .get(&write.store)
+            .is_some_and(|setter| setter.is_none_or(|setter| !uses.exports.contains(&setter)))
+        && store_closed(cx, closure, &uses.member_reads, &uses.called, write.store)
+}
+
+/// Whether `left op= right` certainly throws over the primitive literals `left` and `right`
+/// (ECMAScript's `ApplyStringOrNumericBinaryOperator`): a bigint mixed with a non-bigint (but
+/// `+` with a string), `>>>` of two bigints, `/` or `%` of a bigint by `0n`, `**` of a bigint
+/// to a negative exponent. Not [`operation_completes`]'s negation: an exponent too large to read
+/// is neither.
+fn operation_throws(operator: AssignmentOperator, left: Literal, right: Literal) -> bool {
+    use AssignmentOperator as Op;
+    if operator == Op::Addition && (left == Literal::Str || right == Literal::Str) {
+        return false;
+    }
+    let right = match (left, right) {
+        (Literal::BigInt(_), Literal::BigInt(right)) => right,
+        (Literal::BigInt(_), _) | (_, Literal::BigInt(_)) => return true,
+        _ => return false,
+    };
+    match operator {
+        Op::ShiftRightZeroFill => true,
+        Op::Division | Op::Remainder => right == Some(0),
+        Op::Exponential => right.is_some_and(|exponent| exponent < 0),
+        _ => false,
+    }
 }
 
 /// A seed's top-level key holding a primitive literal: what a logical assignment reads.

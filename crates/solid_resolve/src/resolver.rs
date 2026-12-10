@@ -1615,7 +1615,9 @@ impl Resolver for NodeResolver {
         {
             let entry = entry.ok()?;
             let path = entry.path();
-            if entry.file_type().is_some_and(|kind| kind.is_file())
+            // Review 11 of lane B, B5: a symlink so named is a page too (Vite serves the file it
+            // names, whatever that file's extension).
+            if entry.file_type().is_some_and(|kind| !kind.is_dir())
                 && path.extension().is_some_and(|extension| {
                     extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
                 })

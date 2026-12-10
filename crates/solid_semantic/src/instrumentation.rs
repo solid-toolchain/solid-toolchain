@@ -291,10 +291,16 @@ pub fn reached(program: &Program<'_>, scoping: &Scoping, text: &str) -> Premises
     walk.finish()
 }
 
-/// The premises the module's own code certainly breaks by a hook it installs: a positive
-/// installation shape ([`Reach::installed`], review 10 of lane B, B5), never a route that only
-/// may reach one ([`reached`]). What withdraws a report stands on this alone.
+/// The premises the module's own code certainly breaks, before any other code of the module
+/// runs, by a hook whose installed behaviour changes what a fact reads (review 11 of lane B,
+/// B6): [`leading_install`], where it is the module's only route to a hook ([`reached`]: no
+/// later call removes or replaces it). What withdraws a report stands on this alone; a
+/// positive installation shape anywhere else (a dead branch, an uncalled function, a queued
+/// callback, a statement after the write) withdraws nothing.
 pub fn installed(program: &Program<'_>, scoping: &Scoping) -> Premises {
+    let Some((leading, routes)) = leading_shape(program, scoping) else {
+        return Premises::NONE;
+    };
     let mut walk = Reach::new(scoping);
     for statement in &program.body {
         if let Statement::ImportDeclaration(import) = statement {
@@ -302,7 +308,217 @@ pub fn installed(program: &Program<'_>, scoping: &Scoping) -> Premises {
         }
     }
     walk.visit_program(program);
-    walk.installed
+    if walk.routes != routes || walk.finish() != leading {
+        return Premises::NONE;
+    }
+    leading
+}
+
+/// Review 11 of lane B, B6: the premises the install the module runs first breaks, where it
+/// provably executes before every other code of the module and changes the outcome:
+/// - every module the module requests (`import`, `export … from`, hoisted wherever written)
+///   is one of Solid's runtime entries ([`solid_module`]): no project code runs while it loads;
+/// - its body is import declarations, then, first of all else, an expression statement that is
+///   the install call;
+/// - the call is one of two shapes whose behaviour is read in Solid 2.0.4's dist and run in
+///   the review's Chromium controls: `enableExternalSource({ factory: () => ({ track: () => …,
+///   … }) })`, a bridge whose `track` takes no parameter and the factory none, so the compute
+///   function it is handed is never called (no write in a compute runs); and
+///   `OBSERVE.diagnostics.subscribe(function () { throw …; })`, a listener whose first statement
+///   throws (a diagnostic emitted stops at it). A listener that returns (`subscribe(() =>
+///   {})`), a `track` that may call the compute, or any other hook changes nothing proven;
+/// - the hook binding is imported by name from Solid and referenced by that call alone.
+pub fn leading_install(program: &Program<'_>, scoping: &Scoping) -> Premises {
+    leading_shape(program, scoping).map_or(Premises::NONE, |(premises, _)| premises)
+}
+
+/// [`leading_install`], with the routes [`Reach`] counts for the module where the install is
+/// its only one (the hook's import and its call for `enableExternalSource`, the call alone for
+/// `OBSERVE`, whose import counts none). The installer imports no Solid namespace, no default,
+/// no `DEV` or `sharedConfig`, re-exports nothing, and binds one hook: anything else may reach
+/// another.
+fn leading_shape(program: &Program<'_>, scoping: &Scoping) -> Option<(Premises, u32)> {
+    let mut hooks = 0;
+    let mut names: rustc_hash::FxHashMap<oxc_syntax::symbol::SymbolId, String> =
+        rustc_hash::FxHashMap::default();
+    for statement in &program.body {
+        let source = match statement {
+            Statement::ImportDeclaration(import) => {
+                if import.import_kind.is_type() {
+                    continue;
+                }
+                let source = import.source.value.display().to_string();
+                for specifier in import.specifiers.iter().flatten() {
+                    let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier else {
+                        return None;
+                    };
+                    if specifier.import_kind.is_type() {
+                        continue;
+                    }
+                    let name = specifier.imported.name().to_string();
+                    if hook(&name) {
+                        if matches!(name.as_str(), "DEV" | "sharedConfig") {
+                            return None;
+                        }
+                        hooks += 1;
+                    }
+                    if let Some(symbol) = specifier.local.symbol_id.get() {
+                        names.insert(symbol, name);
+                    }
+                }
+                source
+            }
+            Statement::ExportFromDeclaration(_) | Statement::ExportAllDeclaration(_) => {
+                return None;
+            }
+            _ => continue,
+        };
+        if !solid_module(&source) {
+            return None;
+        }
+    }
+    if hooks != 1 {
+        return None;
+    }
+    let Some(Statement::ExpressionStatement(statement)) = program
+        .body
+        .iter()
+        .find(|statement| !matches!(statement, Statement::ImportDeclaration(_)))
+    else {
+        return None;
+    };
+    let Expression::CallExpression(call) = &statement.expression else {
+        return None;
+    };
+    // The binding imported by name, referenced by this call alone.
+    let only = |expression: &Expression<'_>, name: &str| {
+        let Expression::Identifier(identifier) = expression else {
+            return false;
+        };
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            .is_some_and(|symbol| {
+                names.get(&symbol).is_some_and(|imported| imported == name)
+                    && scoping.get_resolved_reference_ids(symbol).len() == 1
+            })
+    };
+    let [argument] = call.arguments.as_slice() else {
+        return None;
+    };
+    let argument = argument.as_expression()?;
+    if only(&call.callee, "enableExternalSource") {
+        let skips = object_property(argument, "factory")
+            .and_then(returned_object)
+            .and_then(|object| object_property(object, "track"))
+            .is_some_and(|track| {
+                matches!(track, Expression::ArrowFunctionExpression(arrow)
+                    if arrow.params.items.is_empty() && arrow.params.rest.is_none())
+            });
+        return skips.then(|| (hook_premises("enableExternalSource"), 2));
+    }
+    if let Expression::StaticMemberExpression(subscribe) = &call.callee
+        && subscribe.property.name == "subscribe"
+        && let Expression::StaticMemberExpression(diagnostics) = &subscribe.object
+        && diagnostics.property.name == "diagnostics"
+        && only(&diagnostics.object, "OBSERVE")
+    {
+        let body: Option<&FunctionBody<'_>> = match argument {
+            Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
+                ArrowFunctionBody::FunctionBody(body) => Some(body),
+                _ => None,
+            },
+            Expression::FunctionExpression(function) => function.body.as_deref(),
+            _ => None,
+        };
+        if body.is_some_and(|body| {
+            matches!(body.statements.first(), Some(Statement::ThrowStatement(_)))
+        }) {
+            return Some((Premises::ALL, 1));
+        }
+    }
+    None
+}
+
+/// The value of `object`'s one property `key`, where `object` is an object literal of plain
+/// properties under static names (no spread, method, accessor or computed key that may name
+/// it) and `key` is written once.
+fn object_property<'e, 'a>(object: &'e Expression<'a>, key: &str) -> Option<&'e Expression<'a>> {
+    let Expression::ObjectExpression(object) = object.without_parentheses() else {
+        return None;
+    };
+    let mut found = None;
+    // A computed key (`["track"]`, `[k]`) may name anything: no answer.
+    let static_name = |key: &'e PropertyKey<'a>| match key {
+        PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.as_str()),
+        PropertyKey::StaticStringLiteral(literal) => literal.value.as_str(),
+        PropertyKey::StaticNumericLiteral(_) | PropertyKey::StaticBigIntLiteral(_) => Some(""),
+        _ => None,
+    };
+    for property in &object.properties {
+        match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                if static_name(&property.key)? == key {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(property.value.without_parentheses());
+                }
+            }
+            // A method or an accessor under another static name (`dispose() {}`).
+            ObjectPropertyKind::MethodProperty(method) => {
+                if static_name(&method.key)? == key {
+                    return None;
+                }
+            }
+            ObjectPropertyKind::SpreadProperty(_) => return None,
+        }
+    }
+    found
+}
+
+/// The object literal an arrow function of no parameter returns at once (`() => ({ … })`).
+fn returned_object<'e, 'a>(function: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
+    let Expression::ArrowFunctionExpression(arrow) = function else {
+        return None;
+    };
+    if !arrow.params.items.is_empty() || arrow.params.rest.is_some() {
+        return None;
+    }
+    let expression = match &arrow.body {
+        ArrowFunctionBody::FunctionBody(body) => match body.statements.as_slice() {
+            [Statement::ReturnStatement(statement)] => statement.argument.as_ref()?,
+            _ => return None,
+        },
+        body => body.as_expression()?,
+    };
+    matches!(
+        expression.without_parentheses(),
+        Expression::ObjectExpression(_)
+    )
+    .then(|| expression.without_parentheses())
+}
+
+/// Review 11 of lane B, B6: the first module the module requests (`import`, `export … from`, in
+/// source order, types left out) that is not one of Solid's runtime entries or subpaths: the
+/// project module whose evaluation comes first, before the module's own code.
+pub fn first_request(program: &Program<'_>) -> Option<String> {
+    program.body.iter().find_map(|statement| {
+        let source = match statement {
+            Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
+                import.source.value.display().to_string()
+            }
+            Statement::ExportFromDeclaration(export) if !export.export_kind.is_type() => {
+                export.source.value.display().to_string()
+            }
+            Statement::ExportAllDeclaration(export) if !export.export_kind.is_type() => {
+                export.source.value.display().to_string()
+            }
+            _ => return None,
+        };
+        (!solid_module(&source) && !subpath(&source)).then_some(source)
+    })
 }
 
 struct Reach<'s> {
@@ -339,6 +555,8 @@ struct Reach<'s> {
     /// re-export. Always within [`Reach::found`]: a route that may reach a hook (an escape, a
     /// facade, a load) is only that.
     installed: Premises,
+    /// Review 11 of lane B, B6: how many routes the walk found ([`Reach::found`]'s calls).
+    routes: u32,
 }
 
 impl<'s> Reach<'s> {
@@ -356,10 +574,12 @@ impl<'s> Reach<'s> {
             hook_bindings: rustc_hash::FxHashMap::default(),
             found: Premises::NONE,
             installed: Premises::NONE,
+            routes: 0,
         }
     }
 
     fn found(&mut self, premises: Premises) {
+        self.routes += 1;
         self.found = self.found.with(premises);
     }
 
@@ -1025,8 +1245,12 @@ pub struct Routes {
     /// module object escapes, [`Premises::ALL`]).
     pub hook: Premises,
     /// The premises a hook the module's own code installs breaks ([`installed`]'s rules, review
-    /// 10 of lane B, B5): within [`Routes::hook`].
+    /// 10 of lane B, B5, and review 11, B6: the module's leading install, its only route): within
+    /// [`Routes::hook`].
     pub installs: Premises,
+    /// The first project module the module requests ([`first_request`], review 11 of lane B,
+    /// B6): what a host follows to find the module evaluated first.
+    pub first: Option<String>,
     /// The specifiers the module loads at run time, in source order: imports and re-exports
     /// not erased as types, `import("x")`, `require("x")`, `import x = require("x")`; and
     /// [`COMPUTED_LOAD`] for each load no literal names (`import(x)`, `import.meta.glob(…)`,
@@ -1060,9 +1284,16 @@ pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
     if loads.hook {
         hook = Premises::ALL;
     }
+    let installs = match leading_shape(program, scoping) {
+        Some((leading, routes)) if !loads.hook && walk.routes == routes && hook == leading => {
+            leading
+        }
+        _ => Premises::NONE,
+    };
     Routes {
         hook,
-        installs: walk.installed,
+        installs,
+        first: first_request(program),
         loads: loads.loads,
     }
 }
@@ -1251,79 +1482,146 @@ mod tests {
         routes(&module.program, &scoping, code)
     }
 
-    /// Review 10 of lane B, B5: a premise is installed only from a positive installation
-    /// shape; every route that only may reach a hook (an unused or `void` import, a `typeof`, a
-    /// value escape, a dormant load, a facade) breaks it as "may" and installs nothing.
+    /// Review 10 of lane B, B5, and review 11, B6: a premise is installed only by the module's
+    /// leading install (every module it requests Solid's, the install its first statement past
+    /// the imports, its binding used by that call alone, the module's only route) of a shape
+    /// whose behaviour changes the outcome: a bridge whose `track` never calls the compute, a
+    /// diagnostics listener whose first statement throws. Every other shape, or one placed
+    /// where it may not run first, breaks the premise as "may" and installs nothing.
     #[test]
     fn installed_only_from_an_installation_shape_review10() {
-        for (code, installs) in [
-            // Installed.
+        const BRIDGE: &str =
+            "enableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });";
+        let bridge = |before: &str, after: &str| {
+            format!(r#"import {{ enableExternalSource }} from "solid-js"; {before}{BRIDGE}{after}"#)
+        };
+        let cases: Vec<(String, Premises)> = vec![
+            // Installed: first, and changing the outcome.
+            (bridge("", ""), Premises::ALL),
             (
-                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({});"#,
+                r#"import { createMemo, enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => { return { "track": () => 0 }; } }); createMemo(() => 1);"#.to_owned(),
                 Premises::ALL,
             ),
             (
-                r#"import { setReadWatch as w } from "solid-js"; w(() => {});"#,
-                Premises::READ,
-            ),
-            (
-                r#"import * as S from "solid-js"; S.setWriteHook(() => {});"#,
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(function () { throw new Error("stop"); });"#.to_owned(),
                 Premises::ALL,
             ),
             (
-                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(() => {});"#,
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(() => { throw 1; });"#.to_owned(),
                 Premises::ALL,
+            ),
+            // Review 11, B6: not first, not run, removed or replaced.
+            (bridge("console.log(1); ", ""), Premises::NONE),
+            (
+                format!(r#"import {{ enableExternalSource }} from "solid-js"; if (false) {{ {BRIDGE} }}"#),
+                Premises::NONE,
             ),
             (
-                r#"import { OBSERVE as O } from "solid-js"; O.diagnostics.capture(() => {});"#,
-                Premises::ALL,
+                format!(r#"import {{ enableExternalSource }} from "solid-js"; export function install() {{ {BRIDGE} }}"#),
+                Premises::NONE,
             ),
             (
-                r#"import * as S from "solid-js"; S.OBSERVE.diagnostics.subscribe(() => {});"#,
-                Premises::ALL,
+                format!(r#"import {{ enableExternalSource }} from "solid-js"; queueMicrotask(() => {{ {BRIDGE} }});"#),
+                Premises::NONE,
+            ),
+            (bridge("", " enableExternalSource();"), Premises::NONE),
+            (
+                format!(r#"import "./first.js"; {}"#, bridge("", "")),
+                Premises::NONE,
             ),
             (
-                r#"import { DEV } from "solid-js"; DEV.hooks.onRead = () => {};"#,
-                Premises::ALL,
+                format!(r#"{} import "./later.js";"#, bridge("", "")),
+                Premises::NONE,
             ),
-            (r#"import "solid-js/attribution";"#, Premises::ALL),
+            (
+                format!(r#"{} export {{ x }} from "./x.js";"#, bridge("", "")),
+                Premises::NONE,
+            ),
+            (
+                bridge("", r#" import { setWriteHook } from "solid-js"; setWriteHook(() => {});"#),
+                Premises::NONE,
+            ),
+            // Review 11, B6: installed, but its behaviour changes nothing proven.
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => ({ track: (fn) => fn() }) });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({ factory: (fn) => ({ track: () => fn() }) });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => ({ track: () => 7, track: (fn) => fn() }) });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => ({ ["track"]: () => 7 }) });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({ factory: () => ({ get track() { return () => 7; } }) });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { enableExternalSource } from "solid-js"; enableExternalSource({});"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(() => {});"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE } from "solid-js"; OBSERVE.diagnostics.subscribe(() => { if (x) throw 1; });"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { setReadWatch as w } from "solid-js"; w(() => {});"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import * as S from "solid-js"; S.setWriteHook(() => {});"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { OBSERVE as O } from "solid-js"; O.diagnostics.capture(() => {});"#.to_owned(),
+                Premises::NONE,
+            ),
+            (
+                r#"import { DEV } from "solid-js"; DEV.hooks.onRead = () => {};"#.to_owned(),
+                Premises::NONE,
+            ),
+            (r#"import "solid-js/attribution";"#.to_owned(), Premises::NONE),
             // May reach, installs nothing: `main`'s answer.
-            (
-                r#"import { enableExternalSource } from "solid-js"; void enableExternalSource;"#,
+            (r#"import { enableExternalSource } from "solid-js"; void enableExternalSource;"#.to_owned(),
                 Premises::NONE,
             ),
-            (
-                r#"import { enableExternalSource } from "solid-js";"#,
+            (r#"import { enableExternalSource } from "solid-js";"#.to_owned(),
                 Premises::NONE,
             ),
-            (
-                r#"import * as Solid from "solid-js"; console.log(typeof Solid);"#,
+            (r#"import * as Solid from "solid-js"; console.log(typeof Solid);"#.to_owned(),
                 Premises::NONE,
             ),
-            (
-                r#"import { OBSERVE } from "solid-js"; export const hooks = { OBSERVE };"#,
+            (r#"import { OBSERVE } from "solid-js"; export const hooks = { OBSERVE };"#.to_owned(),
                 Premises::NONE,
             ),
-            (r#"if (false) import("solid-js");"#, Premises::NONE),
-            (r#"import("solid-js/attribution");"#, Premises::NONE),
-            (
-                r#"export { setWriteHook } from "solid-js";"#,
+            (r#"if (false) import("solid-js");"#.to_owned(), Premises::NONE),
+            (r#"import("solid-js/attribution");"#.to_owned(), Premises::NONE),
+            (r#"export { setWriteHook } from "solid-js";"#.to_owned(),
                 Premises::NONE,
             ),
-            (r#"export * from "solid-js";"#, Premises::NONE),
-            (
-                r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe(() => {});"#,
+            (r#"export * from "solid-js";"#.to_owned(), Premises::NONE),
+            (r#"import { OBSERVE } from "solid-js"; OBSERVE.records.subscribe(() => {});"#.to_owned(),
                 Premises::NONE,
             ),
-            (
-                r#"import { setWriteHook } from "./facade"; setWriteHook(() => {});"#,
+            (r#"import { setWriteHook } from "./facade"; setWriteHook(() => {});"#.to_owned(),
                 Premises::NONE,
             ),
-            (
-                r#"const enableExternalSource = (x) => x; enableExternalSource({});"#,
+            (r#"const enableExternalSource = (x) => x; enableExternalSource({});"#.to_owned(),
                 Premises::NONE,
             ),
-        ] {
+        ];
+        for (code, installs) in cases {
+            let code = code.as_str();
             let routes = read(code);
             assert_eq!(routes.installs, installs, "{code}");
             assert_eq!(
@@ -1361,6 +1659,7 @@ mod tests {
             Routes {
                 hook: Premises::NONE,
                 installs: Premises::NONE,
+                first: Some("./side".to_owned()),
                 loads: [
                     "solid-js", "./side", "./facade", "pkg", "./Page", "./cjs", "./eq"
                 ]

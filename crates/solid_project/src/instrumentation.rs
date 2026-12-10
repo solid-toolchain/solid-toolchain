@@ -265,9 +265,16 @@ pub fn program<R: Resolver>(
     // ordinary, which the whole fact assumes too); a proxy over its modules, a script not
     // followed, or a load no literal names clears it below.
     let mut page_known = reasons.is_empty();
+    // Why the page's program is not known whole (review 11 of lane B, B7: shown where that
+    // leaves `main`'s answer).
+    let mut incomplete: Option<String> = (!page_known).then(|| "the page is not read".to_owned());
     if reasons.is_empty() {
         injections(root, &page, &mut reasons);
     }
+    // What the development server injects is Solid's own runtime, assumed ordinary at a release
+    // not read (the owner's ruling of 2026-12-10): it leaves no edge of the page's own code
+    // unread, so it does not make the page incomplete (review 11 of lane B, B7).
+    let injected = if page_known { reasons.len() } else { 0 };
     let walked: FxHashMap<String, FileId> = files
         .iter()
         .enumerate()
@@ -296,6 +303,7 @@ pub fn program<R: Resolver>(
     // per request): the page's program is not known whole.
     if !page.proxies.is_empty() {
         page_known = false;
+        incomplete.get_or_insert_with(|| "`server.proxy` may serve what the page loads".to_owned());
     }
     for proxied in &page.proxies {
         let hijacks = ["/@id/", "/@fs/", "/@vite/", "/node_modules/", "/src/"]
@@ -313,10 +321,11 @@ pub fn program<R: Resolver>(
             ));
         }
     }
-    for (html, scripts) in pages(root) {
-        let page_name = html;
+    let html_pages = pages(root);
+    for (html, scripts) in &html_pages {
+        let page_name = html.clone();
         for script in scripts {
-            match script {
+            match script.clone() {
                 Script::Inline { code, module } => wave.push(Module::Inline {
                     page: page_name.clone(),
                     code,
@@ -329,6 +338,8 @@ pub fn program<R: Resolver>(
                 }
                 Script::Unfollowed(why) => {
                     page_known = false;
+                    incomplete
+                        .get_or_insert_with(|| format!("{}: {why}", shown(&root_name, &page_name)));
                     reasons.push((
                         Premises::NONE,
                         format!("{}: {why}", shown(&root_name, &page_name)),
@@ -346,25 +357,55 @@ pub fn program<R: Resolver>(
         store,
         memo,
     };
-    page_known &= !wave.is_empty();
-    let (found, page_modules, page_paths, page_installs) = context.read(wave, &mut seen);
+    if page_known && wave.is_empty() {
+        page_known = false;
+        incomplete = Some("the page loads no script the host reads".to_owned());
+    }
+    let (found, page_modules, page_paths, mut records) = context.read(wave, &mut seen);
     // The page's fact counts what was found before its program (an injection's hook) too.
     let page_reasons: Vec<Reason> = reasons.iter().chain(&found).cloned().collect();
     // Review 10 of lane B, B6: its closure is known whole only where nothing was assumed of it:
     // no note at all (an edge not followed, a module unread or unparsable, a load no literal
-    // names, a query, a URL, an alias, an injection or a `tsconfig` path assumed ordinary).
-    page_known &= page_reasons
-        .iter()
-        .all(|(premises, _)| !premises.is_empty());
+    // names, a query, a URL, an alias or a `tsconfig` path assumed ordinary; an injection above).
+    if page_known
+        && let Some((_, why)) = page_reasons
+            .iter()
+            .skip(injected)
+            .find(|(premises, _)| premises.is_empty())
+    {
+        page_known = false;
+        incomplete = Some(format!("its program is assumed ordinary where {why}"));
+    }
     reasons.extend(found);
     // Every other module of the walk: what the page's program did not read.
     rest.retain(|module| matches!(module, Module::File(path) if seen.insert(path.clone())));
-    let (found, rest_modules, _, rest_installs) = context.read(rest, &mut seen);
+    let (found, rest_modules, _, rest_records) = context.read(rest, &mut seen);
+    records.extend(rest_records);
     reasons.extend(found);
     let modules = page_modules + rest_modules;
+    // Review 11 of lane B, B7: a project with an HTML page whose program is not read whole (a
+    // load no literal names, an eager `import.meta.glob`, a script not followed, a `<base>`, a
+    // query, a page the host cannot read as one) may run code the host did not see, before or
+    // after any module: no proof stands on a premise there, and none withdraws a report, for
+    // any module of the project (`Uninstrumented::MAYBE`: `main`'s answer).
+    if !html_pages.is_empty() && !page_known {
+        let mut shown_reasons = vec![format!(
+            "not read whole: {}",
+            incomplete.unwrap_or_else(|| "the page".to_owned())
+        )];
+        shown_reasons.extend(finish(reasons));
+        return Program {
+            uninstrumented: Uninstrumented::MAYBE,
+            reasons: shown_reasons,
+            modules,
+            page: None,
+        };
+    }
     // Only a hook a module reaches refutes a premise; what the host could not read is assumed
-    // ordinary (the owner's ruling of 2026-12-10: see the module documentation). Review 10 of
-    // lane B, B5: only a hook installed withdraws a report (`Uninstrumented::installed`).
+    // ordinary (the owner's ruling of 2026-12-10: see the module documentation). Review 11 of
+    // lane B, B6: only a hook installed before every other project code of the page, changing
+    // the outcome, withdraws a report (`Uninstrumented::installed`, [`Waves::leading`]), for the
+    // modules of that page's program alone.
     let fact = |reasons: &[&[Reason]], installs: Premises| {
         let proven = |premise: Premise| {
             Known::Known(
@@ -379,17 +420,16 @@ pub fn program<R: Resolver>(
             warn: proven(Premise::Warn),
             read: proven(Premise::Read),
             installed: installs,
+            opaque: false,
         }
     };
-    let uninstrumented = fact(&[&reasons], page_installs.with(rest_installs));
+    let uninstrumented = fact(&[&reasons], Premises::NONE);
+    let page_installs = context.leading(&html_pages, page_known, &records);
     // The page's own fact: its notes (what the page read assumed) and its program's routes.
-    // Review 10 of lane B, B5: where the page is not read whole, its modules still take only
-    // the hooks its own program installs (a test runner's module installs one for its program
-    // alone), under every premise the whole fact leaves unproven.
     let page_fact = if page_known {
         fact(&[&page_reasons], page_installs)
     } else {
-        fact(&[&reasons], page_installs)
+        fact(&[&reasons], Premises::NONE)
     };
     let page = (!page_paths.is_empty() && page_fact != uninstrumented).then(|| {
         let mut paths = page_paths;
@@ -427,7 +467,7 @@ impl<R: Resolver> Waves<'_, R> {
         &self,
         mut wave: Vec<Module>,
         seen: &mut FxHashSet<String>,
-    ) -> (Vec<Reason>, usize, Vec<String>, Premises) {
+    ) -> (Vec<Reason>, usize, Vec<String>, Vec<Record>) {
         let Waves {
             root_name,
             walked,
@@ -440,7 +480,7 @@ impl<R: Resolver> Waves<'_, R> {
         let root_name = root_name.to_owned();
         let mut reasons: Vec<Reason> = Vec::new();
         let mut files: Vec<String> = Vec::new();
-        let mut installs = Premises::NONE;
+        let mut records: Vec<Record> = Vec::new();
         let threads = std::thread::available_parallelism()
             .map_or(1, |threads| threads.get())
             .min(8);
@@ -452,50 +492,54 @@ impl<R: Resolver> Waves<'_, R> {
                 Module::Inline { .. } => None,
             }));
             let chunk = wave.len().div_ceil(threads);
-            let results: Vec<(Vec<Reason>, Vec<String>, Premises)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = wave
-                    .chunks(chunk.max(1))
-                    .map(|chunk| {
-                        let (walked, given, page) = (&walked, &given, &page);
-                        scope.spawn(move || {
-                            let lookup = Lookup::new(walked);
-                            let mut reasons = Vec::new();
-                            let mut next = Vec::new();
-                            let mut installs = Premises::NONE;
-                            for module in chunk {
-                                visit(
-                                    module,
-                                    given,
-                                    page,
-                                    resolver,
-                                    &lookup,
-                                    store,
-                                    memo,
-                                    &mut reasons,
-                                    &mut next,
-                                    &mut installs,
-                                );
-                            }
-                            (reasons, next, installs)
+            let results: Vec<(Vec<Reason>, Vec<String>, Vec<Record>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = wave
+                        .chunks(chunk.max(1))
+                        .map(|chunk| {
+                            let (walked, given, page) = (&walked, &given, &page);
+                            scope.spawn(move || {
+                                let lookup = Lookup::new(walked);
+                                let mut reasons = Vec::new();
+                                let mut next = Vec::new();
+                                let mut records = Vec::new();
+                                for module in chunk {
+                                    visit(
+                                        module,
+                                        given,
+                                        page,
+                                        resolver,
+                                        &lookup,
+                                        store,
+                                        memo,
+                                        &mut reasons,
+                                        &mut next,
+                                        &mut records,
+                                    );
+                                }
+                                (reasons, next, records)
+                            })
                         })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle.join().unwrap_or_else(|_| {
-                            (
-                                vec![(Premises::NONE, "a module's reading panicked".to_owned())],
-                                Vec::new(),
-                                Premises::NONE,
-                            )
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                (
+                                    vec![(
+                                        Premises::NONE,
+                                        "a module's reading panicked".to_owned(),
+                                    )],
+                                    Vec::new(),
+                                    Vec::new(),
+                                )
+                            })
                         })
-                    })
-                    .collect()
-            });
+                        .collect()
+                });
             wave = Vec::new();
-            for (found, next, found_installs) in results {
-                installs = installs.with(found_installs);
+            for (found, next, found_records) in results {
+                records.extend(found_records);
                 reasons.extend(
                     found
                         .into_iter()
@@ -508,8 +552,103 @@ impl<R: Resolver> Waves<'_, R> {
                 }
             }
         }
-        (reasons, modules, files, installs)
+        (reasons, modules, files, records)
     }
+
+    /// Review 11 of lane B, B6: the premises the program certainly breaks by an install that
+    /// runs before every other project code of the page, and changes the outcome. The page is
+    /// the root's one HTML page, read whole (`whole`); every script of it is a module script
+    /// by `src` (none `async`, none inline, no classic script: they run in document order, the
+    /// first one's graph whole before the next); from its first script, each module's first
+    /// project request ([`Routes::first`], hoisted: Solid's own entries before it run no
+    /// project code) leads, through files of the project, to the module evaluated first,
+    /// whose leading install ([`Routes::installs`]) is it; and no other module of the project
+    /// reaches a hook (one may remove or replace it). Anything else: none (`main`'s answer).
+    fn leading(
+        &self,
+        pages: &[(String, Vec<Script>)],
+        whole: bool,
+        records: &[Record],
+    ) -> Premises {
+        let [(page, scripts)] = pages else {
+            return Premises::NONE;
+        };
+        if !whole
+            || scripts
+                .iter()
+                .any(|script| !matches!(script, Script::Src(_)))
+        {
+            return Premises::NONE;
+        }
+        let Ok(html) = std::fs::read_to_string(page) else {
+            return Premises::NONE;
+        };
+        let all_modules = solid_html::page::page_scripts(&html)
+            .iter()
+            .all(|script| match script {
+                solid_html::page::PageScript::Module { source, .. } => source.is_some(),
+                solid_html::page::PageScript::Data => true,
+                _ => false,
+            });
+        if !all_modules || html.to_ascii_lowercase().contains("async") {
+            return Premises::NONE;
+        }
+        let Some(Script::Src(first)) = scripts.first() else {
+            return Premises::NONE;
+        };
+        let by_path: FxHashMap<&str, &Record> = records
+            .iter()
+            .map(|record| (record.path.as_str(), record))
+            .collect();
+        let lookup = Lookup::new(self.walked);
+        let mut at = first.clone();
+        let mut installer = None;
+        for _ in 0..64 {
+            solid_kernel::work::tick();
+            let Some(record) = by_path.get(at.as_str()) else {
+                return Premises::NONE;
+            };
+            if !record.installs.is_empty() {
+                installer = Some(at.clone());
+                break;
+            }
+            let Some(specifier) = &record.first else {
+                return Premises::NONE;
+            };
+            if self.page.alias(specifier).is_some() {
+                return Premises::NONE;
+            }
+            match self.resolver.resolve_now(&at, specifier, &lookup) {
+                Resolution::File(target) if !target.contains("/node_modules/") => at = target,
+                _ => return Premises::NONE,
+            }
+        }
+        let Some(installer) = installer else {
+            return Premises::NONE;
+        };
+        let mut installs = Premises::NONE;
+        for record in records {
+            if record.path == installer {
+                if record.hook != record.installs {
+                    return Premises::NONE;
+                }
+                installs = record.installs;
+            } else if !record.hook.is_empty() {
+                return Premises::NONE;
+            }
+        }
+        installs
+    }
+}
+
+/// What [`Waves::read`] keeps of each module read (review 11 of lane B, B6): its path (a
+/// page's, for an inline script), the hooks it may reach, its leading install and its first
+/// project request.
+struct Record {
+    path: String,
+    hook: Premises,
+    installs: Premises,
+    first: Option<String>,
 }
 
 /// The note of a load no literal names (`solid_semantic::instrumentation::COMPUTED_LOAD`): the
@@ -539,7 +678,7 @@ fn visit<R: Resolver>(
     memo: &Memo,
     reasons: &mut Vec<Reason>,
     next: &mut Vec<String>,
-    installs: &mut Premises,
+    records: &mut Vec<Record>,
 ) {
     let mut push = |premises: Premises, why: String| reasons.push((premises, why));
     let (path, reading) = match module {
@@ -562,7 +701,12 @@ fn visit<R: Resolver>(
     if !routes.hook.is_empty() {
         push(routes.hook, format!("{path}: may reach a Solid hook"));
     }
-    *installs = installs.with(routes.installs);
+    records.push(Record {
+        path: path.to_owned(),
+        hook: routes.hook,
+        installs: routes.installs,
+        first: routes.first.clone(),
+    });
     for written in &routes.loads {
         if written == solid_semantic::instrumentation::COMPUTED_LOAD {
             push(Premises::NONE, format!("{path}: {COMPUTED_NOTE}"));
@@ -875,7 +1019,7 @@ fn parse_on_stack(path: &str, text: &str) -> Reading {
 fn key(path: &str, digest: Digest) -> u128 {
     let mut hasher = Xxh3::new();
     for field in [
-        b"solid-project instrumentation routes 3".as_slice(),
+        b"solid-project instrumentation routes 4".as_slice(),
         &FORMAT.to_le_bytes(),
         BUILD_ID.as_bytes(),
         path.as_bytes(),
@@ -895,6 +1039,13 @@ fn encode(routes: &Routes) -> Vec<u8> {
         bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     };
+    match &routes.first {
+        Some(first) => {
+            bytes.push(1);
+            string(&mut bytes, first);
+        }
+        None => bytes.push(0),
+    }
     bytes.extend_from_slice(&(routes.loads.len() as u32).to_le_bytes());
     for load in &routes.loads {
         string(&mut bytes, load);
@@ -925,6 +1076,11 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
     let mut input = Input { bytes, at: 0 };
     let hook = Premises::from_bits(input.take(1)?[0])?;
     let installs = Premises::from_bits(input.take(1)?[0])?;
+    let first = match input.take(1)?[0] {
+        0 => None,
+        1 => Some(input.string()?),
+        _ => return None,
+    };
     let count = input.u32()?;
     let mut loads = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
@@ -933,11 +1089,13 @@ fn decode(bytes: &[u8]) -> Option<Routes> {
     (input.at == bytes.len()).then_some(Routes {
         hook,
         installs,
+        first,
         loads,
     })
 }
 
 /// A script of a page.
+#[derive(Clone)]
 enum Script {
     Inline { code: String, module: bool },
     Src(String),
@@ -955,7 +1113,7 @@ fn pages(root: &Path) -> Vec<(String, Vec<Script>)> {
         .flatten()
     {
         let path = entry.path();
-        if !entry.file_type().is_some_and(|kind| kind.is_file())
+        if entry.file_type().is_none_or(|kind| kind.is_dir())
             || !path.extension().is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
             })
@@ -963,9 +1121,15 @@ fn pages(root: &Path) -> Vec<(String, Vec<Script>)> {
             continue;
         }
         let name = normalize_path(&path.to_string_lossy());
-        let scripts = match std::fs::read_to_string(path) {
-            Ok(html) => scripts(root, path, &html),
-            Err(error) => vec![Script::Unfollowed(format!("unreadable: {error}"))],
+        // Review 11 of lane B, B5: Vite serves a symlinked page as the file it names, whatever
+        // that file's extension: a page the host does not read as one.
+        let scripts = if entry.path_is_symlink() {
+            vec![Script::Unfollowed("a symlinked page".to_owned())]
+        } else {
+            match std::fs::read_to_string(path) {
+                Ok(html) => scripts(root, path, &html),
+                Err(error) => vec![Script::Unfollowed(format!("unreadable: {error}"))],
+            }
         };
         pages.push((name, scripts));
     }
@@ -980,6 +1144,13 @@ fn pages(root: &Path) -> Vec<(String, Vec<Script>)> {
 fn scripts(root: &Path, page: &Path, html: &str) -> Vec<Script> {
     use solid_html::page::PageScript;
     let mut found = Vec::new();
+    // Review 11 of lane B, B7: a `<base>` element moves every relative URL of the page (its
+    // scripts' among them) where the browser, not the host, resolves it.
+    if base_element(html) {
+        found.push(Script::Unfollowed(
+            "a `<base>` element (the page's URLs resolve from it)".to_owned(),
+        ));
+    }
     for script in solid_html::page::page_scripts(html) {
         match script {
             PageScript::Module {
@@ -1008,6 +1179,18 @@ fn scripts(root: &Path, page: &Path, html: &str) -> Vec<Script> {
     found
 }
 
+/// Whether `html` may hold a `<base>` element (any tag so named, in any case: a mention in a
+/// comment or a script's text only makes the page not read whole).
+fn base_element(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.match_indices("<base").any(|(at, _)| {
+        lower[at + 5..]
+            .chars()
+            .next()
+            .is_none_or(|next| next.is_ascii_whitespace() || next == '>' || next == '/')
+    })
+}
+
 /// The file a script's `src` names: for `/x`, from the page's own Vite root (the nearest
 /// directory above the page, up to `root`, with a Vite config: a workspace app's, review 8 of
 /// lane B, F4), then `root`, each then its public directory; from the page's directory
@@ -1016,7 +1199,12 @@ fn source(root: &Path, page: &Path, src: &str) -> Script {
     if src.contains("://") || src.starts_with("//") || src.starts_with("data:") {
         return Script::Unfollowed(format!("a remote script `{src}`"));
     }
-    let src = src.split(['?', '#']).next().unwrap_or(src);
+    // Review 11 of lane B, B7: a query is the build's to answer (`?raw` and `?url` serve the
+    // file as a string, no code run): the file found is not proven what the page executes.
+    if src.contains('?') {
+        return Script::Unfollowed(format!("a script URL with a query `{src}`"));
+    }
+    let src = src.split('#').next().unwrap_or(src);
     let candidates: Vec<PathBuf> = match src.strip_prefix('/') {
         Some(rest) => {
             let app = page
@@ -1385,6 +1573,7 @@ mod tests {
             hook: Premises::ALL,
             installs: Premises::READ,
             loads: vec!["./a".to_owned(), "pkg/x".to_owned()],
+            first: Some("./a".to_owned()),
         };
         assert_eq!(decode(&encode(&routes)), Some(routes));
         let plain = Routes::default();

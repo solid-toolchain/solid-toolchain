@@ -2866,10 +2866,27 @@ pub(super) fn compute<'f, R: Resolver>(
             if record.kind == ImportKind::TypeOnly {
                 continue;
             }
+            // Review 11 of lane B, B5: a package the client build loads is code the walk does
+            // not read, which may load and render any of the project's components (an
+            // `import("/panel.jsx")`): no refutation, but for Solid's own runtime.
+            let package = |specifier: &str| {
+                client.contains(&file)
+                    && !asset(specifier)
+                    && !solid_semantic::instrumentation::solid_module(specifier)
+                    && !solid_semantic::instrumentation::subpath(specifier)
+            };
             let next = match target {
-                GraphTarget::External => None,
+                GraphTarget::External => {
+                    if package(&record.specifier) {
+                        refute_blocked = true;
+                    }
+                    None
+                }
                 GraphTarget::Unresolved => {
                     if deferred.contains(record.specifier.as_str()) || asset(&record.specifier) {
+                        if package(&record.specifier) {
+                            refute_blocked = true;
+                        }
                         None
                     } else if relative_specifier(&record.specifier) {
                         // Review 10 of lane B, B4: a module the walk does not hold (a `.mjs`,
@@ -2891,6 +2908,9 @@ pub(super) fn compute<'f, R: Resolver>(
                         .split('/')
                         .any(|segment| segment == "node_modules")
                     {
+                        if package(&record.specifier) {
+                            refute_blocked = true;
+                        }
                         None
                     } else if names(path, &record.specifier, next) {
                         Some(next)
@@ -3058,7 +3078,10 @@ pub(super) fn compute<'f, R: Resolver>(
             };
             *refutes.entry(component).or_insert(true) &= refuting;
             match *run {
-                Run::Load => loaded_runs.push(component),
+                // Review 11 of lane B, B5: a call in a module the client build does not load
+                // (an unreferenced `unused.js`) runs nothing.
+                Run::Load if client.contains(&file) => loaded_runs.push(component),
+                Run::Load => {}
                 Run::Safe => {}
                 Run::Called(index) => {
                     within.entry((file, index)).or_default().push(component);

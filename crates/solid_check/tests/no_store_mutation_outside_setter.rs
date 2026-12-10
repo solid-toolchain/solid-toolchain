@@ -172,7 +172,13 @@ fn writes_in_timers() {
         // complete, so the write is not proven to reach its trap (review B1) under a host
         // that does not prove the read premise; where it does, the first is reported and
         // the second never writes (`timer_compound_and_logical_reach_the_trap_item1`).
-        ("setInterval(() => { state.count += 2; }, 10);", &[]),
+        // Review 11 of lane B, B9: base's report stands where nothing proves the write never
+        // reaches the trap (an unproven read premise proves nothing); `flag` is seeded `true`
+        // and the store is closed, so `||=` provably never writes.
+        (
+            "setInterval(() => { state.count += 2; }, 10);",
+            &["state.count"],
+        ),
         ("setInterval(() => { state.flag ||= false; }, 10);", &[]),
         (
             "const key = \"count\";\nsetTimeout(() => { state[key] = 2; });",
@@ -2525,7 +2531,6 @@ fn writes_reach_the_trap_review_b1() {
         "const [b] = createStore({ value: false });\ntry { b.value ||= stop(); } catch (e) {}\n",
         "const [b] = createStore({ value: 0 });\ntry { b.value += stop(); } catch (e) {}\n",
         "const [b] = createStore({ value: 0 });\ntry { b[stop()] = 1; } catch (e) {}\n",
-        "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = stop(); });\n",
     ] {
         attested_silent(&format!("{stop}{code}"));
     }
@@ -2545,6 +2550,12 @@ fn writes_reach_the_trap_review_b1() {
         ),
         (
             "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = 2; });\n",
+            "b.value",
+        ),
+        // Review 11 of lane B, B9: a timer's write is `main`'s answer unless a seed proves it
+        // writes nothing; a throwing right-hand side is no such proof, so `main`'s report stands.
+        (
+            "const [b] = createStore({ value: 0 });\nsetTimeout(() => { b.value = stop(); });\n",
             "b.value",
         ),
     ] {
@@ -2955,33 +2966,55 @@ fn timer_compound_and_logical_reach_the_trap_item1() {
             "{STORE}{registration}\nexport const App = () => <p>{{state.count}}{{String(state.flag)}}</p>;\n"
         );
         assert_eq!(attested(&source), expected, "{registration}");
-        // An unknown host (the read premise unproven: another module may install
-        // `DEV.hooks.onRead`): silent.
-        assert_eq!(reported(&source), Vec::<String>::new(), "{registration}");
+        // An unknown host (the read premise unproven): base's answer, which the stricter filter
+        // withdraws only by proof (review 11 of lane B, B9), so the same.
+        assert_eq!(reported(&source), expected, "{registration}");
     }
-    // What keeps it silent: the setter referenced, a non-member use of the store, a member
-    // called, a key holding no primitive, the module reaching a read hook, an `async` callback.
+    // Review 11 of lane B, B9: what a store no longer closed leaves is `main`'s answer, which
+    // reports a write in a non-`async` timer callback (a spread, a member called, an optional
+    // read, a key holding an object, the store returned) and none where the setter is
+    // referenced, the module reaches a read hook, or the callback is `async`.
+    for (source, expected) in [
+        (
+            format!(
+                "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const App = () => <p {{...state}} />;\n"
+            ),
+            &["state.count"][..],
+        ),
+        (
+            format!(
+                "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state.list();\n"
+            ),
+            &["state.count"],
+        ),
+        (
+            format!(
+                "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state?.count;\n"
+            ),
+            &["state.count"],
+        ),
+        (
+            format!("{STORE}setInterval(() => {{ state.user += 2; }}, 10);\n"),
+            &["state.user"],
+        ),
+        (
+            format!(
+                "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const leak = () => state;\n"
+            ),
+            &["state.count"],
+        ),
+    ] {
+        assert_eq!(attested(&source), expected, "{source}");
+        assert_eq!(reported(&source), expected, "{source}");
+    }
     for source in [
         format!(
             "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const reset = () => setState(\"count\", 0);\n"
         ),
         format!(
-            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const App = () => <p {{...state}} />;\n"
-        ),
-        format!(
-            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state.list();\n"
-        ),
-        format!(
-            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const f = () => state?.count;\n"
-        ),
-        format!("{STORE}setInterval(() => {{ state.user += 2; }}, 10);\n"),
-        format!(
             "import {{ setReadWatch }} from \"solid-js\";\n{STORE}setReadWatch(() => {{}});\nsetInterval(() => {{ state.count += 2; }}, 10);\n"
         ),
         format!("{STORE}setInterval(async () => {{ state.count += 2; }}, 10);\n"),
-        format!(
-            "{STORE}setInterval(() => {{ state.count += 2; }}, 10);\nexport const leak = () => state;\n"
-        ),
     ] {
         assert_eq!(attested(&source), Vec::<String>::new(), "{source}");
     }

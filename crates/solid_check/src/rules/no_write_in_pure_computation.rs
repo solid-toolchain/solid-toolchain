@@ -527,23 +527,25 @@ impl Check for NoWriteInPureComputation {
             // component, an anonymous default export, a `createDeferred` compute, an async
             // compute's prefix, a write proven past F1's list) is new, and needs the host's
             // proof that the component is owned ([`CheckCx::report_where_owned`]'s `strict`).
-            let strict = root.is_some()
+            let holder = match scope {
+                Scope::Component(_) => Some(function),
+                _ => rendered_by(calls, &contexts, function),
+            };
+            // Review 11 of lane B, B8: what `main` never reports, whatever the holder (a
+            // module-level async compute's prefix included).
+            let added = root.is_some()
                 || at.is_some()
                 || write.asynchronous.is_some()
                 || matches!(scope, Scope::Compute(SolidPrimitive::CreateDeferred))
-                || {
-                    let holder = match scope {
-                        Scope::Component(_) => Some(function),
-                        _ => rendered_by(calls, &contexts, function),
-                    };
-                    holder.is_none_or(|holder| calls.anonymous_default() == Some(holder))
-                };
+                || holder.is_some_and(|holder| calls.anonymous_default() == Some(holder));
+            let strict = added || holder.is_none();
             reports.push((
                 write.span,
                 at,
                 message(cx, write.setter, primitive, scope),
                 root.or_else(|| rendered_holder(calls, &contexts, function)),
                 strict,
+                added,
             ));
         }
         // Review 3 of lane B, F3: a setter called directly in a `runWithOwner(getOwner(), …)`
@@ -600,6 +602,7 @@ impl Check for NoWriteInPureComputation {
                     message(cx, write.setter, primitive, scope),
                     rendered_holder(calls, &contexts, compute),
                     true,
+                    true,
                 ));
             }
         }
@@ -611,10 +614,11 @@ impl Check for NoWriteInPureComputation {
                 ..Entries::default()
             });
         }
-        for (span, at, message, holder, strict) in reports {
-            // Review 10 of lane B, B5: under an unknown premise only `main`'s reports (a strict
-            // one is new where it has a holder; one proven past F1's list is new anywhere).
-            if premise_unknown && ((strict && holder.is_some()) || at.is_some()) {
+        for (span, at, message, holder, strict, added) in reports {
+            // Review 10 of lane B, B5: under an unknown premise only `main`'s reports. Review 11,
+            // B8: whatever the holder (a module-level async compute's prefix is new too); a
+            // program the host refuses (a Babel configuration) leaves the premise unknown.
+            if premise_unknown && added {
                 continue;
             }
             let span = Span::new(span.start, span.end);

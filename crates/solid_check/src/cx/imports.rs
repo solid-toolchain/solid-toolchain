@@ -87,13 +87,29 @@ impl CheckCx<'_, '_> {
     /// (`solid_semantic::instrumentation::installed`), or one a host found in another module
     /// (`Uninstrumented::installs`). A hook that only may be reached (an escape, a facade, a
     /// load of Solid's module) is not: it withdraws no report `main` makes.
+    ///
+    /// Review 11 of lane B, B6 and B8: the module's own install counts only where it runs
+    /// before every other code of the module and changes the outcome
+    /// (`solid_semantic::instrumentation::installed`), and none where the host refuses the
+    /// program ([`CheckCx::opaque_program`]).
     pub(crate) fn installs_instrumentation(
         &self,
         premise: solid_semantic::instrumentation::Premise,
     ) -> bool {
-        solid_semantic::instrumentation::installed(&self.module.program, &self.facts.scoping)
+        !self.opaque_program()
+            && (solid_semantic::instrumentation::installed(
+                &self.module.program,
+                &self.facts.scoping,
+            )
             .breaks(premise)
-            || self.render_config().uninstrumented.installs(premise)
+                || self.render_config().uninstrumented.installs(premise))
+    }
+
+    /// Review 11 of lane B, B7 and B8: the host refuses the program as read (a Babel
+    /// configuration, a page loading code the host did not read: `Uninstrumented::opaque`):
+    /// a rule adds no candidate and withdraws no report there (`main`'s answer).
+    pub(crate) fn opaque_program(&self) -> bool {
+        self.render_config().uninstrumented.opaque
     }
 
     /// Whether `premise` holds of the other modules of the program: no host found one that

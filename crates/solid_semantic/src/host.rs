@@ -114,6 +114,11 @@ pub struct Uninstrumented {
     /// every proof that stands on the premise from adding a report, and withdraws none; only an
     /// installed one withdraws a report `main` makes.
     pub installed: crate::instrumentation::Premises,
+    /// Review 11 of lane B, B7 and B8: the program may run code other than its sources as read
+    /// (a Babel configuration may compile them into anything; an HTML page loads code the host
+    /// did not read): every rule gives `main`'s answer, no candidate added and no report
+    /// withdrawn on any fact the host reads ([`Uninstrumented::MAYBE`]).
+    pub opaque: bool,
 }
 
 impl Uninstrumented {
@@ -123,6 +128,7 @@ impl Uninstrumented {
         warn: Known::Unknown,
         read: Known::Unknown,
         installed: crate::instrumentation::Premises::NONE,
+        opaque: false,
     };
     /// Every premise refuted (a host read a module that installs every hook).
     pub const REFUTED: Uninstrumented = Uninstrumented {
@@ -130,6 +136,7 @@ impl Uninstrumented {
         warn: Known::Known(false),
         read: Known::Known(false),
         installed: crate::instrumentation::Premises::ALL,
+        opaque: false,
     };
     /// Every premise one a module may break, none installed (review 10 of lane B, B5 and B8: a
     /// hook escaping as a value, a Babel configuration): no proof stands on a premise, and no
@@ -139,6 +146,7 @@ impl Uninstrumented {
         warn: Known::Known(false),
         read: Known::Known(false),
         installed: crate::instrumentation::Premises::NONE,
+        opaque: true,
     };
     /// Every premise proven (a twin's host: the module and Solid alone).
     pub const PROVEN: Uninstrumented = Uninstrumented {
@@ -146,6 +154,7 @@ impl Uninstrumented {
         warn: Known::Known(true),
         read: Known::Known(true),
         installed: crate::instrumentation::Premises::NONE,
+        opaque: false,
     };
 
     /// The proof of `premise`.
@@ -166,7 +175,7 @@ impl Uninstrumented {
     /// Whether a module of the program certainly installs a hook breaking `premise`
     /// ([`Uninstrumented::installed`], review 10 of lane B, B5): only this withdraws a report.
     pub fn installs(&self, premise: crate::instrumentation::Premise) -> bool {
-        *self.get(premise) == Known::Known(false) && self.installed.breaks(premise)
+        !self.opaque && *self.get(premise) == Known::Known(false) && self.installed.breaks(premise)
     }
 
     /// `self`'s known premises, then `under`'s.
@@ -193,6 +202,7 @@ impl Uninstrumented {
             warn: self.warn.or(under.warn),
             read: self.read.or(under.read),
             installed,
+            opaque: self.opaque || under.opaque,
         }
     }
 
@@ -204,6 +214,7 @@ impl Uninstrumented {
             warn: same(self.warn, &other.warn),
             read: same(self.read, &other.read),
             installed: self.installed.and(other.installed),
+            opaque: self.opaque || other.opaque,
         }
     }
 }

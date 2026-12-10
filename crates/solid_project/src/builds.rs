@@ -324,6 +324,11 @@ struct Entries {
     /// not; a manifest's `babel` key; the Vite config naming Babel): its components are neither
     /// owned nor refuted, `main`'s answer.
     babel: bool,
+    /// Review 11 of lane B, B5 and B7: the page may load code the walk cannot enumerate as the
+    /// browser runs it (a module script Vite ignores, a symlinked page, a `<base>` element, a
+    /// script URL with a query): as for [`Entries::babel`], its components are neither owned
+    /// nor refuted, `main`'s answer.
+    unread_page: bool,
 }
 
 /// The fact for the project: each app's entries ([`apps`]), then a walk per build.
@@ -371,6 +376,7 @@ pub(crate) fn compute<'f, R: Resolver>(
                 .is_some_and(solid_semantic::host::test_module)
         });
         let babel_near = app.babel
+            || app.unread_page
             || loaded.iter().any(|file| {
                 graph.path(*file).is_some_and(|path| {
                     !path.split('/').any(|segment| segment == "node_modules")
@@ -899,6 +905,40 @@ fn vite_app<'f, R: Resolver>(
                         _ => false,
                     })
             });
+        // Review 11 of lane B, B5 and B7: one script set for the page and the graph. A module
+        // script the browser runs but Vite does not read (`vite-ignore`), another page that is
+        // a symlink (Vite serves the file it names, whatever its extension), a `<base>` element
+        // (it moves every relative URL) or a script URL with a query (`?raw`, `?url`: the file
+        // is not what runs) leaves the page's code unenumerated.
+        let unread_page = html.as_deref().is_some_and(|html| {
+            let mut browser: Vec<String> = solid_html::page::page_scripts(html)
+                .into_iter()
+                .filter_map(|script| match script {
+                    solid_html::page::PageScript::Module {
+                        source: Some(source),
+                        ..
+                    } => Some(source),
+                    _ => None,
+                })
+                .collect();
+            let mut vite: Vec<String> = solid_html::page::running_module_scripts(html)
+                .into_iter()
+                .map(|script| script.source)
+                .collect();
+            browser.sort();
+            vite.sort();
+            browser != vite
+                || browser.iter().any(|source| source.contains('?'))
+                || base_element(html)
+        }) || graph.resolver().html_pages(directory).is_some_and(|pages| {
+            pages.iter().any(|page| {
+                std::fs::symlink_metadata(page).is_ok_and(|metadata| metadata.is_symlink())
+            })
+        });
+        if unread_page {
+            entries.unread_page = true;
+            entries.private = None;
+        }
         if !page_whole {
             entries.private = None;
         }
@@ -939,6 +979,18 @@ fn vite_app<'f, R: Resolver>(
         }
     }
     (!entries.client.is_empty() || !entries.server.is_empty()).then_some(entries)
+}
+
+/// Whether `html` may hold a `<base>` element (review 11 of lane B, B7: any tag so named, in any
+/// case; a mention in a comment or a script's text only withholds the owned answers).
+fn base_element(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.match_indices("<base").any(|(at, _)| {
+        lower[at + 5..]
+            .chars()
+            .next()
+            .is_none_or(|next| next.is_ascii_whitespace() || next == '>' || next == '/')
+    })
 }
 
 /// Whether a Babel configuration file sits in the directory of the file at `path` or above it

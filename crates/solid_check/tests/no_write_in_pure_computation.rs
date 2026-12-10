@@ -1982,15 +1982,28 @@ fn run_with_owner_callbacks_hold_the_literal() {
 #[test]
 fn hooks_installed_anywhere_rereview_b() {
     let local = [
-        "import { createMemo, createSignal, enableExternalSource } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { enableExternalSource({ factory() { return { track: () => 7, dispose() {} }; } }); });\nconst memo = createMemo(() => { setTarget(1); });",
+        "import { enableExternalSource } from \"solid-js\";\nenableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\nconst memo = createMemo(() => { setTarget(1); });",
         "import { createMemo, createSignal, setWriteHook } from \"solid-js\";\nconst [value] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setWriteHook(() => { throw new Error(\"write hook\"); }); });\ncreateMemo(() => { setTarget(value() + 1); });",
         "import { createMemo, createSignal, flush, runRefCallback } from \"solid-js\";\nconst [value, setValue] = createSignal(0);\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { runRefCallback(() => { createMemo(() => { setValue(1n); }); }); flush(); });\ncreateMemo(() => { setTarget(value() + 1); });",
         "import * as S from \"solid-js\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\nS[\"enable\" + \"ExternalSource\"];\ncreateMemo(() => { setTarget(1); });",
-        "import \"solid-js/attribution\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(1); });",
     ];
     for source in local {
         assert!(check_attested(RULE, source).is_empty(), "{source}");
     }
+    // Review 11 of lane B, B6: a bridge installed inside another compute function is no
+    // leading install, so nothing proves it runs before the write: base's report stands.
+    let source = "import { createMemo, createSignal, enableExternalSource } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { enableExternalSource({ factory() { return { track: () => 7, dispose() {} }; } }); });\nconst memo = createMemo(() => { setTarget(1); });";
+    assert_eq!(
+        spans(source, &check_attested(RULE, source)),
+        ["setTarget(1)"]
+    );
+    // Loading the attribution engine installs nothing (`attribution.enable()` does, in 2.0.4's
+    // `dev.attribution.js`): `main`'s report stands.
+    let source = "import \"solid-js/attribution\";\nimport { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\ncreateMemo(() => { setTarget(1); });";
+    assert_eq!(
+        spans(source, &check_attested(RULE, source)),
+        ["setTarget(1)"]
+    );
     // The literal version on `origin/main` was reported; with the hook gone it still is.
     let source = "import { createMemo, createSignal } from \"solid-js\";\nconst [, setTarget] = createSignal(0);\nconst memo = createMemo(() => { setTarget(1); });";
     assert_eq!(spans(source, &check(RULE, source)), ["setTarget(1)"]);
