@@ -302,6 +302,7 @@ fn scan_module_on_stack(text: &str, source_type: SourceType) -> ModuleScan {
         scoping: &scoping,
         flags: 0,
         specifiers: Vec::new(),
+        mounts: mount_imports(&module.program),
     };
     oxc_ast_visit::Visit::visit_program(&mut walk, &module.program);
     found |= walk.flags;
@@ -512,9 +513,106 @@ struct ModuleWalk<'s> {
     scoping: &'s oxc_semantic::Scoping,
     flags: u8,
     specifiers: Vec<String>,
+    /// The module's imports of Solid's `render` and `hydrate` (`@solidjs/web`, `solid-js/web`):
+    /// a container queried in place for one is handed to Solid ([`ModuleWalk::mount_container`]).
+    mounts: Vec<oxc_semantic::SymbolId>,
+}
+
+/// [`ModuleWalk::mounts`]: the value imports of `render` and `hydrate` from Solid's web module.
+fn mount_imports(program: &oxc_ast::ast::Program<'_>) -> Vec<oxc_semantic::SymbolId> {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+    let mut mounts = Vec::new();
+    for statement in &program.body {
+        let Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        if import.import_kind.is_type()
+            || !matches!(
+                import.source.value.as_str(),
+                Some("@solidjs/web" | "solid-js/web")
+            )
+        {
+            continue;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
+                && !named.import_kind.is_type()
+                && matches!(named.imported.name().as_str(), "render" | "hydrate")
+                && let Some(symbol) = named.local.symbol_id.get()
+            {
+                mounts.push(symbol);
+            }
+        }
+    }
+    mounts
+}
+
+/// Whether `expression` (under parentheses and TypeScript wrappers) reads `children` off an
+/// object (`props.children`, `local["children"]`): its object, for a read Solid only inserts
+/// ([`flags::DOM`]'s inert `children`).
+fn children_read<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
+    match expression.without_parentheses().get_inner_expression() {
+        Expression::StaticMemberExpression(member) if member.property.name == "children" => {
+            Some(&member.object)
+        }
+        Expression::ComputedMemberExpression(member) if matches!(&member.expression, Expression::StringLiteral(key) if key.value == "children") => {
+            Some(&member.object)
+        }
+        _ => None,
+    }
 }
 
 impl ModuleWalk<'_> {
+    /// The container argument of a call of Solid's `render` or `hydrate` queried in place
+    /// (`document.getElementById("root")`, `document.querySelector("#app")!`,
+    /// `document.body`): the element handed to Solid, which inserts the tree into it and
+    /// reaches no other element (review 4 B1: not [`flags::DOM`]). Its own arguments are still
+    /// read.
+    fn mount_container<'e, 'a>(
+        &self,
+        call: &'e oxc_ast::ast::CallExpression<'a>,
+    ) -> Option<&'e Expression<'a>> {
+        let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+            return None;
+        };
+        let symbol = self
+            .scoping
+            .get_reference(callee.reference_id.get()?)
+            .symbol_id()?;
+        if !self.mounts.contains(&symbol) {
+            return None;
+        }
+        let container = call.arguments.get(1)?.as_expression()?;
+        let document = |object: &Expression<'_>| {
+            matches!(object.without_parentheses(), Expression::Identifier(document)
+                if document.name == "document" && self.unbound(document))
+        };
+        match container.without_parentheses().get_inner_expression() {
+            Expression::StaticMemberExpression(member)
+                if member.property.name == "body" && document(&member.object) =>
+            {
+                Some(container)
+            }
+            Expression::CallExpression(query)
+                if query.arguments.len() == 1
+                    && query.arguments[0].as_expression().is_some_and(|argument| {
+                        matches!(argument, Expression::StringLiteral(_))
+                    }) =>
+            {
+                let Expression::StaticMemberExpression(method) = query.callee.without_parentheses()
+                else {
+                    return None;
+                };
+                (matches!(
+                    method.property.name.as_str(),
+                    "getElementById" | "querySelector"
+                ) && document(&method.object))
+                .then_some(container)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `expression` (under parentheses, TypeScript wrappers and member chains) is
     /// rooted in a name the module does not bind.
     fn global_root(&self, expression: &Expression<'_>) -> bool {
@@ -708,10 +806,35 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         {
             self.flags |= mark;
         }
+        // `document.title = …`: a write of `document` itself, as its read (review 4 B1: a
+        // member [`DOCUMENT_ALONE`] names reaches no element; the 2026-12-10 scoreboard's
+        // `reactivity` valid #125).
+        if let oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(member) = target
+            && let Expression::Identifier(object) = member.object.without_parentheses()
+            && object.name == "document"
+            && self.unbound(object)
+        {
+            self.flags |= flags::GLOBAL;
+            if !DOCUMENT_ALONE.contains(&member.property.name.as_str()) {
+                self.flags |= flags::DOM;
+            }
+            return;
+        }
         oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // `render(() => <App />, document.getElementById("root"))`: the container is Solid's.
+        if let Some(container) = self.mount_container(call) {
+            self.visit_expression(&call.callee);
+            for argument in &call.arguments {
+                match argument.as_expression() {
+                    Some(argument) if std::ptr::eq(argument, container) => {}
+                    _ => self.visit_argument(argument),
+                }
+            }
+            return;
+        }
         if let Expression::Identifier(callee) = call.callee.without_parentheses()
             && callee.name == "require"
             && self.unbound(callee)
@@ -844,6 +967,34 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         }
     }
 
+    /// `{props.children}` as a JSX child: Solid inserts it, writing none of its attributes
+    /// (review 4 B1: not [`flags::DOM`]; a read that resolves or keeps the nodes is).
+    fn visit_jsx_expression_container(
+        &mut self,
+        container: &oxc_ast::ast::JSXExpressionContainer<'a>,
+    ) {
+        if let Some(expression) = container.expression.as_expression()
+            && let Some(object) = children_read(expression)
+        {
+            self.visit_expression(object);
+            return;
+        }
+        oxc_ast_visit::walk::walk_jsx_expression_container(self, container);
+    }
+
+    /// `const { children } = props`: the nodes kept, as a `children` read that is not handed
+    /// on in place (review 4 B1).
+    fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
+        if property
+            .key
+            .static_name()
+            .is_some_and(|name| name == "children")
+        {
+            self.flags |= flags::DOM;
+        }
+        oxc_ast_visit::walk::walk_binding_property(self, property);
+    }
+
     fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
         // A `ref` that hands its element to code the scan does not read (an import's
         // function) may reach any element from it (review 4 B1).
@@ -871,6 +1022,7 @@ pub fn walk_flags(program: &oxc_ast::ast::Program<'_>, scoping: &oxc_semantic::S
         scoping,
         flags: 0,
         specifiers: Vec::new(),
+        mounts: mount_imports(program),
     };
     oxc_ast_visit::Visit::visit_program(&mut walk, program);
     walk.flags
@@ -1155,6 +1307,93 @@ mod tests {
             flags::BUILD | flags::GLOBAL
         );
         assert_eq!(scan_source("const imported = 1; const fromage = 2;"), 0);
+    }
+
+    /// Review 4 B1: code that may reach an element it was not handed. The parent's 2026-12-10
+    /// scoreboard: an app's mount line and a layout's `{props.children}` reach none (Solid
+    /// inserts into the container, and inserts the children), so they leave the program's
+    /// writer proofs standing; a `children` read that keeps the nodes, a query anywhere else,
+    /// and a `render` that is not Solid's do not.
+    #[test]
+    fn dom_reach_from_the_tree() {
+        let dom = |source: &str| scan_any(source).flags & flags::DOM != 0;
+        for (source, expected) in [
+            (
+                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(\"root\")!);",
+                false,
+            ),
+            (
+                "import { render as mount } from \"@solidjs/web\";\nmount(() => <App />, document.querySelector(\"#app\") as HTMLElement);",
+                false,
+            ),
+            (
+                "import { hydrate } from \"@solidjs/web\";\nhydrate(() => <App />, document.body);",
+                false,
+            ),
+            (
+                "export const Layout = (props) => <main><nav />{props.children}</main>;",
+                false,
+            ),
+            (
+                "export const Layout = (props) => <Show when={props.on}>{props[\"children\"]}</Show>;",
+                false,
+            ),
+            // The container queried with a computed selector, or another member read off it.
+            (
+                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(id));",
+                true,
+            ),
+            (
+                "import { render } from \"@solidjs/web\";\nrender(() => <App />, document.getElementById(\"root\").firstElementChild);",
+                true,
+            ),
+            // Not Solid's `render`.
+            (
+                "import { render } from \"./mine\";\nrender(() => <App />, document.getElementById(\"root\"));",
+                true,
+            ),
+            (
+                "const root = document.getElementById(\"root\");\nexport { root };",
+                true,
+            ),
+            // The nodes kept: resolved, destructured, read elsewhere.
+            (
+                "import { children } from \"solid-js\";\nexport const T = (props) => { const c = children(() => props.children); return <>{c()}</>; };",
+                true,
+            ),
+            (
+                "export const T = ({ children }) => <div>{children}</div>;",
+                true,
+            ),
+            (
+                "export const T = (props) => { const kids = props.children; return <div>{kids}</div>; };",
+                true,
+            ),
+            (
+                "export const T = (props) => <div>{props.children.title}</div>;",
+                true,
+            ),
+            // `document` written for itself, or for an element.
+            (
+                "export const f = (n) => { document.title = String(n); };",
+                false,
+            ),
+            // The page's own `body`: no element Solid renders (they are below the container).
+            (
+                "export const f = (n) => { document.body.title = String(n); };",
+                false,
+            ),
+            (
+                "export const f = (n) => { document.body.firstElementChild.title = String(n); };",
+                true,
+            ),
+            (
+                "export const f = (n) => { document.activeElement = n; };",
+                true,
+            ),
+        ] {
+            assert_eq!(dom(source), expected, "{source}");
+        }
     }
 
     /// Review 4 B2: a DOM write of a mark around a mount point.
