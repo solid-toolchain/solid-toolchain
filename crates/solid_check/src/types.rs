@@ -258,7 +258,10 @@ pub enum Ask {
     /// followed). Solid 2.0.4's `createComponent` runs the component under a fresh root
     /// (`createRoot(…, { transparent: true })`), so its setup's writes meet the owned-scope guard.
     /// The project host answers it from its module graph (`solid_project`'s build fact,
-    /// `Builds::owned`): yes when proven, unknown otherwise. A **gate**.
+    /// `Builds::owned`): yes when proven, no when every invocation is from its refutation
+    /// allow-list (in a cleanup, in a ref callback, a plain call with no owner, none), unknown
+    /// otherwise. Not a gate (review 9 of lane B): a case lists what `main` reports under
+    /// unknown too, and a report `main` lacks under yes alone.
     Owned,
 }
 
@@ -326,7 +329,6 @@ impl Ask {
                 | Ask::MissingModule
                 | Ask::Loaded(_)
                 | Ask::Rendered
-                | Ask::Owned
                 | Ask::KeyNames
                 | Ask::KeyNamesMember
                 | Ask::KeyNamesCalled

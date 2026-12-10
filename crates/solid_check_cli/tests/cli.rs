@@ -4268,8 +4268,10 @@ fn the_program_fact_over_every_route() {
         let dir = program_project(&format!("program-proven-{index}"), files);
         let (answer, reported) = program_answer(&dir);
         if index == proven.len() - 1 {
-            // The read premise is refuted: the read of `count()` before the write may throw,
-            // and the rule stays silent.
+            // The read premise is refuted over the whole project: the read of `count()` before
+            // the write may throw where `src/hook.js` runs. No module of the page's program
+            // loads it (review 9 of lane B, 6: the page fact), so in the program that loads
+            // `src/App.jsx` the premise holds, and the rule reports.
             assert_eq!(
                 answer,
                 [
@@ -4278,7 +4280,7 @@ fn the_program_fact_over_every_route() {
                 ],
                 "{what}"
             );
-            assert!(!reported, "{what}: reported");
+            assert!(reported, "{what}: silent");
         } else {
             assert_eq!(
                 (answer, reported),
@@ -4383,8 +4385,10 @@ fn the_program_fact_over_every_route() {
                 && answer.iter().any(|line| line.contains(reason)),
             "{what}: {answer:#?}"
         );
-        // The rule outcome: the read past the write is not proven.
-        assert!(!reported, "{what}: reported");
+        // The rule outcome: the read past the write is not proven, except for the first case:
+        // no module of the page's program loads the orphan `src/hook.js` (review 9 of lane B,
+        // 6: the page fact holds for `src/App.jsx`, and the rule reports).
+        assert_eq!(reported, index == 0, "{what}: reported {reported}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4938,5 +4942,351 @@ fn the_program_fact_reaches_workspace_apps_review8() {
             "{err}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Review 9 of lane B: a fixture project as the review wrote it (a Vite page loading
+/// `/entry.jsx`, `@solidjs/vite-plugin` 3.0.1, the render attested), with `files` added, and
+/// each diagnostic's `file:line:col rule`.
+fn review9(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let mut all: Vec<(&str, &str)> = vec![
+        GIT,
+        (
+            "package.json",
+            r#"{ "scripts": { "dev": "vite", "build": "vite build" }, "type": "module", "dependencies": { "solid-js": "2.0.4", "@solidjs/web": "2.0.4" }, "devDependencies": { "vite": "8.3.5", "@solidjs/vite-plugin": "3.0.1" } }"#,
+        ),
+        (
+            "vite.config.js",
+            "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };\n",
+        ),
+        (
+            "node_modules/@solidjs/vite-plugin/package.json",
+            r#"{ "name": "@solidjs/vite-plugin", "version": "3.0.1" }"#,
+        ),
+        (
+            "solid-check.json",
+            r#"{ "render": { "generate": "dom", "serverRender": false, "hydratable": false } }"#,
+        ),
+        (
+            "index.html",
+            r#"<!DOCTYPE html><html><head></head><body><main id="app"></main><script type="module" src="/entry.jsx"></script></body></html>"#,
+        ),
+    ];
+    all.extend_from_slice(files);
+    let dir = layout(name, &all);
+    let (_, out, err) = run(&dir, &["--no-cache", "--no-types"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    out.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let at = words.next()?;
+            let rule = words.next_back()?;
+            (rule.starts_with("solid/") && at.contains(':')).then(|| format!("{at} {rule}"))
+        })
+        .chain(
+            err.lines()
+                .filter(|line| line.contains("panicked"))
+                .map(str::to_owned),
+        )
+        .collect()
+}
+
+/// Review 9 of lane B: the async component of findings 1–3 (its memo writes before its
+/// `await`) and the synchronous one of findings 2, 3 and 7.
+const R9_ASYNC: &str = "import { createMemo, createSignal } from 'solid-js';\nconst [value, setValue] = createSignal(0);\nexport function Panel() {\n  createMemo(async () => {\n    setValue(1);\n    console.log('write landed');\n    await 0;\n    return 1;\n  });\n  return <p>{value()}</p>;\n}\n";
+const R9_SYNC: &str = "import { createSignal } from 'solid-js';\nconst [value, setValue] = createSignal(0);\nexport function Panel() {\n  setValue(1);\n  console.log('Panel ran');\n  return <p>{value()}</p>;\n}\n";
+const R9_PREFIX: &str = "import { render } from '@solidjs/web';\nimport { createRoot, onCleanup } from 'solid-js';\nimport { Panel } from './panel.jsx';\nfunction boot() {\n  render(() => <Panel />, document.getElementById('app'));\n}\n";
+const R9_ASYNC_WRITE: &str = "panel.jsx:5:5 solid/no-write-in-pure-computation";
+const R9_SYNC_WRITE: &str = "panel.jsx:4:3 solid/no-write-in-pure-computation";
+
+/// Review 9 of lane B, findings 1, 2, 3 and 7, each checked in Chromium (Solid and
+/// `@solidjs/web` 2.0.4, Vite 8.3.5): `main`'s answer where the walk cannot prove the
+/// render's timing (`main`: `7a2402433`), and a new report only where it proves it (the
+/// controls).
+#[test]
+fn render_timing_fixtures_review9() {
+    let entry = |rest: &str| format!("{R9_PREFIX}{rest}\n");
+    let cases: Vec<(&str, &str, String, Vec<&str>)> = vec![
+        // 1: the IIFE calls `boot` synchronously in the cleanup (Chromium: `write landed`,
+        // `<p>1</p>`), and past its `await` from a microtask (the control: Chromium throws).
+        (
+            "1: an async IIFE renders in a cleanup",
+            R9_ASYNC,
+            entry("const dispose = createRoot((dispose) => {\n  onCleanup(() => {\n    void (async () => {\n      boot();\n      await 0;\n    })();\n  });\n  return dispose;\n});\ndispose();"),
+            vec![],
+        ),
+        (
+            "1 control: the IIFE awaits before it renders",
+            R9_ASYNC,
+            entry("const dispose = createRoot((dispose) => {\n  onCleanup(() => {\n    void (async () => {\n      await 0;\n      boot();\n    })();\n  });\n  return dispose;\n});\ndispose();"),
+            vec![R9_ASYNC_WRITE],
+        ),
+        // 2: a rejected promise's fulfilment reaction never runs, its rejection reaction does.
+        (
+            "2: the fulfilment reaction of a rejected promise",
+            R9_ASYNC,
+            entry("Promise.reject(new Error('offline')).then(boot, () => console.log('rejected'));"),
+            vec![],
+        ),
+        (
+            "2: the rejection reaction of a rejected promise",
+            R9_SYNC,
+            entry("Promise.reject(new Error('offline')).then(undefined, boot);"),
+            vec![R9_SYNC_WRITE],
+        ),
+        // The review's PRE-EXISTING note: `main` reports it too (a false positive both share).
+        (
+            "2 note: the synchronous component under the fulfilment reaction",
+            R9_SYNC,
+            entry("Promise.reject(new Error('offline')).then(boot, () => console.log('rejected'));"),
+            vec![R9_SYNC_WRITE],
+        ),
+        (
+            "2 control: a fulfilled promise",
+            R9_ASYNC,
+            entry("Promise.resolve(1).then(boot);"),
+            vec![R9_ASYNC_WRITE],
+        ),
+        // 3: a timeout cleared in its registering task never runs; an interval that clears
+        // itself runs once.
+        (
+            "3: a timeout cleared at once",
+            R9_ASYNC,
+            entry("const timer = setTimeout(boot);\nclearTimeout(timer);\nconsole.log('timer cancelled');"),
+            vec![],
+        ),
+        (
+            "3: an interval that clears itself",
+            R9_SYNC,
+            entry("let timer = setInterval(() => {\n  clearInterval(timer);\n  boot();\n}, 0);"),
+            vec![R9_SYNC_WRITE],
+        ),
+        (
+            "3 control: a timeout the module never clears",
+            R9_ASYNC,
+            entry("setTimeout(boot);"),
+            vec![R9_ASYNC_WRITE],
+        ),
+        // 7: a click on the button renders the panel (Chromium throws on a normal click).
+        (
+            "7: a render from a JSX click handler",
+            R9_SYNC,
+            "import { render } from '@solidjs/web';\nimport { Panel } from './panel.jsx';\nrender(() => <button onClick={() => render(() => <Panel />, document.getElementById('next'))}>Open</button>, document.getElementById('app'));\nconst next = document.createElement('div');\nnext.id = 'next';\ndocument.body.append(next);\n".to_owned(),
+            vec![R9_SYNC_WRITE],
+        ),
+    ];
+    for (what, panel, entry, expected) in &cases {
+        let found = review9(
+            "review9-timing",
+            &[("panel.jsx", panel), ("entry.jsx", entry.as_str())],
+        );
+        assert_eq!(found, *expected, "{what}");
+    }
+}
+
+/// Review 9 of lane B: the owned walk's invariant end to end. Every shape whose timing the walk
+/// does not recognise gives `main`'s answer (`7a2402433`, each row run there): the synchronous
+/// component's setup reported, the async component's memo prefix (no `main` report) silent.
+#[test]
+fn unrecognised_render_timing_is_mains_answer_review9() {
+    for shape in [
+        "fetch('/x').then(boot);",
+        "Promise.resolve(window.p).then(boot);",
+        "Promise.reject(new Error('x')).then(boot, () => {});",
+        "Promise.reject(new Error('x')).then(undefined, boot);",
+        "Promise.resolve({ then(f) { f(); } }).then(boot);",
+        "const t = setTimeout(boot);\nclearTimeout(t);",
+        "let t = setInterval(() => { clearInterval(t); boot(); }, 0);",
+        "const f = requestAnimationFrame(boot);\ncancelAnimationFrame(f);",
+        "(async () => { if (window.x) await 0; boot(); })();",
+        "(async () => { for (const x of [1, 2]) { boot(); await x; } })();",
+        "render(() => <button onClick={() => boot()}>Open</button>, document.getElementById('app'));",
+        "Promise.resolve().catch(boot);",
+        "window.boot = boot;",
+        "createRoot(() => { onCleanup(() => { (async () => { if (window.x) await 0; boot(); })(); }); });",
+    ] {
+        let entry = format!("{R9_PREFIX}{shape}\n");
+        for (panel, expected) in [(R9_SYNC, vec![R9_SYNC_WRITE]), (R9_ASYNC, vec![])] {
+            let found = review9(
+                "review9-invariant",
+                &[("panel.jsx", panel), ("entry.jsx", entry.as_str())],
+            );
+            assert_eq!(found, expected, "{shape}\n{panel}");
+        }
+    }
+}
+
+/// Review 9 of lane B, findings 4 and 5: a binding of `OBSERVE` exported where it is obtained,
+/// or handed on by `??`, may reach the hook in another module or binding (Chromium: the
+/// subscriber throws at the first write, the second never runs). The first write is reported
+/// in each (a write outside the setter), the second only where nothing may reach the hook.
+#[test]
+fn hook_escapes_review9() {
+    const STORE: &str = "// @ts-nocheck\nimport './install.mjs';\nimport { createStore } from 'solid-js';\nconst [store] = createStore({ first: 0, second: 0 });\nstore.first = 1;\nstore.second = 2;\nconsole.log('writes finished');\n";
+    const SUBSCRIBE: &str = "?.diagnostics.subscribe(() => {\n  console.log('diagnostics callback');\n  throw new Error('diagnostic subscriber stopped the write sequence');\n});\n";
+    let first = "entry.jsx:5:1 solid/no-store-mutation-outside-setter";
+    let second = "entry.jsx:6:1 solid/no-store-mutation-outside-setter";
+    // (what the case is, the files it adds, the rows expected)
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<&'a str>);
+    let cases: Vec<Case> = vec![
+        (
+            "4: exported destructuring",
+            vec![
+                (
+                    "runtime.mjs",
+                    "export const { OBSERVE: telemetry } = await import('solid-js');\n".to_owned(),
+                ),
+                (
+                    "install.mjs",
+                    format!("import {{ telemetry }} from './runtime.mjs';\ntelemetry{SUBSCRIBE}"),
+                ),
+            ],
+            vec![first],
+        ),
+        (
+            "4: exported namespace",
+            vec![
+                (
+                    "runtime.mjs",
+                    "export const solid = await import('solid-js');\n".to_owned(),
+                ),
+                (
+                    "install.mjs",
+                    format!("import {{ solid }} from './runtime.mjs';\nsolid.OBSERVE{SUBSCRIBE}"),
+                ),
+            ],
+            vec![first],
+        ),
+        (
+            "5: a nullish fallback",
+            vec![(
+                "install.mjs",
+                format!("const {{ OBSERVE }} = await import('solid-js');\nconst obs = OBSERVE ?? null;\nobs{SUBSCRIBE}"),
+            )],
+            vec![first],
+        ),
+        (
+            "5: a nullish fallback of a static import",
+            vec![(
+                "install.mjs",
+                format!("import {{ OBSERVE }} from 'solid-js';\nconst obs = OBSERVE ?? null;\nobs{SUBSCRIBE}"),
+            )],
+            vec![first],
+        ),
+        (
+            "5 control: the subscriber installed directly",
+            vec![(
+                "install.mjs",
+                format!("const {{ OBSERVE }} = await import('solid-js');\nOBSERVE{SUBSCRIBE}"),
+            )],
+            vec![first],
+        ),
+        (
+            "control: an inert runtime module",
+            vec![
+                (
+                    "runtime.mjs",
+                    "const { OBSERVE } = await import('solid-js');\nexport const on = typeof OBSERVE;\n".to_owned(),
+                ),
+                ("install.mjs", "import { on } from './runtime.mjs';\nconsole.log(on);\n".to_owned()),
+            ],
+            vec![first, second],
+        ),
+    ];
+    for (what, files, expected) in &cases {
+        let mut all: Vec<(&str, &str)> = vec![("entry.jsx", STORE)];
+        all.extend(files.iter().map(|(path, text)| (*path, text.as_str())));
+        assert_eq!(review9("review9-hooks", &all), *expected, "{what}");
+    }
+}
+
+/// Review 9 of lane B, finding 6 (and review 8's B4 kept): a hook only another program loads (a
+/// Vitest setup file, wherever it lies and however the config names it) refutes no premise for
+/// the page's own program. The page's entry keeps its report (Chromium throws
+/// `REACTIVE_WRITE_IN_OWNED_SCOPE` on load; Vitest 4.1.12 passes the smoke test); a module only
+/// a test loads is checked under the whole project's fact, silent under the setup's bridge.
+/// The control: the page's program loads the bridge itself.
+#[test]
+fn vitest_setup_files_refute_only_the_tests_review9() {
+    const ENTRY: &str = "import { createMemo, createSignal } from 'solid-js';\nconst [value, setValue] = createSignal(0);\nexport const memo = createMemo(() => {\n  setValue(1);\n  return value();\n});\nconsole.log(memo());\n";
+    const SETUP: &str = "import { enableExternalSource } from 'solid-js';\nenableExternalSource({ factory: () => ({ track: () => 7, dispose() {} }) });\nglobalThis.testSetupLoaded = true;\n";
+    const FEATURE: &str = "import { createMemo, createSignal } from 'solid-js';\nconst [value, setValue] = createSignal(0);\nexport const feature = createMemo(() => {\n  setValue(1);\n  return value();\n});\n";
+    const TEST: &str = "import { test, expect } from 'vitest';\nimport { feature } from '../src/feature.js';\ntest('loads the setup only under Vitest', () => {\n  expect(globalThis.testSetupLoaded).toBe(true);\n  expect(feature()).toBe(7);\n});\n";
+    let entry_write = "entry.jsx:4:3 solid/no-write-in-pure-computation";
+    let bridged = format!("import './src/setupTests.js';\n{ENTRY}");
+    // A load no literal names may load the setup: the page's program is not known whole.
+    let globbed = format!("import.meta.glob('./src/*.js', {{ eager: true }});\n{ENTRY}");
+    let computed = format!("const name = location.hash.slice(1);\nimport(name);\n{ENTRY}");
+    let required = format!("const name = location.hash.slice(1);\nrequire(name);\n{ENTRY}");
+    for (what, entry, setup_path, config, expected) in [
+        (
+            "6: the review's fixture",
+            ENTRY,
+            "test/setup.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: ['./test/setup.js'] } };\n",
+            ),
+            vec![entry_write],
+        ),
+        (
+            "6: a setup outside test/",
+            ENTRY,
+            "src/setupTests.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: './src/setupTests.js' } };\n",
+            ),
+            vec![entry_write],
+        ),
+        (
+            "control: the page's entry loads the bridge",
+            bridged.as_str(),
+            "src/setupTests.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: './src/setupTests.js' } };\n",
+            ),
+            vec![],
+        ),
+        (
+            "control: the page's entry globs",
+            globbed.as_str(),
+            "src/setupTests.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: './src/setupTests.js' } };\n",
+            ),
+            vec![],
+        ),
+        (
+            "control: the page's entry imports a computed name",
+            computed.as_str(),
+            "src/setupTests.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: './src/setupTests.js' } };\n",
+            ),
+            vec![],
+        ),
+        (
+            "control: the page's entry requires a computed name",
+            required.as_str(),
+            "src/setupTests.js",
+            (
+                "vitest.config.js",
+                "export default { test: { setupFiles: './src/setupTests.js' } };\n",
+            ),
+            vec![],
+        ),
+    ] {
+        let files: Vec<(&str, &str)> = vec![
+            ("entry.jsx", entry),
+            (setup_path, SETUP),
+            ("src/feature.js", FEATURE),
+            ("test/panel.test.js", TEST),
+            config,
+        ];
+        assert_eq!(review9("review9-setup", &files), expected, "{what}");
     }
 }

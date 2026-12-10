@@ -443,10 +443,11 @@ pub fn run(
                     }
                     let update_start = Instant::now();
                     let program = (settings.fact)(&config, loaded);
-                    let checks = config
-                        .checks()
-                        .resolved_with(resolve.platform, resolve.conditions.as_deref())
-                        .with_uninstrumented(program.uninstrumented);
+                    let checks = program.stamp(
+                        config
+                            .checks()
+                            .resolved_with(resolve.platform, resolve.conditions.as_deref()),
+                    );
                     settings.config = config;
                     // Nothing moved (a directory or a manifest written that says nothing new):
                     // nothing to check again. The checks' equality covers every field, every
@@ -556,9 +557,9 @@ pub fn run(
             let update_start = Instant::now();
             let program = (settings.fact)(&settings.config, loaded);
             if let Some(current) = loaded.project.checks()
-                && current.render.uninstrumented != program.uninstrumented
+                && program.stamp(current.clone()) != *current
             {
-                let checks = current.clone().with_uninstrumented(program.uninstrumented);
+                let checks = program.stamp(current.clone());
                 loaded.project.set_checks(Some(checks));
                 dirty.extend(loaded.project.graph().files());
                 edited.push("(the program's instrumentation fact)".to_owned());

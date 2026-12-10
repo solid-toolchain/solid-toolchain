@@ -519,11 +519,29 @@ impl Check for NoWriteInPureComputation {
             } else {
                 continue;
             };
+            // Review 9 of lane B: what `main` reports is a write in a named exported
+            // component's own setup, or in a `createMemo` or effect compute it creates in
+            // place, reached as written (ruling RC); every other report (a root's local
+            // component, an anonymous default export, a `createDeferred` compute, an async
+            // compute's prefix, a write proven past F1's list) is new, and needs the host's
+            // proof that the component is owned ([`CheckCx::report_where_owned`]'s `strict`).
+            let strict = root.is_some()
+                || at.is_some()
+                || write.asynchronous.is_some()
+                || matches!(scope, Scope::Compute(SolidPrimitive::CreateDeferred))
+                || {
+                    let holder = match scope {
+                        Scope::Component(_) => Some(function),
+                        _ => rendered_by(calls, &contexts, function),
+                    };
+                    holder.is_none_or(|holder| calls.anonymous_default() == Some(holder))
+                };
             reports.push((
                 write.span,
                 at,
                 message(cx, write.setter, primitive, scope),
                 root.or_else(|| rendered_holder(calls, &contexts, function)),
+                strict,
             ));
         }
         // Review 3 of lane B, F3: a setter called directly in a `runWithOwner(getOwner(), …)`
@@ -579,6 +597,7 @@ impl Check for NoWriteInPureComputation {
                     Some(call.span),
                     message(cx, write.setter, primitive, scope),
                     rendered_holder(calls, &contexts, compute),
+                    true,
                 ));
             }
         }
@@ -590,14 +609,15 @@ impl Check for NoWriteInPureComputation {
                 ..Entries::default()
             });
         }
-        for (span, at, message, holder) in reports {
+        for (span, at, message, holder, strict) in reports {
             let span = Span::new(span.start, span.end);
-            // Ruling RC's entry: only where the host proves every invocation of the exported
-            // component owned (review 3 of lane B, B6).
+            // Ruling RC's entry: `main`'s reports unless the host refutes every invocation of
+            // the exported component (review 3 of lane B, B6), a new one only where it proves
+            // every invocation owned (review 9 of lane B).
             if let Some(holder) = holder {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
                 let loaded = (loads == Loads::Asked).then_some(Build::Client);
-                cx.report_where_owned(holder, diagnostic, loaded, at);
+                cx.report_where_owned(holder, diagnostic, loaded, at, strict);
             } else if loads == Loads::Asked {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
                 cx.report_where_loaded_at(Build::Client, diagnostic, false, at);

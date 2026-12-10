@@ -1411,9 +1411,10 @@ fn exported_components() {
     ] {
         // Review 3 of lane B, B6: an importer may call the export as a plain function, with
         // no owner (twin `review3/b6-plain-call`: both builds render `route` and write `1`).
-        // Reported only where the host proves every invocation in the program an owned
-        // `createComponent` reached from a render (`Ask::Owned`, asked at the component).
-        none(body);
+        // `main`'s report, asked of the host (`Ask::Owned`, at the component): withdrawn only
+        // where it refutes every invocation (review 9 of lane B: an answer it cannot give is
+        // `main`'s, so with no host the report stands).
+        assert_eq!(found(body), [write], "{body}");
         let (reported, asked) = owned_asked(body);
         assert_eq!(reported, Vec::<String>::new(), "{body}");
         assert_eq!(asked.len(), 1, "{body}: {asked:?}");

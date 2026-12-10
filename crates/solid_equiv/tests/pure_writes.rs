@@ -1299,10 +1299,10 @@ export const dispose = () => d && d();
     // The rule's verdict is the component module's alone: every importer sees the same
     // question. Review 3 of lane B, B6: an importer may call the export with no owner
     // (`ownerless call` runs the write), so each write in `C` (its own body's, its memo's) is
-    // reported only where the project host answers `Ask::Owned` for `C`: every invocation in
-    // the program an owned `createComponent` reached from a render.
-    assert_eq!(reported(&flagged(SETUP)), Vec::<String>::new());
-    assert_eq!(reported(&flagged(MEMO)), Vec::<String>::new());
+    // refuted only where the project host answers `Ask::Owned` no for `C` (review 9 of lane B:
+    // the question is three-valued, and unknown, here with no host, is main's report).
+    assert_eq!(reported(&flagged(SETUP)), ["c"]);
+    assert_eq!(reported(&flagged(MEMO)), ["c"]);
     assert_eq!(owned_questions(&flagged(SETUP)), vec!["c".to_owned()]);
     assert_eq!(owned_questions(&flagged(MEMO)), vec!["c".to_owned()]);
     // The host's answer per importer (`solid_project::builds::owned`): yes only where the

@@ -265,10 +265,11 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<ExitCode, String> {
     let answers_types = !args.no_types && solid_types::linked().is_some();
     let mut loaded = Loaded {
         project: Project::with_checks(resolver, {
-            let mut checks = config
-                .checks()
-                .resolved_with(options.platform, options.conditions.as_deref())
-                .with_uninstrumented(program.uninstrumented.clone());
+            let mut checks = program.stamp(
+                config
+                    .checks()
+                    .resolved_with(options.platform, options.conditions.as_deref()),
+            );
             // The type layer answers the type questions: the grants only it can make are asked.
             checks.answers_types = answers_types;
             checks
@@ -450,6 +451,19 @@ fn print_program(program: &instrumentation::Program, took: std::time::Duration) 
     );
     for reason in &program.reasons {
         eprintln!("uninstrumented: - {reason}");
+    }
+    // The page's own program, where it reaches fewer hooks than the whole project (review 9 of
+    // lane B, 6): the files it loads are checked under its fact.
+    if let Some(page) = &program.page {
+        let facts = &page.uninstrumented;
+        eprintln!(
+            "uninstrumented (page): write {}, warn {}, read {} for the {} files the page's program loads ({} modules)",
+            known(&facts.write),
+            known(&facts.warn),
+            known(&facts.read),
+            page.paths.len(),
+            page.modules
+        );
     }
 }
 

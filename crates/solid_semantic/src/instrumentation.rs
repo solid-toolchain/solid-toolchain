@@ -303,6 +303,10 @@ struct Reach<'s> {
     /// The `import()` of a Solid module whose awaited module object is destructured or bound
     /// to a name, read as its names (by the expression's start).
     bound_loads: rustc_hash::FxHashSet<u32>,
+    /// The bindings an `export` declaration declares (`export const { OBSERVE: t } = …`,
+    /// `export const S = await import(…)`): a tracked one among them escapes with no
+    /// reference of its own (review 9 of lane B, 4).
+    exported: rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
     found: Premises,
 }
 
@@ -317,6 +321,7 @@ impl<'s> Reach<'s> {
             guarded: rustc_hash::FxHashMap::default(),
             guarded_uses: rustc_hash::FxHashSet::default(),
             bound_loads: rustc_hash::FxHashSet::default(),
+            exported: rustc_hash::FxHashSet::default(),
             found: Premises::NONE,
         }
     }
@@ -331,6 +336,10 @@ impl<'s> Reach<'s> {
             |symbols: &rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
              uses: &rustc_hash::FxHashSet<oxc_syntax::reference::ReferenceId>| {
                 symbols.iter().any(|&symbol| {
+                    // Exported where it is declared: any importer may use it any way.
+                    if self.exported.contains(&symbol) {
+                        return true;
+                    }
                     // A type-only reference (`S.JSX.Element`) is erased: no use.
                     self.scoping
                         .get_resolved_reference_ids(symbol)
@@ -386,6 +395,42 @@ impl Reach<'_> {
 }
 
 impl Reach<'_> {
+    /// `export const …`/`export let …`: the bindings it declares ([`Reach::exported`]).
+    fn exported_declaration(&mut self, export: &ExportDeclaration<'_>) {
+        fn bindings(
+            pattern: &BindingPattern<'_>,
+            out: &mut rustc_hash::FxHashSet<oxc_syntax::symbol::SymbolId>,
+        ) {
+            match pattern {
+                BindingPattern::BindingIdentifier(id) => out.extend(id.symbol_id.get()),
+                BindingPattern::ObjectPattern(object) => {
+                    for property in &object.properties {
+                        bindings(&property.value, out);
+                    }
+                    if let Some(rest) = &object.rest {
+                        bindings(&rest.argument, out);
+                    }
+                }
+                BindingPattern::ArrayPattern(array) => {
+                    for element in &array.elements {
+                        if let Some(element) = element.as_binding_pattern() {
+                            bindings(element, out);
+                        }
+                    }
+                    if let Some(rest) = &array.rest {
+                        bindings(&rest.argument, out);
+                    }
+                }
+                BindingPattern::AssignmentPattern(assignment) => bindings(&assignment.left, out),
+            }
+        }
+        if let Declaration::VariableDeclaration(variables) = &export.declaration {
+            for declarator in &variables.declarations {
+                bindings(&declarator.id, &mut self.exported);
+            }
+        }
+    }
+
     /// An import of Solid's export `name`, bound to `local` (`None`: no binding the walk
     /// follows, so `OBSERVE`, `DEV` and `sharedConfig` are used any way).
     fn named(&mut self, name: &str, local: Option<oxc_syntax::symbol::SymbolId>) {
@@ -502,6 +547,11 @@ fn awaited_solid_load(expression: &Expression<'_>) -> Option<u32> {
 
 impl<'a> Visit<'a> for Reach<'_> {
     fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {}
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        self.exported_declaration(export);
+        walk::walk_export_declaration(self, export);
+    }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let Some(init) = &declarator.init {
@@ -676,9 +726,30 @@ impl Reach<'_> {
         })
     }
 
-    /// A reference to `DEV` or `sharedConfig` in a test (`if (DEV)`, `DEV && …`, `!DEV`,
-    /// `DEV ? … : …`, `typeof DEV`): a read.
+    /// A reference to `DEV`, `sharedConfig` or `OBSERVE` in a test (`if (DEV)`, `!DEV`,
+    /// `DEV ? … : …`, `typeof DEV`), or as an operand of a logical expression in a test or
+    /// whose value is discarded (`if (DEV && x)`, `DEV && DEV.report(…);`): a read. A logical
+    /// expression whose value is used (`const o = OBSERVE ?? null`) may hand the hook on: no
+    /// test (review 9 of lane B, 5), but for `&&`'s left operand
+    /// ([`Reach::visit_expression_only`]).
     fn guarded_test(&mut self, expression: &Expression<'_>) {
+        match expression.without_parentheses() {
+            Expression::LogicalExpression(logical) => {
+                self.guarded_test(&logical.left);
+                self.guarded_test(&logical.right);
+                return;
+            }
+            Expression::UnaryExpression(unary)
+                if matches!(
+                    unary.operator,
+                    UnaryOperator::LogicalNot | UnaryOperator::Typeof
+                ) =>
+            {
+                self.guarded_test(&unary.argument);
+                return;
+            }
+            _ => {}
+        }
         if let Some((reference, _)) = self.guarded_reference(expression) {
             self.guarded_uses.insert(reference);
         }
@@ -735,9 +806,11 @@ impl Reach<'_> {
     /// left to the caller.
     fn visit_expression_only(&mut self, expression: &Expression<'_>) {
         match expression {
-            Expression::LogicalExpression(logical) => {
+            // `X && y` used as a value hands `X` on only when it is falsy (no hook object): a
+            // test of `X`. `X || y`, `X ?? y` hand a truthy `X` on, and every right operand is
+            // the value: neither a test (review 9 of lane B, 5).
+            Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
                 self.guarded_test(&logical.left);
-                self.guarded_test(&logical.right);
             }
             Expression::ConditionalExpression(conditional) => self.guarded_test(&conditional.test),
             Expression::UnaryExpression(unary) => match unary.operator {
@@ -765,6 +838,20 @@ impl Reach<'_> {
             Statement::IfStatement(branch) => self.guarded_test(&branch.test),
             Statement::WhileStatement(loop_) => self.guarded_test(&loop_.test),
             Statement::DoWhileStatement(loop_) => self.guarded_test(&loop_.test),
+            Statement::ForStatement(loop_) => {
+                if let Some(test) = &loop_.test {
+                    self.guarded_test(test);
+                }
+            }
+            // A value discarded: `DEV && DEV.report(…);` tests `DEV`.
+            Statement::ExpressionStatement(statement) => {
+                if matches!(
+                    statement.expression.without_parentheses(),
+                    Expression::LogicalExpression(_)
+                ) {
+                    self.guarded_test(&statement.expression);
+                }
+            }
             _ => {}
         }
     }
@@ -841,9 +928,15 @@ pub struct Routes {
     /// module object escapes, [`Premises::ALL`]).
     pub hook: Premises,
     /// The specifiers the module loads at run time, in source order: imports and re-exports
-    /// not erased as types, `import("x")`, `require("x")`, `import x = require("x")`.
+    /// not erased as types, `import("x")`, `require("x")`, `import x = require("x")`; and
+    /// [`COMPUTED_LOAD`] for each load no literal names (`import(x)`, `import.meta.glob(…)`,
+    /// `require(x)`), which a host following the program cannot follow.
     pub loads: Vec<String>,
 }
+
+/// The load [`Routes::loads`] lists for a module no literal names (review 9 of lane B, 6: a
+/// host proving a program's modules whole needs to know it may load more).
+pub const COMPUTED_LOAD: &str = "\0computed";
 
 /// [`Routes`] of a module. Linear in the module.
 pub fn routes(program: &Program<'_>, scoping: &Scoping, text: &str) -> Routes {
@@ -882,6 +975,11 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
     impl<'a> Visit<'a> for Both<'_, '_, '_> {
         fn visit_import_declaration(&mut self, _: &ImportDeclaration<'a>) {}
 
+        fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+            self.walk.exported_declaration(export);
+            walk::walk_export_declaration(self, export);
+        }
+
         fn visit_export_from_declaration(&mut self, export: &ExportFromDeclaration<'a>) {
             self.walk.visit_export_from_declaration(export);
             if !export.export_kind.is_type() {
@@ -910,6 +1008,8 @@ fn routes_walk<'a>(walk: &mut Reach<'_>, loads: &mut Loads<'_>, program: &Progra
                 } else {
                     self.loads.load(specifier);
                 }
+            } else {
+                self.loads.loads.push(COMPUTED_LOAD.to_owned());
             }
             walk::walk_import_expression(self, import);
         }
@@ -991,15 +1091,29 @@ impl Loads<'_> {
             .is_some_and(|reference| self.scoping.get_reference(reference).symbol_id().is_none())
     }
 
-    /// A call of a global `require` with a literal: a load.
+    /// A call of a global `require` with a literal: a load; with anything else, or
+    /// `import.meta.glob(…)`: a load no literal names ([`COMPUTED_LOAD`]).
     fn call(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>]) {
         if let Expression::Identifier(callee) = callee.without_parentheses()
             && callee.name == "require"
             && self.global(callee)
-            && let [argument] = arguments
-            && let Some(specifier) = argument.as_expression().and_then(literal)
         {
-            self.load(specifier);
+            match arguments {
+                [argument] => match argument.as_expression().and_then(literal) {
+                    Some(specifier) => self.load(specifier),
+                    None => self.loads.push(COMPUTED_LOAD.to_owned()),
+                },
+                _ => self.loads.push(COMPUTED_LOAD.to_owned()),
+            }
+        }
+        if let Expression::StaticMemberExpression(member) = callee.without_parentheses()
+            && matches!(
+                member.object.without_parentheses(),
+                Expression::ImportMeta(_)
+            )
+            && member.property.name.starts_with("glob")
+        {
+            self.loads.push(COMPUTED_LOAD.to_owned());
         }
     }
 }
@@ -1308,6 +1422,92 @@ mod tests {
             Some(Premises::ALL)
         );
         assert_eq!(Premises::from_bits(8), None);
+    }
+
+    /// Review 9 of lane B, 4 and 5: the invariant of the scan. A binding of Solid's `OBSERVE`,
+    /// `DEV` or `sharedConfig`, or a Solid namespace, in every form a module may obtain it (a
+    /// static import, an awaited `import()` destructured or bound), stays contained only where
+    /// every reference is a direct test or a read the allow-list names; every other shape it
+    /// may reach the hook through escapes ([`Premises::ALL`]), as `main` would have no proof.
+    #[test]
+    fn unrecognised_shapes_escape_review9() {
+        let forms = [
+            (r#"import { OBSERVE } from "solid-js";"#, "OBSERVE"),
+            (
+                r#"const { OBSERVE } = await import("solid-js");"#,
+                "OBSERVE",
+            ),
+            (r#"const { OBSERVE: X } = await import("solid-js");"#, "X"),
+            (r#"import { DEV } from "solid-js";"#, "DEV"),
+            (r#"const { DEV } = await import("solid-js");"#, "DEV"),
+            (
+                r#"import { sharedConfig } from "solid-js";"#,
+                "sharedConfig",
+            ),
+        ];
+        let escapes = [
+            "const o = {X} ?? null; o.x;",
+            "const o = {X} || null; o.x;",
+            "const o = cond && {X}; o.x;",
+            "const o = cond ? {X} : null;",
+            "let o; o = {X};",
+            "f({X});",
+            "export default {X};",
+            "export {{ {X} }};",
+            "function g() {{ return {X}; }}",
+            "const a = [...{X}];",
+            "const a = {{ ...{X} }};",
+            "const a = [{X}];",
+            "window.hook = {X};",
+            "({X} ?? null)?.diagnostics.subscribe(f);",
+            "({X} || {{}}).diagnostics;",
+        ];
+        for (import, name) in forms {
+            for shape in escapes {
+                let code = format!(
+                    "{import}
+{}",
+                    shape.replace("{X}", name)
+                );
+                // `{{`/`}}` in a shape are its literal braces.
+                let code = code.replace("{{", "{").replace("}}", "}");
+                assert_eq!(read(&code).hook, Premises::ALL, "{code}");
+            }
+        }
+        // Exported where it is obtained: any importer may use it.
+        for code in [
+            r#"export const { OBSERVE: telemetry } = await import("solid-js");"#,
+            r#"export const { OBSERVE } = await import("solid-js");"#,
+            r#"export const solid = await import("solid-js");"#,
+            r#"export const { DEV } = await import("solid-js");"#,
+            r#"export let { sharedConfig: s } = await import("solid-js");"#,
+        ] {
+            assert_eq!(read(code).hook, Premises::ALL, "{code}");
+        }
+        // Contained: direct tests, the discarded value of a logical expression, `&&`'s left
+        // operand, and the reads the allow-list names.
+        for (import, name) in forms {
+            for shape in [
+                "if ({X}) log();",
+                "while (!{X}) break;",
+                "for (; {X} && x; ) break;",
+                "typeof {X};",
+                "const t = typeof {X};",
+                "const b = !{X};",
+                "{X} && log();",
+                "{X} ?? log();",
+                "if ({X} ?? x) log();",
+                "const n = {X} && 1;",
+                "const v = {X} ? 1 : 2;",
+            ] {
+                let code = format!(
+                    "{import}
+{}",
+                    shape.replace("{X}", name)
+                );
+                assert_eq!(read(&code).hook, Premises::NONE, "{code}");
+            }
+        }
     }
 
     #[test]

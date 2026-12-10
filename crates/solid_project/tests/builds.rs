@@ -2794,7 +2794,15 @@ fn a_vite_config_that_writes_process_env_is_not_read() {
 /// Review 3 of lane B, B6 (`Builds::owned`): the components every invocation in the program
 /// runs through `createComponent` where nothing of a cleanup can run, reached from a root. Each
 /// owned component's first words, by module.
-fn owned(files: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
+/// Components by module and first words.
+type Components = Vec<(String, String)>;
+
+fn owned(files: &[(&'static str, &'static str)]) -> Components {
+    owned_and_refuted(files).0
+}
+
+/// [`owned`], and the components the walk refutes (`Builds::owned`'s no, review 9 of lane B).
+fn owned_and_refuted(files: &[(&'static str, &'static str)]) -> (Components, Components) {
     // A Vite app whose page loads `src/main.jsx`: the client build's modules hold the roots.
     let mut all: Vec<(&str, &str)> = files.to_vec();
     all.push((
@@ -2812,16 +2820,21 @@ fn owned(files: &[(&'static str, &'static str)]) -> Vec<(String, String)> {
         ],
     );
     let builds = project.builds();
-    let mut out = Vec::new();
+    let mut out = (Vec::new(), Vec::new());
     for (path, _) in files {
         let file = id(&project, path);
         let text = project.text(file).unwrap();
-        for span in builds.owned_in(file) {
-            let words: String = text[span.start as usize..span.end as usize]
-                .chars()
-                .take_while(|c| *c != '(' && *c != '{')
-                .collect();
-            out.push(((*path).to_owned(), words.trim().to_owned()));
+        for (spans, list) in [
+            (builds.owned_in(file), &mut out.0),
+            (builds.refuted_in(file), &mut out.1),
+        ] {
+            for span in spans {
+                let words: String = text[span.start as usize..span.end as usize]
+                    .chars()
+                    .take_while(|c| *c != '(' && *c != '{')
+                    .collect();
+                list.push(((*path).to_owned(), words.trim().to_owned()));
+            }
         }
     }
     out
@@ -3563,9 +3576,6 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
         "Promise.resolve(1).then(() => boot());",
         "Promise.resolve('x').then(boot);",
         "Promise.resolve(null).then(boot);",
-        "fetch('/x').then(boot);",
-        "Promise.resolve(window.p).then(boot);",
-        "const Promise = { resolve: () => ({ then: (f) => f() }) };\nPromise.resolve().then(boot);",
         "(() => { setTimeout(boot); })();",
         // Registered in a cleanup, or past an `await` in a component's setup: run later, from
         // the event loop or a microtask.
@@ -3589,6 +3599,53 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
             "{main}"
         );
     }
+    // Review 9 of lane B, 1–3 and 7: what may not run, or may run at once, is unknown (neither
+    // owned nor refuted: `main`'s answer), as the walk's invariant reads it. `.then` on a
+    // receiver not proven fulfilled (review 8's spellings included), its second argument, a
+    // timer the module may clear, an async function's code past a conditional `await`, an
+    // event handler attribute, a function passed or exported.
+    let unknown = |main: &'static str| {
+        let (owned, refuted) = owned_and_refuted(&[c, ("/app/src/main.jsx", main_of(main))]);
+        (only_c(owned), only_c(refuted))
+    };
+    for main in [
+        "fetch('/x').then(boot);",
+        "Promise.resolve(window.p).then(boot);",
+        "const Promise = { resolve: () => ({ then: (f) => f() }) };\nPromise.resolve().then(boot);",
+        "Promise.reject(new Error('offline')).then(boot, () => console.log('rejected'));",
+        "Promise.reject(new Error('offline')).then(undefined, boot);",
+        "Promise.resolve().then(undefined, boot);",
+        "Promise.resolve({ then(f) { f(); } }).then(boot);",
+        "const timer = setTimeout(boot);\nclearTimeout(timer);",
+        "let timer = setInterval(() => { clearInterval(timer); boot(); }, 0);",
+        "const frame = requestAnimationFrame(boot);\ncancelAnimationFrame(frame);",
+        "const timer = window.setTimeout(boot);\nwindow.clearTimeout(timer);",
+        "(async () => { if (window.x) await 0; boot(); })();",
+        "(async () => { for (const x of [1, 2]) { boot(); await x; } })();",
+        "(async () => { await using r = null; boot(); })();",
+        "render(() => <button onClick={() => boot()}>Open</button>, document.getElementById('root'));",
+        "render(() => <button onClick={boot}>Open</button>, document.getElementById('root'));",
+        "Promise.resolve().catch(boot);",
+        "Promise.resolve().finally(boot);",
+        "register(boot);",
+        "export { boot };",
+    ] {
+        assert_eq!(unknown(main), (none.clone(), none.clone()), "{main}");
+    }
+    for main in [
+        // Certain: a timer the module never clears, a microtask, a fulfilled promise, code
+        // after an `await` statement, code before the first `await` where the call is.
+        "setInterval(boot, 1000);",
+        "queueMicrotask(boot);",
+        "requestAnimationFrame(() => boot());",
+        "Promise.resolve(0).then(boot);",
+        "Promise.resolve(undefined).then(boot);",
+        "(async () => { const x = await 0; boot(); })();",
+        "(async function () { await 0; boot(); })();",
+        "(async () => { boot(); await 0; })();",
+    ] {
+        assert_eq!(unknown(main), (owned_c.clone(), none.clone()), "{main}");
+    }
     for main in [
         // F3's limits: a generator's call runs nothing; an IIFE never reached, or called in a
         // cleanup (it runs there, where the guard stands down); a registration never reached.
@@ -3601,6 +3658,145 @@ function boot() {{ render(() => <C />, document.getElementById('root')); }}
             only_c(owned(&[c, ("/app/src/main.jsx", main_of(main))])),
             none,
             "{main}"
+        );
+    }
+}
+
+/// Review 9 of lane B: the owned walk is monotone over `main` (the invariant in
+/// `builds/owned.rs`). `Builds::owned` answers no only from its refutation allow-list (every
+/// invocation in an `onCleanup` callback, in a native element's `ref` callback, or a plain call
+/// at the module's top level: twins `rendered in a cleanup`, `rendered in a ref callback`,
+/// `called in a ref callback` and `ownerless call` of `solid_equiv`'s `exported_components`),
+/// yes only from its owned allow-list, and unknown, `main`'s answer, for every other shape:
+/// here each refuted shape's near miss.
+#[test]
+fn owned_components_review9_refutations() {
+    let c = (
+        "/app/src/c.jsx",
+        "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); return <p>{v()}</p>; }",
+    );
+    let main_of = |main: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "// @ts-nocheck
+import {{ render }} from '@solidjs/web';
+import {{ createRoot, onCleanup, runWithOwner, getOwner }} from 'solid-js';
+import {{ C }} from './c.jsx';
+{main}"
+            )
+            .into_boxed_str(),
+        )
+    };
+    let c_only = vec![("/app/src/c.jsx".to_owned(), "function C".to_owned())];
+    let none: Vec<(String, String)> = Vec::new();
+    let answer = |main: &'static str| {
+        let (owned, refuted) = owned_and_refuted(&[c, ("/app/src/main.jsx", main_of(main))]);
+        let keep = |mut list: Vec<(String, String)>| {
+            list.retain(|(path, _)| path == "/app/src/c.jsx");
+            list
+        };
+        (keep(owned), keep(refuted))
+    };
+    // Refuted.
+    for main in [
+        "C({});",
+        "const dispose = createRoot((d) => { onCleanup(() => { render(() => <C />, document.body); }); return d; });\ndispose();",
+        "createRoot(() => { onCleanup(() => C({})); });",
+        "createRoot(() => { onCleanup(() => { (() => C({}))(); }); });",
+        "createRoot(() => { onCleanup(() => { void (async () => { render(() => <C />, document.body); await 0; })(); }); });",
+        "render(() => { const o = getOwner(); return <div ref={(node) => runWithOwner(o, () => { render(() => <C />, node); })} />; }, document.body);",
+        "render(() => <div ref={() => C({})} />, document.body);",
+        "if (false) C({});",
+        "C({});\nif (false) render(() => <C />, document.body);",
+    ] {
+        assert_eq!(answer(main), (none.clone(), c_only.clone()), "{main}");
+    }
+    // Owned: a microtask after the cleanup, past an `await`.
+    let main = "createRoot(() => { onCleanup(() => { void (async () => { await 0; render(() => <C />, document.body); })(); }); });";
+    assert_eq!(answer(main), (c_only.clone(), none.clone()), "{main}");
+    // Unknown: each refuted shape's near miss.
+    for main in [
+        // A plain call in a function, a JSX child, a root, a handler.
+        "function boot() { C({}); }\nboot();",
+        "render(() => <div>{C({})}</div>, document.body);",
+        "render(() => C({}), document.body);",
+        "render(() => <button onClick={() => C({})} />, document.body);",
+        // A cleanup's function not written in place, a cleanup of another name, a timer or
+        // promise registered in a cleanup (later, not in it), a component's `ref`.
+        "const f = () => render(() => <C />, document.body);\ncreateRoot(() => { onCleanup(f); });",
+        "const onCleanup2 = (f) => f();\ncreateRoot(() => { onCleanup2(() => render(() => <C />, document.body)); });",
+        "createRoot(() => { onCleanup(() => { (async () => { if (window.x) await 0; render(() => <C />, document.body); })(); }); });",
+        "createRoot(() => { onCleanup(() => setTimeout(() => { clearTimeout(0); C({}); })); });",
+        "render(() => <C ref={() => C({})} />, document.body);",
+        // Refuted once, rendered otherwise.
+        "C({});\nfunction boot() { C({}); }\nwindow.boot = boot;",
+        "C({});\nexport const D = C;",
+    ] {
+        assert_eq!(answer(main), (none.clone(), none.clone()), "{main}");
+    }
+    // A test's program may render it owned: never refuted where a test module imports it.
+    let (owned, refuted) = owned_and_refuted(&[
+        c,
+        ("/app/src/main.jsx", main_of("C({});")),
+        (
+            "/app/src/c.test.jsx",
+            "// @ts-nocheck\nimport { render } from '@solidjs/web';\nimport { C } from './c.jsx';\nrender(() => <C />, document.body);",
+        ),
+    ]);
+    assert!(
+        owned.is_empty() && refuted.is_empty(),
+        "{owned:?} {refuted:?}"
+    );
+}
+
+/// Review 9 of lane B: a published package's component (its `package.json` declares `exports`,
+/// `main`, `module`, `browser` or `bin`) may be rendered owned by a consumer outside the
+/// project: never refuted, whatever the project's own code does with it.
+#[test]
+fn owned_refutes_nothing_a_package_publishes_review9() {
+    let c = "// @ts-nocheck
+import { createSignal } from 'solid-js';
+const [v, set] = createSignal(0);
+export function C() { set(1); return <p>{v()}</p>; }";
+    for (package, refuted) in [
+        (SPA_PACKAGE, true),
+        (
+            r#"{ "name": "ui", "exports": "./src/c.jsx", "scripts": { "dev": "vite" }, "dependencies": { "solid-js": "2.0.4" } }"#,
+            false,
+        ),
+        (
+            r#"{ "name": "ui", "main": "./src/c.jsx", "scripts": { "dev": "vite" }, "dependencies": { "solid-js": "2.0.4" } }"#,
+            false,
+        ),
+    ] {
+        let project = load(
+            &[
+                ("/app/src/c.jsx", c),
+                (
+                    "/app/src/main.jsx",
+                    "// @ts-nocheck\nimport { C } from './c.jsx';\nC({});",
+                ),
+                (
+                    "/app/vite.config.js",
+                    "import solid from '@solidjs/vite-plugin';\nexport default { plugins: [solid()] };",
+                ),
+            ],
+            &[
+                ("/app/package.json", package),
+                (
+                    "/app/index.html",
+                    r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+                ),
+            ],
+        );
+        let file = id(&project, "/app/src/c.jsx");
+        assert_eq!(
+            !project.builds().refuted_in(file).is_empty(),
+            refuted,
+            "{package}"
         );
     }
 }

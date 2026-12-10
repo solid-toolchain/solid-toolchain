@@ -209,6 +209,9 @@ pub struct Builds {
     /// program runs as Solid renders them, reached from a root ([`owned`], review 3 of lane B,
     /// B6).
     owned: FxHashSet<(FileId, solid_kernel::Span)>,
+    /// The components every invocation of which runs where Solid's owned-scope guard stands
+    /// down, or with no owner ([`owned`]'s refutation allow-list, review 9 of lane B).
+    refuted: FxHashSet<(FileId, solid_kernel::Span)>,
     /// The paths outside the project's modules the answers were read from (each app's config
     /// names, `package.json`, `index.html`), and the public directories whose files shadow a
     /// page's scripts: a change there may move an answer ([`Builds::reads`]).
@@ -256,8 +259,20 @@ impl Builds {
     /// The owned components `file` declares ([`Builds::owned`]): their function nodes' spans,
     /// in source order.
     pub fn owned_in(&self, file: FileId) -> Vec<solid_kernel::Span> {
-        let mut spans: Vec<solid_kernel::Span> = self
-            .owned
+        Self::spans_in(&self.owned, file)
+    }
+
+    /// The refuted components `file` declares ([`Builds::owned`]'s no), as
+    /// [`Builds::owned_in`].
+    pub fn refuted_in(&self, file: FileId) -> Vec<solid_kernel::Span> {
+        Self::spans_in(&self.refuted, file)
+    }
+
+    fn spans_in(
+        set: &FxHashSet<(FileId, solid_kernel::Span)>,
+        file: FileId,
+    ) -> Vec<solid_kernel::Span> {
+        let mut spans: Vec<solid_kernel::Span> = set
             .iter()
             .filter(|(owner, _)| *owner == file)
             .map(|(_, span)| *span)
@@ -268,10 +283,15 @@ impl Builds {
 
     /// [`Answer::Yes`] when every invocation in the program of the component `file` declares
     /// at `span` (its function node) is Solid's `createComponent`, owned, and one is reached
-    /// from a root ([`owned`]); [`Answer::Unknown`] otherwise (never no).
+    /// from a root ([`owned`]); [`Answer::No`] when every invocation is from [`owned`]'s
+    /// refutation allow-list (in a cleanup, in a ref callback, a plain call with no owner, or
+    /// none); [`Answer::Unknown`] otherwise, `main`'s answer (review 9 of lane B: see
+    /// [`owned`]'s invariant).
     pub fn owned(&self, file: FileId, span: solid_kernel::Span) -> Answer {
         if self.owned.contains(&(file, span)) {
             Answer::Yes
+        } else if self.refuted.contains(&(file, span)) {
+            Answer::No
         } else {
             Answer::Unknown
         }
@@ -288,6 +308,11 @@ struct Entries {
     /// Every client entry of the page runs after Solid's hydration script defined `_$HY`
     /// (review 6 of lane B, R6-F2: `solid_html::page::RunningScript::hydration`).
     hydrated: bool,
+    /// The app's directory, where its `package.json` publishes nothing (no `exports`, `main`,
+    /// `module`, `browser` or `bin`): its modules have no consumer outside the project, so the
+    /// owned walk may refute a component of theirs (review 9 of lane B). `None`: a package
+    /// others may import.
+    private: Option<String>,
 }
 
 /// The fact for the project: each app's entries ([`apps`]), then a walk per build.
@@ -311,9 +336,23 @@ pub(crate) fn compute<'f, R: Resolver>(
     // The modules every page loading them hydrates (R6-F2: `hydrate` a root there).
     let mut hydrated: FxHashSet<FileId> = FxHashSet::default();
     let mut not_hydrated: FxHashSet<FileId> = FxHashSet::default();
+    // The modules a component of which the owned walk may refute (review 9 of lane B): loaded
+    // by a private app's page, under its directory, and by no published package's.
+    let mut refutable: FxHashSet<FileId> = FxHashSet::default();
+    let mut published: FxHashSet<FileId> = FxHashSet::default();
     for app in apps(graph, &facts, &mut builds) {
         let mut loaded = FxHashSet::default();
         walk.closure(&app.client, Build::Client, &mut loaded);
+        match &app.private {
+            Some(directory) => refutable.extend(loaded.iter().copied().filter(|file| {
+                graph.path(*file).is_some_and(|path| {
+                    path.strip_prefix(directory.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                        && !path.split('/').any(|segment| segment == "node_modules")
+                })
+            })),
+            None => published.extend(loaded.iter().copied()),
+        }
         if app.vite_env {
             vite_env.extend(loaded.iter().copied());
         } else {
@@ -330,7 +369,12 @@ pub(crate) fn compute<'f, R: Resolver>(
     }
     vite_env.retain(|file| !not_vite_env.contains(file));
     hydrated.retain(|file| !not_hydrated.contains(file));
-    let (owned, lazy_loaded) = owned::compute(
+    refutable.retain(|file| !published.contains(file));
+    let owned::Computed {
+        owned,
+        refuted,
+        loaded: lazy_loaded,
+    } = owned::compute(
         graph,
         &facts,
         &mut |file, path, text, vite_env, hydrated| {
@@ -352,8 +396,10 @@ pub(crate) fn compute<'f, R: Resolver>(
         &builds.client,
         &vite_env,
         &hydrated,
+        &refutable,
     );
     builds.owned = owned;
+    builds.refuted = refuted;
     // Review 5 of lane B, R5-F2: a `lazy` wrapper the owned walk proves rendered from a root
     // of the client build loads its module there (`lazy`'s `import()` runs as it renders).
     walk.closure(&lazy_loaded, Build::Client, &mut builds.client);
@@ -722,7 +768,10 @@ fn vite_app<'f, R: Resolver>(
     public_dirs: &mut Vec<String>,
 ) -> Option<Entries> {
     let text = read(graph, facts, config)?;
-    manifest(graph, facts, directory)?;
+    let package = manifest(graph, facts, directory)?;
+    let published = ["exports", "main", "module", "browser", "bin"]
+        .iter()
+        .any(|field| package.get(field).is_some());
     // Vite's root is the directory it runs in: proven this one when the package's scripts run
     // it here, with no other root or config (`Resolver::vite_runs`, read as a shell splits
     // them). A command-line `--ssr` replaces the config's `build.ssr`.
@@ -745,6 +794,7 @@ fn vite_app<'f, R: Resolver>(
         vite_env: compile::compile(config, &text).is_some_and(|compile| {
             compile.render.vite_env == solid_semantic::host::Known::Known(true)
         }),
+        private: (!published).then(|| directory.to_owned()),
         ..Entries::default()
     };
     if let Some(public) = proven.page {

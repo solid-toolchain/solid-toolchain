@@ -86,6 +86,10 @@ pub struct Checks {
     /// The host answers the type questions (a type layer is linked and on):
     /// `solid_semantic::host::Host::answers_types`. `false` by default.
     pub answers_types: bool,
+    /// The project files the page's own program loads (sorted), and the checks they are
+    /// checked under: these, with the page's program fact
+    /// (`crate::instrumentation::PageFact`, review 9 of lane B, 6). `None`: none.
+    pub page: Option<(Vec<String>, Box<Checks>)>,
 }
 
 /// The apps of a workspace whose own Vite config proved Solid's compiles
@@ -131,6 +135,7 @@ impl Default for Checks {
                 })
                 .collect(),
             answers_types: false,
+            page: None,
         }
     }
 }
@@ -168,6 +173,26 @@ impl Checks {
                 }
             }
         }
+        self
+    }
+
+    /// These checks with the files the page's own program loads (`paths`) checked under these
+    /// with `uninstrumented`, that program's fact ([`Checks::render_of`]; review 9 of lane B, 6:
+    /// a hook only another program reaches, a Vitest setup file's, refutes no premise there).
+    /// No path: none.
+    pub fn with_page(
+        mut self,
+        uninstrumented: solid_semantic::host::Uninstrumented,
+        mut paths: Vec<String>,
+    ) -> Self {
+        self.page = None;
+        if paths.is_empty() {
+            return self;
+        }
+        paths.sort();
+        paths.dedup();
+        let page = self.clone().with_uninstrumented(uninstrumented);
+        self.page = Some((paths, Box::new(page)));
         self
     }
 
@@ -246,6 +271,13 @@ impl Checks {
     /// ([`Checks::runner_render`]), or the server-function pass's
     /// ([`Checks::server_functions`]).
     pub fn render_of(&self, path: &str) -> &RenderConfig {
+        if let Some((paths, page)) = &self.page
+            && paths
+                .binary_search_by(|known| known.as_str().cmp(path))
+                .is_ok()
+        {
+            return page.render_of(path);
+        }
         if let Some(workspace) = &self.workspace {
             // A test runner's module: nothing of a workspace's runner is proven.
             if solid_semantic::host::test_module(path) {

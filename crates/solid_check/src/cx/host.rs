@@ -171,30 +171,38 @@ impl<'c> CheckCx<'c, '_> {
         });
     }
 
-    /// Reports `diagnostic` only where the host proves that every invocation of the exported
+    /// Reports `diagnostic` by the host's answer to whether every invocation of the exported
     /// component whose node spans `component` is Solid's, owned, and reached from a render
-    /// ([`crate::types::Ask::Owned`], a gate the project host answers from its module graph,
-    /// never the type layer; review 3 of lane B, B6), and, with `loaded`, that the build loads the
-    /// module ([`crate::types::Ask::Loaded`], for a [`Loads::Asked`] build). `at` as
-    /// [`CheckCx::report_ran_at`]'s. Nothing in server-only code.
+    /// ([`crate::types::Ask::Owned`], three-valued, which the project host answers from its
+    /// module graph, never the type layer; review 3 of lane B, B6), and, with `loaded`, only
+    /// where the build loads the module ([`crate::types::Ask::Loaded`], a gate, for a
+    /// [`Loads::Asked`] build). `strict` (a report `main` does not make): only on a yes; else
+    /// `main`'s report, withdrawn only on a no (review 9 of lane B: an answer the host cannot
+    /// give is `main`'s). `at` as [`CheckCx::report_ran_at`]'s. Nothing in server-only code.
     pub(crate) fn report_where_owned(
         &mut self,
         component: Span,
         diagnostic: Diagnostic,
         loaded: Option<solid_semantic::host::Build>,
         at: Option<Span>,
+        strict: bool,
     ) {
         if self.server_code().holds(diagnostic.span) {
             return;
         }
         let mut questions = vec![crate::types::Question::owned(component)];
         questions.extend(loaded.map(crate::types::Question::loaded));
+        let unknown = if strict {
+            Vec::new()
+        } else {
+            vec![diagnostic.clone()]
+        };
         self.push(crate::Case::Asked {
             questions,
             at,
             yes: vec![diagnostic],
             no: Vec::new(),
-            unknown: Vec::new(),
+            unknown,
         });
     }
 

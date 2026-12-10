@@ -41,6 +41,30 @@
 //!
 //! Owned: reached from a root through tags, each step a component every reference of which is
 //! such a form (none other may be running inside a cleanup when it renders the next).
+//!
+//! # The invariant: monotone over `main` (review 9 of lane B)
+//!
+//! `main` reports a write in every exported component's setup that its client build loads
+//! (ruling RC), whatever renders it. This walk may change that answer only where it recognises
+//! every shape it reads; anything else is unknown, and unknown is `main`'s answer:
+//!
+//! - **Yes** ([`super::Builds::owned`]): owned as above, every step from the allow-list (a
+//!   render form, a root, a call reached at load, a registration that certainly runs later:
+//!   `Promise.resolve(<literal>).then(f)`'s first argument, `queueMicrotask(f)`, a timer the
+//!   module never clears (no `clear*`/`cancel*` named in it), a listener as `main`; an async
+//!   function called in place runs its code before its first `await` where its call is, and
+//!   after an `await` statement of its own body later, unowned). Only a yes adds a report
+//!   `main` lacks.
+//! - **No**: every reference of the component is from the refutation allow-list
+//!   ([`Module::refuting`]): written in place in an `onCleanup` callback or a native element's
+//!   `ref` callback (Solid's guard stands down: `disposalDepth`, `inRefCallback`), reached
+//!   from there only through roots, `runWithOwner` and functions called in place before their
+//!   first `await`; a plain call evaluated at the module's top level (no owner); or where
+//!   nothing evaluates it ([`Position::Never`]). Only a no withdraws a report `main` makes.
+//! - **Unknown** otherwise: a `.then` on any other receiver or its second argument, a timer the
+//!   module may clear, an event handler attribute (`onClick`), a function passed or stored, an
+//!   async function's code past a conditional `await`: `main`'s answer (the rule reports what
+//!   `main` reports, and nothing it does not).
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -161,6 +185,9 @@ pub(super) struct Reading {
     /// How each of [`Reading::uses`] runs its target, in the same order (review 7 of lane B,
     /// FN-3).
     pub runs: Vec<Run>,
+    /// Whether each of [`Reading::uses`] is from the refutation allow-list
+    /// ([`Module::refuting`], or [`Position::Never`]), in the same order (review 9 of lane B).
+    pub refutes: Vec<bool>,
     /// Specifiers whose module is reached some other way than by its names.
     pub opaque: Vec<String>,
     /// The module may load a module no specifier names.
@@ -210,6 +237,34 @@ struct Module<'s, 'a> {
     /// true, `PROD` and `SSR` false in the client's development build, the one whose guard
     /// a report stands on.
     vite_env: bool,
+    /// The module names a way to cancel a timer (`clearTimeout`, `clearInterval`,
+    /// `cancelAnimationFrame`, any `clear*`/`cancel*` read or called): no timer it registers
+    /// certainly runs (review 9 of lane B, 3).
+    cancels: bool,
+    /// Each async function called in place: its own `await`s (review 9 of lane B, 1).
+    awaits: std::cell::RefCell<FxHashMap<NodeId, Option<Awaits>>>,
+}
+
+/// The `await`s of an async function's own body (not of the functions it holds), found once.
+#[derive(Clone, Debug)]
+struct Awaits {
+    /// The first one's start (`u32::MAX`: none).
+    first: u32,
+    /// The index among the body's statements of the first one that is a statement of its own
+    /// (`await x;`, `const y = await x;`): every later statement runs after it, from a
+    /// microtask.
+    certain: Option<usize>,
+}
+
+/// Where in an async function called in place a node runs (review 9 of lane B, 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// Before any `await`, not in a loop: at the call, synchronously.
+    Sync,
+    /// After an `await` statement of the body: later, from a microtask, unowned.
+    Later,
+    /// Either.
+    Unknown,
 }
 
 impl<'a> Module<'_, 'a> {
@@ -358,12 +413,20 @@ impl<'a> Module<'_, 'a> {
                         if generator {
                             return Position::Unowned;
                         }
+                        // An async one runs its code before its first `await` at the call,
+                        // synchronously (review 9 of lane B, 1: `boot()` before `await 0` in
+                        // a cleanup runs in the cleanup); past an `await` statement of its
+                        // body, from a microtask, unowned; anything else may be either.
+                        let part = if asynchronous {
+                            self.async_part(ancestor, start)
+                        } else {
+                            Part::Sync
+                        };
                         return match self.position(call) {
                             Position::Never => Position::Never,
                             _ if !self.call_reached(call, false) => Position::Unowned,
-                            // An async one's code past its first `await` runs from a
-                            // microtask wherever it was called: unowned.
-                            _ if asynchronous => Position::Module,
+                            _ if part == Part::Later => Position::Module,
+                            _ if part == Part::Unknown => Position::Unowned,
                             at => at,
                         };
                     }
@@ -373,10 +436,15 @@ impl<'a> Module<'_, 'a> {
                     // B, FN-3; review 8, a timer registered in a boot function, `main`'s report
                     // kept). A listener dispatched to from a cleanup is review 8's B6, shared
                     // with `main`.
-                    if let Some(registration) = self.registered(ancestor) {
+                    // Review 9 of lane B, 2 and 3: only a registration that certainly runs
+                    // later ([`Module::registered`]) is the event loop's; one that may not run,
+                    // or may run at once, is unknown.
+                    if let Some((registration, certain)) = self.registered(ancestor) {
                         return match self.position(registration) {
                             Position::Never => Position::Never,
-                            _ if self.call_reached(registration, false) => Position::Module,
+                            _ if certain && self.call_reached(registration, false) => {
+                                Position::Module
+                            }
                             _ => Position::Unowned,
                         };
                     }
@@ -516,18 +584,22 @@ impl<'a> Module<'_, 'a> {
     }
 
     /// The registration call whose listener is the node `function` (a function, or a reference
-    /// to one), written in place as that argument, run only from the event loop:
-    /// - a timer (`setTimeout(f)`, `queueMicrotask(f)`, `requestAnimationFrame(f)`, also as a
-    ///   member of `window`, `globalThis` or `self`);
-    /// - `.then(f)` (a promise's reaction: a microtask; review 8 of lane B, F3. `main`
-    ///   reports every exported component's setup, so no chain this finds is a report `main`
-    ///   lacks; a thenable that calls `f` at once runs it where `.then` is called, here the
-    ///   module's top level, unowned too);
-    /// - a listener (`addEventListener(type, f)`, `x.addEventListener(type, f)`). One may run
-    ///   synchronously from a `dispatchEvent` or a `.click()` inside a cleanup, where Solid's
-    ///   guard stands down (review 8 of lane B, B6): a false positive `main` shares (it reports
-    ///   every exported component's setup), left to an issue so that no `main` report is lost.
-    fn registered(&self, function: NodeId) -> Option<NodeId> {
+    /// to one), written in place as that argument, and whether it certainly runs it later,
+    /// from the event loop (review 9 of lane B, 2 and 3: anything else may not run, or may run
+    /// at once, and is unknown):
+    /// - a timer (`setTimeout(f)`, `setInterval(f)`, `requestAnimationFrame(f)`, also as a
+    ///   member of `window`, `globalThis` or `self`): certain only where the module names no
+    ///   way to cancel one ([`Module::cancels`]: `clearTimeout(t)` before it fires runs nothing);
+    ///   `queueMicrotask(f)`: certain;
+    /// - `.then(f, g)` (a promise's reactions): `f` certain only on `Promise.resolve()` of
+    ///   nothing or of a literal (fulfilled, no thenable to call it at once); `f` on any other
+    ///   receiver (rejected, a thenable that calls it where `.then` is called), and `g`, may run;
+    /// - a listener (`addEventListener(type, f)`, `x.addEventListener(type, f)`): certain, as
+    ///   `main` reads it. One may run synchronously from a `dispatchEvent` or a `.click()` inside
+    ///   a cleanup, where Solid's guard stands down (review 8 of lane B, B6): a false positive
+    ///   `main` shares (it reports every exported component's setup), left to an issue so that
+    ///   no `main` report is lost.
+    fn registered(&self, function: NodeId) -> Option<(NodeId, bool)> {
         let parent = self.nodes.parent_id(function);
         let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
             return None;
@@ -542,6 +614,7 @@ impl<'a> Module<'_, 'a> {
                 Expression::Identifier(object)
                     if global(object) && names.contains(&object.name.as_str()))
         };
+        let mut receiver = None;
         let name = match call.callee.without_parentheses() {
             Expression::Identifier(callee) if global(callee) => callee.name.as_str(),
             // `x.addEventListener(…)` on any target, for any event (as `main`: review 8's B6,
@@ -553,7 +626,10 @@ impl<'a> Module<'_, 'a> {
             {
                 "addEventListener"
             }
-            Expression::StaticMemberExpression(member) if member.property.name == "then" => "then",
+            Expression::StaticMemberExpression(member) if member.property.name == "then" => {
+                receiver = Some(&member.object);
+                "then"
+            }
             Expression::StaticMemberExpression(member)
                 if global_object(&member.object, &["window", "globalThis", "self"]) =>
             {
@@ -561,13 +637,133 @@ impl<'a> Module<'_, 'a> {
             }
             _ => return None,
         };
-        let index = match name {
-            "addEventListener" => 1,
-            "setTimeout" | "queueMicrotask" | "requestAnimationFrame" | "then" => 0,
+        let (index, certain) = match name {
+            "addEventListener" => (1, true),
+            "queueMicrotask" => (0, true),
+            "setTimeout" | "setInterval" | "requestAnimationFrame" => (0, !self.cancels),
+            "then" => {
+                let argument = call
+                    .arguments
+                    .iter()
+                    .position(|argument| {
+                        argument.as_expression().is_some_and(|argument| {
+                            argument.without_parentheses().span() == self.span(function)
+                        })
+                    })
+                    .filter(|&index| index < 2)?;
+                let fulfilled = receiver.is_some_and(|receiver| self.fulfilled(receiver));
+                (argument, argument == 0 && fulfilled)
+            }
             _ => return None,
         };
         let argument = call.arguments.get(index)?.as_expression()?;
-        (argument.without_parentheses().span() == self.span(function)).then_some(parent)
+        (argument.without_parentheses().span() == self.span(function)).then_some((parent, certain))
+    }
+
+    /// Whether `expression` is a promise certainly fulfilled with no thenable: the global
+    /// `Promise.resolve()` of nothing or of a primitive literal (review 9 of lane B, 2).
+    fn fulfilled(&self, expression: &Expression<'_>) -> bool {
+        let Expression::CallExpression(call) = expression.without_parentheses() else {
+            return false;
+        };
+        let Expression::StaticMemberExpression(member) = call.callee.without_parentheses() else {
+            return false;
+        };
+        let promise = matches!(member.object.without_parentheses(),
+        Expression::Identifier(object)
+            if object.name == "Promise"
+                && object.reference_id.get().is_some_and(|reference| {
+                    self.scoping.get_reference(reference).symbol_id().is_none()
+                }));
+        if !promise || member.property.name != "resolve" || call.arguments.len() > 1 {
+            return false;
+        }
+        call.arguments.first().is_none_or(|argument| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| match argument.without_parentheses() {
+                    Expression::NumericLiteral(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+                    | Expression::BigIntLiteral(_) => true,
+                    Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+                    Expression::Identifier(identifier) => {
+                        identifier.name == "undefined"
+                            && identifier.reference_id.get().is_some_and(|reference| {
+                                self.scoping.get_reference(reference).symbol_id().is_none()
+                            })
+                    }
+                    _ => false,
+                })
+        })
+    }
+
+    /// Where the node `start` runs in the async function `function` called in place
+    /// ([`Part`]): before its first `await` and in no loop, at the call; after an `await`
+    /// statement of the body's own (`await x;`, `const y = await x;`), from a microtask.
+    fn async_part(&self, function: NodeId, start: NodeId) -> Part {
+        let statements: &[Statement<'a>] = match self.nodes.kind(function) {
+            AstKind::Function(function) => match function.body.as_deref() {
+                Some(body) => &body.statements,
+                None => return Part::Unknown,
+            },
+            AstKind::ArrowFunctionExpression(arrow) => match &arrow.body {
+                oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) => &body.statements,
+                _ => &[],
+            },
+            _ => return Part::Unknown,
+        };
+        let awaits = self
+            .awaits
+            .borrow_mut()
+            .entry(function)
+            .or_insert_with(|| match self.nodes.kind(function) {
+                AstKind::Function(function) => function.body.as_deref().and_then(|body| {
+                    own_awaits(&body.statements, |find| {
+                        oxc_ast_visit::Visit::visit_function_body(find, body)
+                    })
+                }),
+                AstKind::ArrowFunctionExpression(arrow) => own_awaits(statements, |find| {
+                    oxc_ast_visit::Visit::visit_arrow_function_body(find, &arrow.body)
+                }),
+                _ => None,
+            })
+            .clone();
+        let Some(awaits) = awaits else {
+            return Part::Unknown;
+        };
+        let at = self.span(start);
+        // The body's statement holding `start`, and whether a loop of the body holds it.
+        let mut statement = None;
+        let mut looped = false;
+        let mut previous = start;
+        for ancestor in self.nodes.ancestor_ids(start) {
+            if ancestor == function {
+                break;
+            }
+            match self.nodes.kind(ancestor) {
+                AstKind::ForStatement(_)
+                | AstKind::ForInStatement(_)
+                | AstKind::ForOfStatement(_)
+                | AstKind::WhileStatement(_)
+                | AstKind::DoWhileStatement(_) => looped = true,
+                AstKind::FunctionBody(_) => {
+                    statement = statements
+                        .iter()
+                        .position(|item| item.span() == self.span(previous));
+                }
+                _ => {}
+            }
+            previous = ancestor;
+        }
+        if at.end <= awaits.first && !looped {
+            return Part::Sync;
+        }
+        match (statement, awaits.certain) {
+            (Some(statement), Some(certain)) if statement > certain => Part::Later,
+            _ => Part::Unknown,
+        }
     }
 
     /// How the reference at `node` of a module function runs it ([`Run`]), where it is no
@@ -589,11 +785,15 @@ impl<'a> Module<'_, 'a> {
         } else {
             // Registered: run later from the event loop, unowned, wherever the registration
             // runs (as in [`Self::position`]).
+            // Review 9 of lane B, 2 and 3: a timer the module may clear runs from the event
+            // loop or not at all (never in a cleanup); a `.then` reaction that may not be
+            // the event loop's may run where `.then` is called.
             return match self.registered(node) {
-                Some(registration) => match self.position(registration) {
+                Some((registration, certain)) => match self.position(registration) {
                     Position::Never => Run::Safe,
-                    _ if self.call_reached(registration, false) => Run::Load,
-                    _ => Run::Safe,
+                    _ if certain && self.call_reached(registration, false) => Run::Load,
+                    _ if certain || !self.then_call(registration) => Run::Safe,
+                    _ => Run::Unsafe,
                 },
                 None => Run::Unsafe,
             };
@@ -605,6 +805,121 @@ impl<'a> Module<'_, 'a> {
             Position::Node(index) | Position::RootIn(index) => Run::Within(index),
             Position::Unowned => Run::Unsafe,
         }
+    }
+
+    /// Whether the call `call` is a `.then(…)`.
+    fn then_call(&self, call: NodeId) -> bool {
+        matches!(self.nodes.kind(call), AstKind::CallExpression(call)
+            if matches!(call.callee.without_parentheses(),
+                Expression::StaticMemberExpression(member) if member.property.name == "then"))
+    }
+
+    /// The refutation allow-list (see the module documentation, "The invariant"): whether the
+    /// node `start` (a render form, a root's call, or a plain call when `plain`) certainly runs
+    /// where Solid's owned-scope guard stands down, or with no owner:
+    ///
+    /// - written in place in an `onCleanup` callback (`solid-js`: `disposalDepth`), or a native
+    ///   element's `ref` callback (`inRefCallback`; a root there never runs its code), reached
+    ///   from there only through roots' callbacks (`render`, `createRoot`, `hydrate`),
+    ///   `runWithOwner`'s callback and functions called in place (an async one before its
+    ///   first `await`): each runs synchronously, where the cleanup or the ref callback is
+    ///   still running (twins `rendered in a cleanup`, `rendered in a ref callback`, `called
+    ///   in a ref callback` of `solid_equiv`'s `exported_components`);
+    /// - a plain call evaluated at the module's own top level, crossing no function, root or
+    ///   JSX: no owner (twin `ownerless call`).
+    ///
+    /// Anything else (a JSX element or attribute crossed, a class, any other function) is no
+    /// refutation.
+    fn refuting(&self, start: NodeId, plain: bool) -> bool {
+        let mut owner = false;
+        for ancestor in self.nodes.ancestor_ids(start) {
+            solid_kernel::work::tick();
+            match self.nodes.kind(ancestor) {
+                AstKind::JSXElement(_)
+                | AstKind::JSXFragment(_)
+                | AstKind::JSXExpressionContainer(_)
+                | AstKind::JSXAttribute(_)
+                | AstKind::JSXOpeningElement(_)
+                | AstKind::JSXSpreadAttribute(_)
+                | AstKind::Class(_)
+                | AstKind::MethodDefinition(_)
+                | AstKind::PropertyDefinition(_)
+                | AstKind::StaticBlock(_) => return false,
+                AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
+                    if self.cleanup_callback(ancestor) || self.ref_callback(ancestor) {
+                        return true;
+                    }
+                    if self.callback_calls.contains_key(&ancestor) || self.owner_callback(ancestor)
+                    {
+                        owner = true;
+                        continue;
+                    }
+                    if self.invoked(ancestor).is_some() {
+                        let (generator, asynchronous) = match self.nodes.kind(ancestor) {
+                            AstKind::Function(function) => (function.generator, function.r#async),
+                            AstKind::ArrowFunctionExpression(arrow) => (false, arrow.r#async),
+                            _ => (true, true),
+                        };
+                        if !generator
+                            && (!asynchronous || self.async_part(ancestor, start) == Part::Sync)
+                        {
+                            continue;
+                        }
+                    }
+                    return false;
+                }
+                AstKind::Program(_) => return plain && !owner,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether the function `function` is written in place as the callback of `onCleanup`
+    /// (`solid-js`).
+    fn cleanup_callback(&self, function: NodeId) -> bool {
+        self.argument_of(function, "onCleanup", 0)
+    }
+
+    /// Whether the function `function` is written in place as `runWithOwner`'s callback
+    /// (`solid-js`): it runs at once.
+    fn owner_callback(&self, function: NodeId) -> bool {
+        self.argument_of(function, "runWithOwner", 1)
+    }
+
+    /// Whether the function `function` is written in place as argument `index` of a call of
+    /// `solid-js`'s `name`.
+    fn argument_of(&self, function: NodeId, name: &str, index: usize) -> bool {
+        let parent = self.nodes.parent_id(function);
+        let AstKind::CallExpression(call) = self.nodes.kind(parent) else {
+            return false;
+        };
+        self.calls(call, &["solid-js"], name)
+            && call
+                .arguments
+                .get(index)
+                .and_then(Argument::as_expression)
+                .is_some_and(|argument| argument.span() == self.span(function))
+    }
+
+    /// Whether the function `function` is written in place as a native element's `ref`
+    /// attribute (`<div ref={(node) => …} />`): Solid calls it in `runRefCallback`.
+    fn ref_callback(&self, function: NodeId) -> bool {
+        let container = self.nodes.parent_id(function);
+        let AstKind::JSXExpressionContainer(_) = self.nodes.kind(container) else {
+            return false;
+        };
+        let attribute = self.nodes.parent_id(container);
+        let AstKind::JSXAttribute(attribute_node) = self.nodes.kind(attribute) else {
+            return false;
+        };
+        let JSXAttributeName::Identifier(name) = &attribute_node.name else {
+            return false;
+        };
+        let AstKind::JSXOpeningElement(opening) = self.nodes.parent_kind(attribute) else {
+            return false;
+        };
+        name.name == "ref" && matches!(opening.name, JSXElementName::Identifier(_))
     }
 
     /// The root call whose code the reference at `node` is (review 6 of lane B, R6-F1:
@@ -1179,6 +1494,68 @@ impl<'a> Module<'_, 'a> {
 
 use oxc_span::GetSpan;
 
+/// Finds the `await`s of a function's own code ([`own_awaits`]).
+struct Find {
+    first: u32,
+    deferred: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for Find {
+    fn visit_await_expression(&mut self, expression: &oxc_ast::ast::AwaitExpression<'a>) {
+        self.first = self.first.min(expression.span.start);
+        oxc_ast_visit::walk::walk_await_expression(self, expression);
+    }
+    fn visit_for_of_statement(&mut self, statement: &oxc_ast::ast::ForOfStatement<'a>) {
+        if statement.r#await {
+            self.first = self.first.min(statement.span.start);
+        }
+        oxc_ast_visit::walk::walk_for_of_statement(self, statement);
+    }
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if declaration.kind == VariableDeclarationKind::AwaitUsing {
+            self.deferred = true;
+        }
+        oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
+    }
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+    }
+    fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {}
+}
+
+/// The `await`s of a function body's own code ([`Awaits`]: `visit` walks the body, its
+/// `statements` the list), the functions it holds not entered; `None` where an `await using`
+/// defers one to the end of its block.
+fn own_awaits<'a>(statements: &[Statement<'a>], visit: impl FnOnce(&mut Find)) -> Option<Awaits> {
+    let mut find = Find {
+        first: u32::MAX,
+        deferred: false,
+    };
+    visit(&mut find);
+    if find.deferred {
+        return None;
+    }
+    let certain = statements.iter().position(|statement| {
+        let awaited = |expression: &Expression<'_>| {
+            matches!(
+                expression.without_parentheses(),
+                Expression::AwaitExpression(_)
+            )
+        };
+        match statement {
+            Statement::ExpressionStatement(statement) => awaited(&statement.expression),
+            Statement::VariableDeclaration(declaration) => declaration
+                .declarations
+                .iter()
+                .any(|declarator| declarator.init.as_ref().is_some_and(awaited)),
+            _ => false,
+        }
+    });
+    Some(Awaits {
+        first: find.first,
+        certain,
+    })
+}
+
 /// The expression an attribute's value holds (`{…}`), if any.
 fn attribute_expression<'b, 'a>(
     value: Option<&'b oxc_ast::ast::JSXAttributeValue<'a>>,
@@ -1587,6 +1964,22 @@ pub(super) fn read_module(
             _ => {}
         }
     }
+    // Review 9 of lane B, 3: a timer may be cancelled wherever the module names a way to
+    // (`clearTimeout(t)`, `window.clearInterval(t)`, `cancelAnimationFrame(r)`, a `clear*` or
+    // `cancel*` of its own): no timer of the module certainly runs.
+    let cancel = |name: &str| {
+        (name.starts_with("clear") || name.starts_with("cancel"))
+            && name.len() > 5
+            && name
+                .trim_start_matches("clear")
+                .trim_start_matches("cancel")
+                .starts_with(|c: char| c.is_ascii_uppercase())
+    };
+    let cancels = nodes.iter().any(|node| match node.kind() {
+        AstKind::IdentifierReference(identifier) => cancel(&identifier.name),
+        AstKind::IdentifierName(name) => cancel(&name.name),
+        _ => false,
+    });
     let mut module = Module {
         scoping,
         nodes,
@@ -1597,6 +1990,8 @@ pub(super) fn read_module(
         callback_calls: FxHashMap::default(),
         first_abrupt: std::cell::RefCell::default(),
         vite_env,
+        cancels,
+        awaits: std::cell::RefCell::default(),
     };
     // Whether the client build reaches each root's call (R6-B5): the semantic layer's chains
     // prove its callee runs (the local component path's execution prefix), or no statement
@@ -1645,6 +2040,7 @@ pub(super) fn read_module(
                     Position::Node(index),
                 ));
                 reading.runs.push(Run::Within(index));
+                reading.refutes.push(false);
             }
             None => reading.opaque_all = true,
         }
@@ -1736,23 +2132,33 @@ fn uses_of(module: &Module<'_, '_>, symbol: SymbolId, target: &Target, reading: 
             AstKind::JSXClosingElement(_) => continue,
             _ => {}
         }
-        let (position, run) = match module.root_argument(node) {
+        let (position, run, refutes) = match module.root_argument(node) {
             Some(call) => {
                 let position = module.root_position(call);
-                (position, run_of(position))
+                (position, run_of(position), module.refuting(call, false))
             }
             None => match module.render_form(node) {
                 Some(form) => {
                     let position = module.position(form);
-                    (position, run_of(position))
+                    (position, run_of(position), module.refuting(form, false))
                 }
                 // A plain call runs a component with its caller's owner, maybe none: unowned
                 // as a component; how it runs the function is [`Run`]'s.
-                None => (Position::Unowned, module.call_run(node)),
+                None => {
+                    let parent = module.nodes.parent_id(node);
+                    let callee = matches!(module.nodes.kind(parent),
+                        AstKind::CallExpression(call)
+                            if call.callee.without_parentheses().span() == module.span(node));
+                    let refutes = callee
+                        && (module.position(parent) == Position::Never
+                            || module.refuting(parent, true));
+                    (Position::Unowned, module.call_run(node), refutes)
+                }
             },
         };
         reading.uses.push((target.clone(), position));
         reading.runs.push(run);
+        reading.refutes.push(refutes || position == Position::Never);
     }
 }
 
@@ -1790,10 +2196,14 @@ fn namespace_uses(
                         let position = module.position(element);
                         reading.uses.push((target, position));
                         reading.runs.push(run_of(position));
+                        reading
+                            .refutes
+                            .push(position == Position::Never || module.refuting(element, false));
                     }
                     _ => {
                         reading.uses.push((target, Position::Unowned));
                         reading.runs.push(Run::Unsafe);
+                        reading.refutes.push(false);
                     }
                 }
             }
@@ -1806,6 +2216,7 @@ fn namespace_uses(
                     Position::Unowned,
                 ));
                 reading.runs.push(Run::Unsafe);
+                reading.refutes.push(false);
             }
             AstKind::ExportSpecifier(_) => reading.opaque.push(specifier.to_owned()),
             _ => reading.opaque.push(specifier.to_owned()),
@@ -1821,6 +2232,7 @@ pub(super) type ReadingOf<'r> =
 /// The project's owned components (see the module documentation): by module and the function
 /// node's span; and the modules a `lazy` wrapper among them loads as it renders (review 5 of
 /// lane B, R5-F2: the client build loads them).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute<'f, R: Resolver>(
     graph: &ModuleGraph<R>,
     facts: &impl Fn(FileId) -> FileFacts<'f>,
@@ -1829,8 +2241,12 @@ pub(super) fn compute<'f, R: Resolver>(
     client: &FxHashSet<FileId>,
     vite_env: &FxHashSet<FileId>,
     hydrated: &FxHashSet<FileId>,
-) -> (FxHashSet<(FileId, Span)>, Vec<FileId>) {
+    refutable: &FxHashSet<FileId>,
+) -> Computed {
     let mut readings: FxHashMap<FileId, std::sync::Arc<Reading>> = FxHashMap::default();
+    // The project files a test runner's module imports (review 9 of lane B): a test's program
+    // may render their components owned, so none of them is refuted.
+    let mut tested: FxHashSet<FileId> = FxHashSet::default();
     // Each module's specifiers: the project file each names, `None` for a package's.
     let mut edges: FxHashMap<FileId, FxHashMap<String, Option<FileId>>> = FxHashMap::default();
     for file in graph.files() {
@@ -1838,9 +2254,15 @@ pub(super) fn compute<'f, R: Resolver>(
         let Some(path) = graph.path(file) else {
             continue;
         };
-        if path.split('/').any(|segment| segment == "node_modules")
-            || solid_semantic::host::test_module(path)
-        {
+        if path.split('/').any(|segment| segment == "node_modules") {
+            continue;
+        }
+        if solid_semantic::host::test_module(path) {
+            for (_, target) in graph.imports(file) {
+                if let GraphTarget::File(next) = target {
+                    tested.insert(next);
+                }
+            }
             continue;
         }
         let Some(reading) = read(graph, facts, path).and_then(|text| {
@@ -1971,6 +2393,9 @@ pub(super) fn compute<'f, R: Resolver>(
             }
         }
     }
+    // The components some module reaches other than by a reference the walk reads: neither
+    // owned nor refuted.
+    let mut unread: FxHashSet<(FileId, usize)> = FxHashSet::default();
     let mut seen: FxHashSet<FileId> = FxHashSet::default();
     while let Some(file) = opaque.pop() {
         if !seen.insert(file) {
@@ -1980,6 +2405,7 @@ pub(super) fn compute<'f, R: Resolver>(
             continue;
         };
         unowned.extend((0..reading.nodes.len()).map(|index| (file, index)));
+        unread.extend((0..reading.nodes.len()).map(|index| (file, index)));
         for export in reading.exports.values() {
             if let Export::From { specifier, .. } = export
                 && let Ok(Some(next)) = target_file(file, specifier)
@@ -2006,8 +2432,13 @@ pub(super) fn compute<'f, R: Resolver>(
     let mut within: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
     let mut called: FxHashMap<(FileId, usize), Vec<(FileId, usize)>> = FxHashMap::default();
     let mut nested_roots: Vec<((FileId, usize), (FileId, usize))> = Vec::new();
+    // Review 9 of lane B: by component, whether every reference read is from the refutation
+    // allow-list ([`Module::refuting`]).
+    let mut refutes: FxHashMap<(FileId, usize), bool> = FxHashMap::default();
     for (&file, reading) in &readings {
-        for ((target, position), run) in reading.uses.iter().zip(&reading.runs) {
+        for (((target, position), run), &refuting) in
+            reading.uses.iter().zip(&reading.runs).zip(&reading.refutes)
+        {
             solid_kernel::work::tick();
             let component = match target {
                 Target::Local(index) => (file, *index),
@@ -2025,6 +2456,7 @@ pub(super) fn compute<'f, R: Resolver>(
                             // Which component it names is not known: every one of the module.
                             if let Some(reading) = readings.get(&next) {
                                 unowned.extend((0..reading.nodes.len()).map(|index| (next, index)));
+                                unread.extend((0..reading.nodes.len()).map(|index| (next, index)));
                                 unsafe_runs
                                     .extend((0..reading.nodes.len()).map(|index| (next, index)));
                             }
@@ -2033,6 +2465,7 @@ pub(super) fn compute<'f, R: Resolver>(
                     }
                 }
             };
+            *refutes.entry(component).or_insert(true) &= refuting;
             match *run {
                 Run::Load => loaded_runs.push(component),
                 Run::Safe => {}
@@ -2107,14 +2540,41 @@ pub(super) fn compute<'f, R: Resolver>(
             target_file(*file, specifier).ok().flatten()
         })
         .collect();
-    let owned = owned
+    let span_of = |(file, index): (FileId, usize)| {
+        let reading = readings.get(&file)?;
+        (!reading.lazy.contains(&index)).then_some((file, *reading.nodes.get(index)?))
+    };
+    // Refuted: every reference read is from the allow-list, none unread, owned by no chain,
+    // no test's program imports the module, and no consumer outside the project may (a
+    // private app's module: `refutable`).
+    let refuted = refutes
         .into_iter()
-        .filter_map(|(file, index)| {
-            let reading = readings.get(&file)?;
-            (!reading.lazy.contains(&index)).then_some((file, *reading.nodes.get(index)?))
+        .filter(|&(component, all)| {
+            all && !unread.contains(&component)
+                && !owned.contains(&component)
+                && !tested.contains(&component.0)
+                && refutable.contains(&component.0)
         })
+        .filter_map(|(component, _)| span_of(component))
         .collect();
-    (owned, loaded)
+    let owned = owned.into_iter().filter_map(span_of).collect();
+    Computed {
+        owned,
+        refuted,
+        loaded,
+    }
+}
+
+/// What [`compute`] proves of the project's components (see the module documentation, "The
+/// invariant").
+#[derive(Default)]
+pub(super) struct Computed {
+    /// Owned: by module and function node span.
+    pub owned: FxHashSet<(FileId, Span)>,
+    /// Refuted: every invocation where Solid's guard stands down, or with no owner.
+    pub refuted: FxHashSet<(FileId, Span)>,
+    /// The modules a `lazy` wrapper among the owned loads as it renders.
+    pub loaded: Vec<FileId>,
 }
 
 /// A specifier that names an asset or a virtual module, never a module of the project's
