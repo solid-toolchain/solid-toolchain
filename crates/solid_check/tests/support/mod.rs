@@ -117,7 +117,9 @@ pub fn check_hosted(
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     // The module is the whole program: what code outside an element may write is this
     // module's own (`solid_check::Outside`; with no program read, anything).
-    let program = solid_semantic::program::ProgramScan::bare("/app");
+    // Its page holds `#root`: a `render` into it is a mount point ([`mounted`]).
+    let mut program = solid_semantic::program::ProgramScan::bare("/app");
+    program.page_ids = vec!["root".into()];
     let options = AnalysisOptions {
         built_ins: &built_ins,
         universal,
@@ -372,4 +374,25 @@ pub fn with_uses(source: &str, source_type: SourceType) -> String {
         }
     }
     format!("{source}\nexport const __used = [{}];\n", names.join(", "))
+}
+
+/// `source` with its last JSX binding (`let el = <… />`, `const a = <… />`) rendered into the
+/// page's `#root` instead (`render` of `@solidjs/web`): an element placed in a page, which a
+/// report base (main) never made needs (review 7 B7).
+#[allow(dead_code)]
+pub fn mounted(source: &str) -> String {
+    let at = ["let el = ", "const a = ", "export const a = "]
+        .iter()
+        .filter_map(|binding| source.rfind(binding).map(|at| (at, binding.len())))
+        .max()
+        .expect("a JSX binding");
+    let (head, rest) = source.split_at(at.0);
+    let jsx = rest[at.1..].trim_end().trim_end_matches(';');
+    let (pragma, head) = match head.strip_prefix("// @ts-nocheck\n") {
+        Some(head) => ("// @ts-nocheck\n", head),
+        None => ("", head),
+    };
+    format!(
+        "{pragma}import {{ render }} from \"@solidjs/web\";\n{head}render(() => {jsx}, document.getElementById(\"root\"));\n"
+    )
 }

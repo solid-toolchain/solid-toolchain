@@ -92,6 +92,13 @@ pub trait Check: Sync {
     fn marker_blind(&self) -> bool {
         false
     }
+    /// Whether only part of this check's reports rest on the coverage ([`Needs::COVERAGE`]): it
+    /// still runs where a pragma TypeScript versions may read apart leaves the coverage unknown
+    /// (`solid_semantic::pragmas::ambiguous`), and withholds that part itself
+    /// ([`CheckCx::coverage_ambiguous`]). `false`: the whole check is withheld there.
+    fn coverage_partial(&self) -> bool {
+        false
+    }
     /// Checks the whole module, in a walk of its own.
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let _ = cx;
@@ -407,6 +414,13 @@ pub struct CheckCx<'c, 'a> {
 }
 
 impl<'c, 'a> CheckCx<'c, 'a> {
+    /// Whether the module's pragma is one TypeScript versions may read apart
+    /// (`solid_semantic::pragmas::ambiguous`): its coverage is unknowable, so a
+    /// [`Check::coverage_partial`] check withholds what rests on it.
+    pub fn coverage_ambiguous(&self) -> bool {
+        solid_semantic::pragmas::ambiguous(&self.module.program)
+    }
+
     pub fn source(&self) -> &'a str {
         self.module.source()
     }
@@ -784,6 +798,7 @@ pub fn prime_writers_outside(
             out: &mut scratch,
         };
         cx.outside_writers();
+        cx.prime_placed();
     }
 }
 
@@ -821,7 +836,9 @@ pub fn run_typed(
     let rules = if solid_semantic::pragmas::ambiguous(&module.program) {
         kept = rules
             .iter()
-            .filter(|setting| !setting.check.needs().contains(Needs::COVERAGE))
+            .filter(|setting| {
+                !setting.check.needs().contains(Needs::COVERAGE) || setting.check.coverage_partial()
+            })
             .copied()
             .collect();
         &kept[..]

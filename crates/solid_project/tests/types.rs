@@ -76,8 +76,11 @@ impl TypeOracle for Fake {
 
 fn project(files: &[(&str, &str)]) -> Project<RelativeResolver> {
     // The program scan of a root holding nothing but the project's modules.
+    // Its page holds `#root`: a `render` into it is a mount point.
+    let mut program = solid_semantic::program::ProgramScan::bare("/");
+    program.page_ids = vec!["root".into()];
     let checks = Checks {
-        program: Some(solid_semantic::program::ProgramScan::bare("/")),
+        program: Some(program),
         ..Checks::default()
     };
     let mut project = Project::with_checks(RelativeResolver::default(), checks);
@@ -575,12 +578,13 @@ fn no_accessor_as_prop_asks_nothing_about_known_values() {
         ("/p/ids.ts", "export function makeId() { return 'x'; }\n"),
         (
             "/p/view.tsx",
-            "import { makeId } from './ids';
-export function View(props) {
+            "import { makeId } from './ids'; import { render } from '@solidjs/web';
+function View(props) {
   const id = `x-${1}`;
   const f = () => 1;
   return <div data-id={id} data-f={f} data-make={makeId} data-p={props.p} />;
 }
+render(() => <View />, document.getElementById('root'));
 ",
         ),
     ];

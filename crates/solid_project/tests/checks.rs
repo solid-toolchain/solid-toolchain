@@ -38,10 +38,25 @@ impl solid_project::Resolver for NoChecking {
 /// modules: what code outside an element may write is theirs (`solid_check::Outside`; with no
 /// program read, anything).
 fn bare_checks() -> Checks {
+    // Its page holds `#root`: a `render` into it is a mount point ([`mounted`]).
+    let mut program = solid_semantic::program::ProgramScan::bare("/");
+    program.page_ids = vec!["root".into()];
     Checks {
-        program: Some(solid_semantic::program::ProgramScan::bare("/")),
+        program: Some(program),
         ..Checks::default()
     }
+}
+
+/// `source` with its last `let el = <… />;` rendered into the page's `#root` instead (`render`
+/// of `@solidjs/web`): an element placed in a page, which a report base (main) never made
+/// needs (review 7 B7).
+fn mounted(source: &str) -> String {
+    let at = source.rfind("let el = ").expect("a JSX binding");
+    let (head, rest) = source.split_at(at);
+    let jsx = rest["let el = ".len()..].trim_end().trim_end_matches(';');
+    format!(
+        "import {{ render }} from \"@solidjs/web\";\n{head}render(() => {jsx}, document.getElementById(\"root\"));\n"
+    )
 }
 
 fn checked(files: &[(&str, &str)]) -> Project<NoChecking> {
@@ -205,9 +220,9 @@ fn local(project: &Project<NoChecking>, path: &str, rule: &str) -> Vec<String> {
 
 #[test]
 fn reports_a_signal_the_file_declares() {
-    let source = "import { createSignal, createMemo, createStore } from 'solid-js';
+    let source = "import { createSignal, createMemo, createStore } from 'solid-js'; import { render } from '@solidjs/web';
 const [count, setCount] = createSignal(0);
-export const View = (props) => {
+const View = (props) => {
   const doubled = createMemo(() => count() * 2);
   const [store] = createStore({});
   let [later] = createSignal(1);
@@ -227,6 +242,7 @@ export const View = (props) => {
 };
 function Shadow(count) { return <b data-title={count} />; }
 function Comp() { return null; }
+render(() => <View />, document.getElementById('root'));
 ";
     let p = checked(&[("/src/view.tsx", source)]);
     // `data-d={plain}`: a `const` bound to an arrow, written as the value (lane A's function
@@ -1091,6 +1107,8 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
         ),
     ];
     for (source, expected) in invalid {
+        // Placed in a page: a function's report, which base never made, needs it (review 7 B7).
+        let source = &mounted(source);
         let p = checked(&[("/src/a.jsx", source)]);
         let found = local(&p, "/src/a.jsx", "solid/no-accessor-as-prop");
         assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{source}");
@@ -1178,7 +1196,8 @@ fn functions_written_as_attributes() {
             "go",
         ),
     ] {
-        let p = checked(&[("/src/a.jsx", source)]);
+        // Placed in a page (review 7 B7).
+        let p = checked(&[("/src/a.jsx", &mounted(source))]);
         assert_eq!(
             local(&p, "/src/a.jsx", "solid/no-accessor-as-prop"),
             [expected],
@@ -1220,7 +1239,7 @@ fn functions_written_as_attributes() {
         // `setAttribute` throw, and the render stops.
         "const go = () => \"fn\";\nlet el = <div title={go} {...{ \"title \": \"c\" }} />;",
     ] {
-        let p = checked(&[("/src/a.jsx", source)]);
+        let p = checked(&[("/src/a.jsx", &mounted(source))]);
         assert!(
             local(&p, "/src/a.jsx", "solid/no-accessor-as-prop").is_empty(),
             "{source}"
@@ -1231,7 +1250,7 @@ fn functions_written_as_attributes() {
         "const go = () => \"fn\";\nlet kept;\nlet el = <div title={go} ref={kept} />;",
         "const go = () => \"fn\";\nlet kept;\nlet el = <div title={go} ref={(el) => { kept = el; }} />;",
     ] {
-        let p = checked(&[("/src/a.jsx", source)]);
+        let p = checked(&[("/src/a.jsx", &mounted(source))]);
         assert_eq!(
             local(&p, "/src/a.jsx", "solid/no-accessor-as-prop"),
             ["go"],
@@ -2357,9 +2376,10 @@ fn validate_jsx_nesting_in_every_mode_the_project_may_build() {
 /// message had runs of spaces where its lines were joined).
 #[test]
 fn a_function_value_s_message_has_no_runs_of_spaces() {
+    // Placed in a page: a report base never made needs it (review 7 B7).
     let p = checked(&[(
         "/src/a.jsx",
-        "export const V = () => <div title={() => 1} />;\n",
+        "import { render } from \"@solidjs/web\";\nrender(() => <div title={() => 1} />, document.getElementById(\"root\"));\n",
     )]);
     let file = id(&p, "/src/a.jsx");
     let messages: Vec<String> = p

@@ -262,6 +262,12 @@ impl Check for EventHandlers {
             .iter()
             .filter_map(|found| Some((found, finding(&element_cx, found)?)))
             .collect();
+        // A report base (main) never made: only on an element proven placed in a page
+        // (`CheckCx::placed`, review 7 B7), asked only then (one walk of the module).
+        if findings.iter().any(|(_, finding)| finding.placement) {
+            let placed = cx.placed(element.span);
+            findings.retain(|(_, finding)| placed || !finding.placement);
+        }
         // Two renames to one name (in any spelling) would leave the element with the name
         // twice, and a fix-all applies both: the first handler would be dropped (merge gate
         // B2). Neither is offered; both stay reported.
@@ -421,6 +427,8 @@ struct Finding {
     /// A handler name Solid's JSX types declare holding a constant: TypeScript checks it in a
     /// spread's props too.
     declared: bool,
+    /// A report base (main) never made: it needs the element proven placed.
+    placement: bool,
     /// The name a rename would write, whenever one was considered (even if withheld because
     /// the name is already there): two findings meeting on one name offer neither.
     target: Option<String>,
@@ -552,6 +560,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 return None;
             }
             let event = name[2..].to_ascii_lowercase();
+            let mut placement = false;
             let (fixed, advice) = match react_spelling(&event) {
                 Some(ReactSpelling::DoubleClick) => {
                     (Some("onDblClick".to_owned()), "Use `onDblClick`".to_owned())
@@ -572,6 +581,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                     if element.custom || element.elsewhere || !last.kept(at) {
                         return None;
                     }
+                    placement = true;
                     (
                         None,
                         "For a listener, write `on` and an upper-case letter (`onFoo`)".to_owned(),
@@ -607,6 +617,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 message,
                 suggestions,
                 declared: false,
+                placement,
             })
         }
         Binding::Listener { event } => {
@@ -639,6 +650,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                     message,
                     suggestions,
                     declared: events::declared_handler(&event).is_some(),
+                    placement: false,
                 });
             }
             let spelling = react_spelling(&event)?;
@@ -686,6 +698,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 message,
                 suggestions,
                 declared: false,
+                placement: false,
             })
         }
     }

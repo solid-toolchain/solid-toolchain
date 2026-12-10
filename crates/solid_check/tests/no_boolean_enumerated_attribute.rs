@@ -301,9 +301,10 @@ fn code_at_mount_elsewhere_is_not_asked() {
             "autocorrect={false}",
         ),
         // Raw server HTML elsewhere (`MARKUP_RAW`) may keep the element from being built, never
-        // give it another value.
+        // give it another value. Markup that runs no code (no handler, script or frame: review 7
+        // B5; a prop's markup may, and is silent: `markup_a_prop_holds_may_run_code`).
         (
-            "<div><i innerHTML={props.h} /><input spellcheck={false} /></div>",
+            "<div><i innerHTML=\"<b>x</b>\" /><input spellcheck={false} /></div>",
             "spellcheck={false}",
         ),
         (
@@ -1321,7 +1322,7 @@ fn one_client_build_reads_an_entangled_condition_as_data() {
 fn a_ref_d_editing_host_with_its_own_markup() {
     for jsx in [
         "<section><div ref={(el) => (holder.el = el)} contentEditable innerHTML=\"a <b>b</b>\" spellcheck={false} /></section>",
-        "<section><p ref={(el) => (holder.el = el)} innerHTML={props.h} /><input spellcheck={false} /></section>",
+        "<section><p ref={(el) => (holder.el = el)} innerHTML=\"<b>x</b>\" /><input spellcheck={false} /></section>",
     ] {
         let source = format!(
             "import {{ render }} from \"@solidjs/web\";\nconst holder = {{ el: null }};\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n"
@@ -1566,4 +1567,26 @@ fn run_in(scan: &solid_semantic::program::ProgramScan, source: &str) -> Vec<Diag
         &solid_check::Shared::default(),
     )
     .diagnostics
+}
+
+/// Review 7 B5: markup written as an element's content runs its handlers (`<img onerror>`), its
+/// scripts' and frames' code, which the program scan does not read: a prop's markup, or a
+/// literal holding a handler or a frame, leaves code outside unknown, and no report base never
+/// made is made beside it. Markup that runs none keeps the report.
+#[test]
+fn markup_a_prop_holds_may_run_code() {
+    for (markup, count) in [
+        ("{props.h}", 0),
+        ("\"<img src=x onerror=go()>\"", 0),
+        ("\"<iframe srcdoc=x></iframe>\"", 0),
+        ("{`<b>x</b>`}", 1),
+        ("\"<b>x</b>\"", 1),
+    ] {
+        let jsx =
+            format!("<section><p innerHTML={markup} /><input spellcheck={{false}} /></section>");
+        let source = format!(
+            "import {{ render }} from \"@solidjs/web\";\nconst App = (props) => {jsx};\nrender(() => <App {{...JSON.parse(location.hash)}} />, document.getElementById(\"root\"));\n"
+        );
+        assert_eq!(run(&JSX, &source).0.len(), count, "{jsx}");
+    }
 }

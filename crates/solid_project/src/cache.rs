@@ -128,7 +128,21 @@ pub(crate) fn context(checks: Option<&Checks>) -> Xxh3 {
     // the build reads TSRX and on the engine revision it lowers with, neither of which the
     // build's sources (`BUILD_ID`) tell apart from a build with other features.
     field(&mut hasher, solid_frontend::identity().as_bytes());
+    // The program scan's import hashes are per module: each file's key takes its own
+    // ([`Cache::key`]), so one module's new import does not move every other file's key.
     match checks {
+        Some(checks)
+            if checks
+                .program
+                .as_ref()
+                .is_some_and(|scan| !scan.imports.is_empty()) =>
+        {
+            let mut checks = checks.clone();
+            if let Some(scan) = &mut checks.program {
+                scan.imports.clear();
+            }
+            field(&mut hasher, format!("{checks:?}").as_bytes());
+        }
         Some(checks) => field(&mut hasher, format!("{checks:?}").as_bytes()),
         None => field(&mut hasher, b"no checks"),
     }
@@ -798,4 +812,48 @@ pub fn decode_module(
 pub(crate) struct Cache {
     pub store: Arc<dyn Store>,
     pub context: Xxh3,
+    /// The program scan's import hash of each module it read
+    /// ([`solid_semantic::program::ProgramScan::imports`]), sorted by path: what a file's
+    /// results take of the scan beyond the context.
+    imports: Vec<(Box<str>, u64)>,
+}
+
+impl Cache {
+    pub fn new(store: Arc<dyn Store>, checks: Option<&Checks>) -> Cache {
+        let mut cache = Cache {
+            store,
+            context: Xxh3::new(),
+            imports: Vec::new(),
+        };
+        cache.rekey(checks);
+        cache
+    }
+
+    /// Takes the key context of new checks.
+    pub fn rekey(&mut self, checks: Option<&Checks>) {
+        self.context = context(checks);
+        self.imports = checks
+            .and_then(|checks| checks.program.as_ref())
+            .map(|scan| scan.imports.clone())
+            .unwrap_or_default();
+    }
+
+    /// The key of the text with `digest` at `path`: [`key`] under the context, with the scan's
+    /// import hash of the module at `path` (none where the scan did not list it).
+    pub fn key(&self, path: &str, digest: Digest) -> u128 {
+        let own = self
+            .imports
+            .binary_search_by(|(module, _)| (**module).cmp(path))
+            .ok()
+            .map(|at| self.imports[at].1);
+        if self.imports.is_empty() {
+            return key(&self.context, path, digest);
+        }
+        let mut context = self.context.clone();
+        match own {
+            Some(hash) => field(&mut context, &hash.to_le_bytes()),
+            None => field(&mut context, b"unlisted"),
+        }
+        key(&context, path, digest)
+    }
 }

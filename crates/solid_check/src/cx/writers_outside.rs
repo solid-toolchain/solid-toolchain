@@ -65,6 +65,11 @@ impl CheckCx<'_, '_> {
             };
 
             let path = self.options.host.module_path;
+            // The scan's landing of this module's imports is of the specifiers it read: a text
+            // loading others (a host's live text) leaves it unknown (review 7 B4).
+            if !scan.knows_imports(path, self.own_scan().1) {
+                return UNKNOWN.clone();
+            }
             let (own, own_names) = program::walk_scan(&self.module.program, &self.facts.scoping);
             if scan.reaches_dom(path, own) {
                 return UNKNOWN.clone();

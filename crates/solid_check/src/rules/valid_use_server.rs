@@ -195,7 +195,6 @@ fn helpers_from_web(cx: &mut CheckCx<'_, '_>) {
 fn namespace_calls(cx: &CheckCx<'_, '_>) -> Vec<(solid_kernel::Span, String)> {
     use oxc_ast::ast::{CallExpression, Expression, NewExpression, TaggedTemplateExpression};
     use oxc_ast_visit::{Visit, walk};
-    use solid_semantic::host::Build;
     let namespaces: Vec<oxc_syntax::symbol::SymbolId> = cx
         .imports()
         .iter()
@@ -234,10 +233,7 @@ fn namespace_calls(cx: &CheckCx<'_, '_>) -> Vec<(solid_kernel::Span, String)> {
                 return;
             }
             let span = member.property.span;
-            if [Build::Client, Build::Server]
-                .into_iter()
-                .all(|build| self.cx.dead(span, build))
-            {
+            if !self.cx.new_call_may_run(span) {
                 return;
             }
             self.found.push((span, name.to_owned()));
@@ -338,8 +334,16 @@ impl Check for ValidUseServer {
         Needs::JSX | Needs::TYPES | Needs::COVERAGE
     }
 
+    fn coverage_partial(&self) -> bool {
+        // Only the imported helpers rest on the coverage; the directive's reports read the
+        // syntax and the server pass (review 7 B3: base reports them under any pragma).
+        true
+    }
+
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
-        helpers_from_web(cx);
+        if !cx.coverage_ambiguous() {
+            helpers_from_web(cx);
+        }
         // The host's server-function pass (`RenderConfig::server_directive`): nothing when it
         // runs none on the module, or when the host does not say.
         if !matches!(cx.render_config().server_directive.known(), Some(Some(_))) {

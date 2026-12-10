@@ -197,6 +197,90 @@ describe("projectRoot", () => {
     ).toEqual([]);
   });
 
+  // Review 7 B4: what the scan alone knows of the checked module (its imports' landing) is of
+  // the text it read from disk. A live text with an import the disk text lacks, or a root that
+  // cannot be read, leaves code outside unknown: no report base never made.
+  it("a module's live text with an import the scan did not read leaves code outside unknown", async () => {
+    const { dir, titles } = titleProject({ "index.html": titlePage("") });
+    expect(await titles()).toBe(1);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "host-facts-outside-"));
+    layouts.push(outside);
+    const writer = path.join(outside, "writer.js");
+    fs.writeFileSync(
+      writer,
+      'addEventListener("load", () => { document.getElementById("label").title = "Save"; });\n'
+    );
+    const filename = path.join(dir, "src/App.jsx");
+    // The import after the pragma, which must stay first.
+    const live = TITLE_APP.replace(
+      "// @ts-nocheck\n",
+      `// @ts-nocheck\nimport ${JSON.stringify(path.relative(path.dirname(filename), writer))};\n`
+    );
+    const project = compiler.createDevProject(undefined, { projectRoot: dir });
+    await project.transformAsync(live, { generate: "dom", filename, projectRoot: dir }, filename);
+    project.drain();
+    expect((project.diagnostics(filename) ?? []).filter((d) => d.code === ACCESSOR)).toEqual([]);
+  });
+
+  it("a projectRoot that cannot be read leaves the program unknown", async () => {
+    const writer =
+      '<script>addEventListener("load", () => { document.getElementById("label").title = "Save"; });</script>';
+    const { dir } = titleProject({ "index.html": titlePage(writer) });
+    const filename = path.join(dir, "src/App.jsx");
+    const titles = async (root) => {
+      const project = compiler.createDevProject(undefined, { projectRoot: root });
+      await project.transformAsync(TITLE_APP, { generate: "dom", filename, projectRoot: root }, filename);
+      project.drain();
+      return (project.diagnostics(filename) ?? []).filter((d) => d.code === ACCESSOR).length;
+    };
+    // The control: the same app under a readable root with no writer reports.
+    const { titles: control } = titleProject({ "index.html": titlePage("") });
+    expect(await control()).toBe(1);
+    expect(await titles(dir)).toBe(0);
+    expect(await titles(path.join(dir, "missing"))).toBe(0);
+  });
+
+  // Review 7 B12: a module replaced by a link (the scan reads none) moves the facts, and a
+  // write through the link is then never trusted.
+  it("a module replaced by a symbolic link moves the facts", () => {
+    const ENUMERATED = "solid/no-boolean-enumerated-attribute";
+    const aria =
+      '// @ts-nocheck\nimport { render } from "@solidjs/web";\nrender(() => <button id="label" aria-pressed={true}>Save</button>, document.getElementById("root"));\n';
+    const dir = layout({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "App.jsx": aria,
+      "writer.js": "export {};\n",
+      "index.html":
+        '<!doctype html><div id="root"></div><script type="module" src="./writer.js"></script><script type="module" src="./App.jsx"></script>\n'
+    });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "host-facts-outside-"));
+    layouts.push(outside);
+    const filename = path.join(dir, "App.jsx");
+    const check = () =>
+      compiler
+        .transform(aria, {
+          filename,
+          generate: "dom",
+          hydratable: false,
+          projectRoot: dir,
+          checks: { [ENUMERATED]: "warn" }
+        })
+        .diagnostics?.filter((d) => d.code === ENUMERATED).length ?? 0;
+    expect(check()).toBe(1);
+    const writer = path.join(dir, "writer.js");
+    const target = path.join(outside, "writer.js");
+    fs.writeFileSync(target, "export {};\n");
+    fs.unlinkSync(writer);
+    fs.symlinkSync(target, writer);
+    expect(compiler.projectFileChanged(writer, false)).toBe(true);
+    fs.writeFileSync(
+      target,
+      'addEventListener("load", () => { document.getElementById("label").ariaPressed = "true"; });\n'
+    );
+    compiler.projectFileChanged(target, false);
+    expect(check()).toBe(0);
+  });
+
   it("validates the options", () => {
     expect(() => compiler.check("", { projectRoot: 1 })).toThrow(/`projectRoot` option must be/);
     expect(() => compiler.check("", { projectRoot: "" })).toThrow(/`projectRoot` option must be/);

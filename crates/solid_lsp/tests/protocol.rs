@@ -1109,11 +1109,12 @@ fn a_warm_cache_publishes_what_a_cold_start_publishes() {
     assert_eq!(status["backgroundUnread"], 4, "{status}");
 
     // Changed on disk between sessions: the state is no longer a signal; the list is edited to
-    // a text of the same size, its modification time put back.
+    // a text of the same size, its modification time put back (still reading a DOM name, so the
+    // program scan, part of every file's key, says the same).
     project.write("src/state.ts", "export const count = 1;\n");
     let list = project.path("src/List.tsx");
     let modified = std::fs::metadata(&list).unwrap().modified().unwrap();
-    project.write("src/List.tsx", &LIST.replace("props.rows", "props.cols"));
+    project.write("src/List.tsx", &LIST.replace("props.rows", "props.list"));
     std::fs::File::options()
         .write(true)
         .open(&list)

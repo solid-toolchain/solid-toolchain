@@ -89,6 +89,9 @@ pub struct Shared {
     open_spreads: std::cell::OnceCell<Vec<oxc_span::Span>>,
     program: program::Cells,
     mounts: mounts::Cells,
+    /// The JSX elements [`CheckCx::placed`] proves placed, by span start, primed for a host's
+    /// rule that has no facts of the module (`crate::prime_writers_outside`).
+    placed: std::cell::OnceCell<rustc_hash::FxHashSet<u32>>,
     literal_consts: literal_consts::Cells,
     modes: modes::Cells,
     listeners: listeners::Cells,

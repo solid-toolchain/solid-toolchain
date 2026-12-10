@@ -335,7 +335,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
             if last.replaced(at) {
                 continue;
             }
-            let kept = last.kept(at) && !self.elsewhere;
+            // A report base never made needs the element proven placed in a page too
+            // (`solid_check::Shared::placed`, review 7 B7).
+            let kept = last.kept(at) && !self.elsewhere && self.shared.placed(element.span.start);
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
             };

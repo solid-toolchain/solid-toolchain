@@ -180,6 +180,69 @@ struct Export {
 }
 
 impl CheckCx<'_, '_> {
+    /// Whether a call at `span` may run, for a report base (main) never made (review 7 B11):
+    /// some build the host produces ([`CheckCx::module_build`] where known, no server build
+    /// where the project has no server render) does not prove it dead ([`CheckCx::dead`]), and
+    /// it is no default value (a parameter's, a destructuring's: evaluated only where the value
+    /// is `undefined`, which no fact here proves).
+    pub fn new_call_may_run(&self, span: Span) -> bool {
+        let builds: &[Build] = match self.module_build() {
+            Ok(Build::Client) => &[Build::Client],
+            Ok(Build::Server) => &[Build::Server],
+            Err(_) if self.render_config().server_render == Known::Known(false) => &[Build::Client],
+            Err(_) => &[Build::Client, Build::Server],
+        };
+        if builds.iter().all(|build| self.dead(span, *build)) {
+            return false;
+        }
+        struct Defaults {
+            span: Span,
+            inside: bool,
+        }
+        impl Defaults {
+            fn holds(&mut self, value: &oxc_ast::ast::Expression<'_>) {
+                let value = oxc_span::GetSpan::span(value);
+                if value.start <= self.span.start && self.span.end <= value.end {
+                    self.inside = true;
+                }
+            }
+        }
+        impl<'a> Visit<'a> for Defaults {
+            fn visit_formal_parameter(&mut self, it: &oxc_ast::ast::FormalParameter<'a>) {
+                if let Some(value) = &it.initializer {
+                    self.holds(value);
+                }
+                oxc_ast_visit::walk::walk_formal_parameter(self, it);
+            }
+            fn visit_assignment_pattern(&mut self, it: &oxc_ast::ast::AssignmentPattern<'a>) {
+                self.holds(&it.right);
+                oxc_ast_visit::walk::walk_assignment_pattern(self, it);
+            }
+            fn visit_assignment_target_with_default(
+                &mut self,
+                it: &oxc_ast::ast::AssignmentTargetWithDefault<'a>,
+            ) {
+                self.holds(&it.init);
+                oxc_ast_visit::walk::walk_assignment_target_with_default(self, it);
+            }
+            fn visit_assignment_target_property_identifier(
+                &mut self,
+                it: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+            ) {
+                if let Some(value) = &it.init {
+                    self.holds(value);
+                }
+                oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, it);
+            }
+        }
+        let mut defaults = Defaults {
+            span,
+            inside: false,
+        };
+        defaults.visit_program(&self.module.program);
+        !defaults.inside
+    }
+
     /// Whether the node at `span` is proven never to run in `build` (see the module
     /// documentation): `false` where no fact proves it.
     pub fn dead(&self, span: Span, build: Build) -> bool {

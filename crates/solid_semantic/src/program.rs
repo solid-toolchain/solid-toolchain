@@ -156,6 +156,19 @@ pub struct ProgramScan {
     pub module_names: Vec<(Box<str>, Vec<Box<str>>)>,
     /// The same of the pages' inline scripts.
     pub page_names: Vec<Box<str>>,
+    /// Each source module read, by path, with the [`imports_hash`] of the specifiers it loads:
+    /// a host checking a module's live text trusts what the scan alone knows of it (its
+    /// imports' landing) only where the text loads the same specifiers (review 7 B4).
+    pub imports: Vec<(Box<str>, u64)>,
+}
+
+/// The hash of a module's specifiers ([`ModuleScan::specifiers`]) that
+/// [`ProgramScan::imports`] keeps.
+pub fn imports_hash(specifiers: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    specifiers.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl ProgramScan {
@@ -165,6 +178,37 @@ impl ProgramScan {
         ProgramScan {
             root: root.to_owned(),
             ..ProgramScan::default()
+        }
+    }
+
+    /// The scan of a program whose root could not be read whole: every flag of every page
+    /// (review 7 B4).
+    pub fn unknown(root: &str) -> ProgramScan {
+        ProgramScan {
+            page_marks: flags::UNREAD,
+            ..ProgramScan::bare(root)
+        }
+    }
+
+    /// Whether what the scan alone knows of the module at `path` (its imports' landing) holds
+    /// for a text loading the specifiers `imports` hashes ([`imports_hash`]; review 7 B4): the
+    /// scan read it loading those, or read no module at all (a program that is the checked
+    /// module alone: a rule's tests). `false` for a module the scan read loading others (a
+    /// host's live text), could not read, or never reached (outside the root, under an
+    /// unscanned directory) in a program it read.
+    pub fn knows_imports(&self, path: Option<&str>, imports: u64) -> bool {
+        let listed = path.and_then(|path| {
+            self.modules
+                .binary_search_by(|(module, _)| (**module).cmp(path))
+                .ok()
+                .map(|_| path)
+        });
+        match listed {
+            Some(path) => self
+                .imports
+                .binary_search_by(|(module, _)| (**module).cmp(path))
+                .is_ok_and(|at| self.imports[at].1 == imports),
+            None => self.modules.is_empty(),
         }
     }
 
@@ -251,7 +295,8 @@ impl ProgramScan {
             .iter()
             .find(|(module, _)| Some(&**module) == path)
             .map_or(0, |(_, flags)| *flags & flags::OUTSIDE);
-        let all = self.flags_without(path) | own | entry;
+        // A page part the scan could not read ([`flags::UNREAD`]) may hold a module that does.
+        let all = self.flags_without(path) | own | entry | (self.page_marks & flags::BUILD);
         all & (flags::BUILD | flags::OUTSIDE) == 0
             && all & (flags::GLOBAL | flags::CATCHES) != flags::GLOBAL | flags::CATCHES
     }
@@ -1556,13 +1601,59 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
     fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
         match property.key.static_name() {
             Some(name) if name == "ref" => self.dom(),
+            // A spread may hand it to Solid as markup (review 7 B5).
+            Some(name)
+                if MARKUP_ATTRIBUTES.iter().any(|markup| {
+                    name.as_str()
+                        .is_some_and(|name| markup.eq_ignore_ascii_case(name))
+                }) =>
+            {
+                if spelled_key(&property.value).is_none_or(|text| markup_runs_code(&text)) {
+                    self.dom();
+                }
+            }
             Some(_) => {}
             None => self.dom(),
         }
         oxc_ast_visit::walk::walk_object_property(self, property);
     }
 
+    /// A frame (its document's scripts reach the page's elements) or a `<script>` written as
+    /// JSX: code the scan does not read (review 7 B5).
+    fn visit_jsx_opening_element(&mut self, element: &oxc_ast::ast::JSXOpeningElement<'a>) {
+        if let oxc_ast::ast::JSXElementName::Identifier(tag) = &element.name {
+            let tag = tag.name.to_ascii_lowercase();
+            if FRAMES.contains(&tag.as_str()) || tag == "script" {
+                self.dom();
+            }
+        }
+        oxc_ast_visit::walk::walk_jsx_opening_element(self, element);
+    }
+
     fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
+        // Markup written (`innerHTML`, `srcdoc`, in any spelling or namespace): its handlers and
+        // frames run code the scan does not read (review 7 B5).
+        let local = match &attribute.name {
+            oxc_ast::ast::JSXAttributeName::Identifier(name) => name.name.as_str(),
+            oxc_ast::ast::JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+        };
+        if MARKUP_ATTRIBUTES
+            .iter()
+            .any(|markup| markup.eq_ignore_ascii_case(local))
+        {
+            let text = match &attribute.value {
+                Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) => {
+                    Some(literal.value.display().to_string())
+                }
+                Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(container)) => {
+                    container.expression.as_expression().and_then(spelled_key)
+                }
+                _ => None,
+            };
+            if text.is_none_or(|text| markup_runs_code(&text)) {
+                self.dom();
+            }
+        }
         let name = match &attribute.name {
             oxc_ast::ast::JSXAttributeName::Identifier(name) => Some(name.name.as_str()),
             oxc_ast::ast::JSXAttributeName::NamespacedName(_) => None,
@@ -1665,6 +1756,12 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
         if matches!(tag.name.as_str(), "details" | "dialog" | "template") {
             marks |= flags::HIDES;
         }
+        // A document it loads (a same-origin frame's scripts reach the parent's elements), or a
+        // base URL that moves where its scripts load from: code the scan does not read (review
+        // 7 B5).
+        if FRAMES.contains(&tag.name.as_str()) || tag.name == "base" {
+            marks |= unknown;
+        }
         // A disabled `<fieldset>` disables the fields below it: their spelling is shown
         // neither way (review 5 B5).
         if tag.name.eq_ignore_ascii_case("fieldset") && tag.attribute("disabled").is_some() {
@@ -1702,6 +1799,10 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
             ) {
                 let scanned = scan_module(tag.content.unwrap_or(""), SourceType::mjs());
                 marks |= scanned.flags & unknown;
+                // A module it imports: not landed against the scan (review 7 B5).
+                if !scanned.specifiers.is_empty() {
+                    marks |= unknown;
+                }
                 names.extend(scanned.names.into_iter().map(Into::into));
             } else if !(kind.contains("json") || kind == "importmap") {
                 // A type the scan does not know may still run.
@@ -1710,6 +1811,37 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
         }
     }
     (marks, ids, names)
+}
+
+/// The elements that load a document of their own, whose scripts may reach the page's
+/// elements (same origin): code no scan reads.
+pub const FRAMES: [&str; 6] = [
+    "iframe",
+    "frame",
+    "object",
+    "embed",
+    "portal",
+    "fencedframe",
+];
+
+/// The JSX attributes that write markup or a document an element shows (`innerHTML`'s
+/// `<img onerror>`, a frame's `srcdoc`): code no scan reads, lowercased.
+const MARKUP_ATTRIBUTES: [&str; 3] = ["innerhtml", "outerhtml", "srcdoc"];
+
+/// Whether markup written as an element's content (`innerHTML`, `srcdoc`) may run code: a
+/// handler attribute (`onerror`), a script, a frame or a base URL ([`FRAMES`]), as HTML's
+/// tokenizer reads it ([`tags`]); a character reference is not decoded, so any `&` may.
+pub fn markup_runs_code(text: &str) -> bool {
+    text.contains('&')
+        || tags(text).iter().any(|tag| {
+            tag.name == "script"
+                || tag.name == "base"
+                || FRAMES.contains(&tag.name.as_str())
+                || tag
+                    .attributes
+                    .iter()
+                    .any(|(attribute, _)| attribute.starts_with("on"))
+        })
 }
 
 /// The module specifiers `text` imports, re-exports or requires (`from "x"`, `import "x"`,

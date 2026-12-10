@@ -348,10 +348,7 @@ impl<R: Resolver> Project<R> {
     /// nor writes it. `None` turns it off. Results are the same either way.
     pub fn set_store(&mut self, store: Option<Arc<dyn Store>>) {
         self.graph.resolver().set_store(store.clone());
-        self.cache = store.map(|store| Cache {
-            store,
-            context: cache::context(self.checks.as_ref()),
-        });
+        self.cache = store.map(|store| Cache::new(store, self.checks.as_ref()));
     }
 
     /// How the project reads the text of a file a batch load was handed unread
@@ -616,7 +613,7 @@ impl<R: Resolver> Project<R> {
         self.refresh_aliased();
         self.generation += 1;
         if let Some(cache) = &mut self.cache {
-            cache.context = cache::context(self.checks.as_ref());
+            cache.rekey(self.checks.as_ref());
         }
         // The texts the store holds (borrowed), or their digests for files not read.
         let files: Vec<(FileId, &str, Given<'_>)> = self
@@ -1894,7 +1891,7 @@ impl<R: Resolver> Project<R> {
             if let Some(cache) = cache {
                 let digest = Digest::of(text);
                 cache.store.put(
-                    cache::key(&cache.context, path, digest),
+                    cache.key(path, digest),
                     cache::encode(path, digest, &parsed),
                 );
             }
@@ -3494,7 +3491,7 @@ fn lookup(
     args: Option<CheckArgs<'_>>,
     coverage: &Coverage<'_>,
 ) -> Option<Parsed> {
-    let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
+    let bytes = cache.store.get(cache.key(path, digest))?;
     let parsed = cache::decode(&bytes, path, digest, args.map(|args| args.generation))?;
     // Computed under a coverage a rule asked, or under the resolver's answer for the file's
     // Solid specifiers a fact asked: a hit only under the same ones now.
@@ -3532,7 +3529,7 @@ fn cached_process(
     }
     let parsed = process(path, text, args, coverage);
     cache.store.put(
-        cache::key(&cache.context, path, digest),
+        cache.key(path, digest),
         cache::encode(path, digest, &parsed),
     );
     parsed

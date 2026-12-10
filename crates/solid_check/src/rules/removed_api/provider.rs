@@ -285,13 +285,8 @@ pub(super) fn run(cx: &mut CheckCx<'_, '_>) {
             }
         }
         // Code no build runs (`if (false) …`, a function nothing calls: review 6 B10).
-        if [
-            solid_semantic::host::Build::Client,
-            solid_semantic::host::Build::Server,
-        ]
-        .into_iter()
-        .all(|build| cx.dead(span, build))
-        {
+        // A default value, a build the host does not produce (review 7 B11).
+        if !cx.new_call_may_run(span) {
             continue;
         }
         // What Solid 2 lacks, not when a throw comes (an argument may throw first: review 6

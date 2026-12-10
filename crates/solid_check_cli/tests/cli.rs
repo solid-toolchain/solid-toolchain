@@ -4340,7 +4340,7 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "r7",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const App = () => {\n  const [count, setCount] = createSignal(0);\n  const [el, setEl] = createSignal();\n  return <main>\n    <div id=\"g\" title={h} ref={count} />\n    <div id=\"s\" title={h} ref={setEl} />\n    <div id=\"n\" title={h} />\n  </main>;\n};\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nconst App = () => {\n  const [count, setCount] = createSignal(0);\n  const [el, setEl] = createSignal();\n  return <main>\n    <div id=\"g\" title={h} ref={count} />\n    <div id=\"s\" title={h} ref={setEl} />\n    <div id=\"n\" title={h} />\n  </main>;\n};\nrender(() => <App />, document.getElementById(\"root\"));\n",
             &[
                 "8 no-accessor-as-prop",
                 "9 no-accessor-as-prop",
@@ -4350,7 +4350,7 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "r7b",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const App = () => {\n  const [el, setEl] = createSignal(null);\n  const [el2, setEl2] = createSignal();\n  return <main>\n    <div id=\"s1\" title={h} ref={setEl} />\n    <div id=\"s2\" title={h} ref={setEl2} />\n    <div id=\"s3\" title={h} ref={x => setEl(x)} />\n    {el() ? \"y\" : \"n\"}\n  </main>;\n};\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nconst App = () => {\n  const [el, setEl] = createSignal(null);\n  const [el2, setEl2] = createSignal();\n  return <main>\n    <div id=\"s1\" title={h} ref={setEl} />\n    <div id=\"s2\" title={h} ref={setEl2} />\n    <div id=\"s3\" title={h} ref={x => setEl(x)} />\n    {el() ? \"y\" : \"n\"}\n  </main>;\n};\nrender(() => <App />, document.getElementById(\"root\"));\n",
             &[
                 "8 no-accessor-as-prop",
                 "9 no-accessor-as-prop",
@@ -4360,7 +4360,7 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "r7c",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nlet x;\nconst [el, setEl] = createSignal(null);\nexport const A = () => <div id=\"u\" title={h} ref={x} />;\nexport const B = () => <div id=\"s\" title={h} ref={setEl} />;\nexport const C = () => <div id=\"o\" onfoo={h} ref={setEl} />;\nexport const D = () => <div id=\"p\" onfoo={h} ref={x} />;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nlet x;\nconst [el, setEl] = createSignal(null);\nconst A = () => <div id=\"u\" title={h} ref={x} />;\nconst B = () => <div id=\"s\" title={h} ref={setEl} />;\nconst C = () => <div id=\"o\" onfoo={h} ref={setEl} />;\nconst D = () => <div id=\"p\" onfoo={h} ref={x} />;\nrender(() => <main><A /><B /><C /><D /></main>, document.getElementById(\"root\"));\n",
             &[
                 "6 no-accessor-as-prop",
                 "7 no-accessor-as-prop",
@@ -4371,7 +4371,7 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "r7d",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const A = () => { let x; return <div id=\"u\" title={h} ref={x} />; };\nexport const B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" onfoo={h} ref={setEl} />; };\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nconst A = () => { let x; return <div id=\"u\" title={h} ref={x} />; };\nconst B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\nconst C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" onfoo={h} ref={setEl} />; };\nrender(() => <main><A /><B /><C /></main>, document.getElementById(\"root\"));\n",
             &[
                 "4 no-accessor-as-prop",
                 "5 no-accessor-as-prop",
@@ -4381,31 +4381,31 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "r7e",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const B = () => { const [el, setEl] = createSignal(null); return <main><div id=\"s\" title={h} ref={setEl} /><b ref={(e) => e.focus()} /></main>; };\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nconst B = () => { const [el, setEl] = createSignal(null); return <main><div id=\"s\" title={h} ref={setEl} /><b ref={(e) => e.focus()} /></main>; };\nconst C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\nrender(() => <main><B /><C /></main>, document.getElementById(\"root\"));\n",
             &[][..],
         ),
         (
             "r7f",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nexport const C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\nconst [n] = createSignal(0); export const F = () => <b>{n()}</b>;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\nconst C = () => { const [el, setEl] = createSignal(null); return <div id=\"o\" title={h} ref={setEl} />; };\nconst [n] = createSignal(0); const F = () => <b>{n()}</b>;\nrender(() => <main><C /><F /></main>, document.getElementById(\"root\"));\n",
             &["4 no-accessor-as-prop"][..],
         ),
         (
             "r7g",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\n\nexport const B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { createSignal } from \"solid-js\";\nconst h = () => \"fn\";\n\nconst B = () => { const [el, setEl] = createSignal(null); return <div id=\"s\" title={h} ref={setEl} />; };\nrender(() => <main><B /></main>, document.getElementById(\"root\"));\n",
             &["5 no-accessor-as-prop"][..],
         ),
         (
             "w1",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nexport const A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nexport const B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nexport const C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nexport const D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nexport const App = () => <main><A /><B /><C /><D /><E /><F /></main>;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nconst A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nconst B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nconst C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nconst D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nconst E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nconst F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nconst App = () => <main><A /><B /><C /><D /><E /><F /></main>;\nrender(() => <App />, document.getElementById(\"root\"));\n",
             &[][..],
         ),
         (
             "w1-local",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nconst h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nexport const A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nexport const B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nexport const F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nexport const App = () => <main><A /><B /><F /></main>;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; const h = () => \"fn\";\nconst tip = (el) => { el.title = \"c\"; };\nconst A = () => <div id=\"a1\" title={h} {...{ ref: tip }} />;\nconst B = () => <div id=\"a2\" onfoo={h} {...{ ref: (el) => el.setAttribute(\"onfoo\", \"c\") }} />;\nconst F = () => <div id=\"a6\" title={h} ref={[tip]} />;\nconst App = () => <main><A /><B /><F /></main>;\nrender(() => <App />, document.getElementById(\"root\"));\n",
             // Review 6's directive: an object's `ref` key (a spread hands it to Solid) is a
             // `ref` the program scan does not follow: anything may be written (base: silent).
             &[][..],
@@ -4413,13 +4413,13 @@ fn review_4_writers_refs_nesting_and_holders() {
         (
             "w1-C",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nexport const G = () => <p title={h} />;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst C = () => <main ref={(el) => queueMicrotask(() => { el.firstElementChild.title = \"c\"; })}><div id=\"a3\" title={h} /></main>;\nconst G = () => <p title={h} />;\nrender(() => <main><C /><G /></main>, document.getElementById(\"root\"));\n",
             &[][..],
         ),
         (
             "w1-D",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nexport const G = () => <p title={h} />;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst D = () => <main><div id=\"a4\" title={h} /><b ref={(el) => queueMicrotask(() => { el.previousElementSibling.title = \"c\"; })} /></main>;\nconst G = () => <p title={h} />;\nrender(() => <main><D /><G /></main>, document.getElementById(\"root\"));\n",
             &[][..],
         ),
         (
@@ -4428,13 +4428,13 @@ fn review_4_writers_refs_nesting_and_holders() {
             // Review 6's directive: a query may reach any element (the literal id is no
             // bound: ARIA element reflection, an ancestor's style), so nothing new is reported
             // (base: silent).
-            "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nexport const G = () => <p title={h} />;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst E = () => { onSettled(() => { document.getElementById(\"a5\").title = \"c\"; }); return <div id=\"a5\" title={h} />; };\nconst G = () => <p title={h} />;\nrender(() => <main><E /><G /></main>, document.getElementById(\"root\"));\n",
             &[][..],
         ),
         (
             "w1-control",
             "{\"render\":{\"hydratable\":false}}",
-            "// @ts-nocheck\nimport { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nexport const G = () => <p title={h} />;\n",
+            "// @ts-nocheck\nimport { render } from \"@solidjs/web\"; import { onSettled } from \"solid-js\";\nconst h = () => \"fn\";\nconst G = () => <p title={h} />;\nrender(() => <main><G /></main>, document.getElementById(\"root\"));\n",
             &["4 no-accessor-as-prop"][..],
         ),
         (
@@ -4486,6 +4486,8 @@ fn review_4_writers_refs_nesting_and_holders() {
                 // Solid 2 installed (`removed-api`'s context rows: every copy exports `isEqual`).
                 SOLID_2_MANIFEST,
                 SOLID_2_MODULE,
+                SOLID_WEB_MANIFEST,
+                SOLID_WEB_MODULE,
             ],
         );
         let (_, out, err) = run(&dir, &["--no-types", "--no-cache"]);
@@ -5328,13 +5330,14 @@ fn outside_writers_of_a_function_title() {
             &labeler("<Labeler target={props.children} />")
         )]
     ));
-    // The control holds no `Labeler`: a write of `title` anywhere in the program, or a read
-    // of an event's `target`, withholds every new `title` report (review 6's directive).
+    // The control holds no `Labeler`, but children handed to a local component are placed
+    // where it chooses, which the mounts do not follow (review 7 B7: a new report needs its
+    // element proven placed; the local children passthrough is a listed follow-up): silent too.
     let card = app(
         "const Card = (props) => <section>{props.children}</section>;\nconst Layout = (props) => <Card>{props.children}</Card>;",
         &format!("<Layout>{TITLE}</Layout>"),
     );
-    assert!(case("r5-b2-control", "", &[("src/App.jsx", &card)]));
+    assert!(!case("r5-b2-control", "", &[("src/App.jsx", &card)]));
     // B3: the root is `app/`; the import lands beside it, on project code.
     let outside = app("import { label } from '../../shared.js';\nlabel();", TITLE);
     let shared = "export function label() { queueMicrotask(() => { document.getElementById('label').title = 'Save'; }); }\n";
@@ -5493,4 +5496,127 @@ fn review_6_probes() {
         std::fs::remove_dir_all(dir).unwrap();
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Review 7's probes (`tests/review7.json`, from the reviewer's fixtures, each a project in
+/// `app/` with the page's `#root`, hydration off, and `outside` files beside it: the writer an
+/// import outside the root loads, `{OUTSIDE}` naming their directory): the seven rules' rows on
+/// this branch. `base` is the base binary's (7a2402433) on the same layout. Every probe gives
+/// base's rows (the floor, and no new report on the blockers B1, B3, B4, B5, B7, B8, B9, B11)
+/// but the listed ones: proven replacements the review accepted (a literal spread's key, a
+/// nullish key), the owner's out-of-premise rulings (B2's `const undefined`, B6's prototype
+/// setter, B10's serialized function source), reports the review accepted (`aria-hidden={true}`,
+/// a missing callee, a dead directive string, a branch a build runs) and the positive controls
+/// (`control-…`), each a new report the fixes keep (`control-accessor-prop-title`: a reflecting
+/// `prop:` is a proven later writer, silent on both).
+#[test]
+fn review_7_probes() {
+    const NOT_BASE: [&str; 15] = [
+        "base-accessor-title-spread",
+        "base-accessor-undefined-spread",
+        "base-event-nonfolded-literal",
+        "base-event-shadow-undefined",
+        "new-accessor-ref-arrow-native-setter",
+        "new-accessor-ref-native-setter",
+        "new-aria-aria-hidden-true",
+        "new-event-ordinary-attribute",
+        "provider-arg-throws",
+        "provider-direct",
+        "provider-wrong-build",
+        "server-arg-throws",
+        "server-dead-directive",
+        "server-direct",
+        "server-wrong-build",
+    ];
+    let probes: serde_json::Value = serde_json::from_str(include_str!("review7.json")).unwrap();
+    let rules = [
+        "style-prop",
+        "no-boolean-enumerated-attribute",
+        "event-handlers",
+        "no-accessor-as-prop",
+        "removed-api",
+        "valid-use-server",
+        "validate-jsx-nesting",
+    ];
+    let mut wrong = Vec::new();
+    let mut controls = 0;
+    for (name, probe) in probes.as_object().unwrap() {
+        let top =
+            std::env::temp_dir().join(format!("solid-check-cli-{}-r7-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let outside = top.to_str().unwrap().to_owned();
+        let mut files: Vec<(String, String)> = [
+            GIT,
+            SOLID_2_MANIFEST,
+            SOLID_2_MODULE,
+            SOLID_WEB_MANIFEST,
+            SOLID_WEB_MODULE,
+        ]
+        .iter()
+        .map(|(path, text)| (format!("app/{path}"), (*text).to_owned()))
+        .collect();
+        for (key, prefix) in [("files", "app/"), ("outside", "")] {
+            for (path, text) in probe[key].as_object().unwrap() {
+                files.push((
+                    format!("{prefix}{path}"),
+                    text.as_str().unwrap().replace("{OUTSIDE}", &outside),
+                ));
+            }
+        }
+        for (path, text) in &files {
+            let path = top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut args = vec!["--no-cache", "--format", "json"];
+        let flags: Vec<String> = rules
+            .iter()
+            .map(|rule| format!("solid/{rule}=warn"))
+            .collect();
+        for flag in &flags {
+            args.extend(["--rule", flag.as_str()]);
+        }
+        let (_, out, err) = run(&top.join("app"), &args);
+        let json: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|_| panic!("{name}: {out}\n{err}"));
+        let mut rows: Vec<String> = json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|file| {
+                file["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|diagnostic| {
+                        format!(
+                            "{}:{} {}",
+                            file["path"].as_str().unwrap(),
+                            diagnostic["line"],
+                            diagnostic["rule"]
+                                .as_str()
+                                .unwrap()
+                                .trim_start_matches("solid/")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        rows.sort();
+        if serde_json::json!(rows) != probe["expected"] {
+            wrong.push(format!("{name}: {rows:?} != {}", probe["expected"]));
+        }
+        let control = name.starts_with("control-");
+        controls += usize::from(control && probe["expected"] != probe["base"]);
+        if !control
+            && !NOT_BASE.contains(&name.as_str())
+            && serde_json::json!(rows) != probe["base"]
+        {
+            wrong.push(format!("{name} (base): {rows:?} != {}", probe["base"]));
+        }
+        std::fs::remove_dir_all(top).unwrap();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The positive controls report what base did not (the gates are not vacuous).
+    assert_eq!(controls, 7);
 }

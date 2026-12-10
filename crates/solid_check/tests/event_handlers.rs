@@ -511,7 +511,9 @@ fn eslint_plugin_solid_suite() {
         "let el = <div only={() => {}} />",
         "let el = <div onfoobar={() => {}} />;",
     ] {
-        let diagnostics = check(RULE, &unchecked(source));
+        // Placed in a page (review 7 B7): unplaced, silent.
+        assert_none(RULE, &unchecked(source));
+        let diagnostics = check(RULE, &mounted(&unchecked(source)));
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
     }
@@ -576,7 +578,8 @@ fn names_that_are_no_event() {
         ("let el = <div onfoo={[() => {}, 1]} />", 1),
         ("let el = <div {...{ onfoo: () => {} }} />", 1),
     ] {
-        let source = unchecked(source);
+        // Placed in a page (review 7 B7).
+        let source = mounted(&unchecked(source));
         let diagnostics = check(RULE, &source);
         assert_eq!(diagnostics.len(), count, "{source}");
         for diagnostic in &diagnostics {
@@ -605,18 +608,18 @@ fn names_that_are_no_event() {
         "const handler = () => \"f\";\nlet el = <div onfoo={handler} {...props} />",
         "const handler = () => \"f\";\nlet el = <div onclick={handler} {...{ onclick: \"go()\" }} />",
     ] {
-        assert_none(RULE, &unchecked(source));
+        assert_none(RULE, &mounted(&unchecked(source)));
     }
     // Review lane-a F2: `prop:onclick` sets the handler property, which reflects no
     // attribute: the attribute keeps the function's text, which never runs.
-    let source = unchecked(
+    let source = mounted(&unchecked(
         "const handler = () => \"f\";\nlet el = <div onclick={handler} prop:onclick={null} />",
-    );
+    ));
     assert_eq!(check(RULE, &source).len(), 1, "{source}");
     // An earlier writer is replaced by the function: still reported.
-    let source = unchecked(
+    let source = mounted(&unchecked(
         "const handler = () => \"f\";\nlet el = <div {...{ onfoo: \"configured\" }} onfoo={handler} />",
-    );
+    ));
     assert_eq!(check(RULE, &source).len(), 1, "{source}");
 }
 
@@ -832,7 +835,7 @@ fn the_last_writer_in_the_compiler_s_order() {
         // Replaced in any case on an HTML element.
         "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ ONFOO: \"configured\" }} />",
     ] {
-        assert_none(RULE, &unchecked(source));
+        assert_none(RULE, &mounted(&unchecked(source)));
     }
     for source in [
         // F2: the template's static attribute is written first; the dynamic write wins.
@@ -849,7 +852,12 @@ fn the_last_writer_in_the_compiler_s_order() {
         "let el = <div {...{ onClick: h, onClick: 1 }} />",
         "const h = () => {};\nlet el = <div onClick={h} {...{ onClick: 1 }} />",
     ] {
-        assert_eq!(check(RULE, &unchecked(source)).len(), 1, "{source}");
+        // Placed in a page: a report base never made needs it (review 7 B7).
+        assert_eq!(
+            check(RULE, &mounted(&unchecked(source))).len(),
+            1,
+            "{source}"
+        );
     }
     // Review 3 B3 (p/r3/refw e1; runtime dom, dev and prod: `onfoo="c"`): the element's own
     // `ref` may write the attribute after every other; review 3 nit (p/r3/writers w13): a
@@ -861,14 +869,18 @@ fn the_last_writer_in_the_compiler_s_order() {
         "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"title \": \"c\" }} />",
         "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"1x\": \"c\" }} />",
     ] {
-        assert_none(RULE, &unchecked(source));
+        assert_none(RULE, &mounted(&unchecked(source)));
     }
     for source in [
         "const h = () => \"f\";\nlet kept;\nlet el = <div onfoo={h} ref={kept} />",
         "const h = () => \"f\";\nlet kept;\nlet el = <div onfoo={h} ref={(el) => { kept = el; }} />",
         "const h = () => \"f\";\nlet el = <div onfoo={h} {...{ \"data-x\": \"c\", \"xlink:title\": \"c\" }} />",
     ] {
-        assert_eq!(check(RULE, &unchecked(source)).len(), 1, "{source}");
+        assert_eq!(
+            check(RULE, &mounted(&unchecked(source))).len(),
+            1,
+            "{source}"
+        );
     }
     // A `const` object another statement may change: its keys are not known.
     for source in [
@@ -876,6 +888,6 @@ fn the_last_writer_in_the_compiler_s_order() {
         "const h = () => \"f\";\nconst text = { title: \"c\" };\nprops.f(text);\nlet el = <div onfoo={h} {...text} />",
         "const h = () => \"f\";\nconst text = { [props.k]: \"c\" };\nlet el = <div onfoo={h} {...text} />",
     ] {
-        assert_none(RULE, &unchecked(source));
+        assert_none(RULE, &mounted(&unchecked(source)));
     }
 }

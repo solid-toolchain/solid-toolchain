@@ -1,0 +1,1232 @@
+{
+ "accessor-control": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nimport {createSignal} from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-accessor-title-spread": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nimport {createSignal} from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title} {...{TITLE:\"Save\"}}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-accessor-undefined-spread": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nimport {createSignal} from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title} {...{title:undefined}}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-nonfolded-literal": {
+  "base": [
+   "App.jsx:4 event-handlers",
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onDoubleClick={() => 1} {...{onDoubleClick: undefined}}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-shadow-undefined": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst undefined = event => { event.currentTarget.title = \"ran\"; };\nrender(() => <button id=\"label\" onDoubleClick={undefined}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-slot": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onclick={() => 123} ONCLICK=\"return false\">Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-static-listener-competitor": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onDoubleClick={() => 1} onDoubleclick=\"fallback\">Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-unknown-spread": {
+  "base": [
+   "App.jsx:4 event-handlers"
+  ],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" {...{get onDoubleClick() { return () => 123; }}} onDoubleClick={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-event-uppercase-empty-competitor": {
+  "base": [
+   "App.jsx:1 parse"
+  ],
+  "expected": [
+   "App.jsx:1 parse"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" onDoubleClick={() => 1} onDoubleClick={/* comment only */}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-nesting-dynamic": {
+  "base": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "expected": [
+   "App.jsx:4 validate-jsx-nesting"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst color = () => \"red\";\nrender(() => <p><div><font color={color()}>Save</font></div></p>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-pragma": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" style={{backgroundColor:\"red\"}}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\"; export default {plugins:[solid()]}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-property-case": {
+  "base": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "expected": [
+   "App.jsx:4 no-unused-signal",
+   "App.jsx:5 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nimport {createSignal} from \"solid-js\";\nconst [title] = createSignal(\"Save\");\nrender(() => <div id=\"label\" title={title} prop:TITLE=\"Save\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-server-ambiguous-misplaced": {
+  "base": [
+   "App.js:2 valid-use-server"
+  ],
+  "expected": [
+   "App.js:2 valid-use-server"
+  ],
+  "files": {
+   "App.js": "//\u00a0@ts-nocheck\nexport function load() { const x = 1; \"use server\"; return x; }",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"serverDirective\":\"use server\",\"render\":{\"hydratable\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-server-ambiguous-module": {
+  "base": [
+   "App.js:3 valid-use-server"
+  ],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck2\n\"use server\";\nexport const zero = 0;",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"serverDirective\":\"use server\",\"render\":{\"hydratable\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "base-server-unambiguous": {
+  "base": [
+   "App.js:3 valid-use-server"
+  ],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\n\"use server\";\nexport const zero = 0;",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"serverDirective\":\"use server\",\"render\":{\"hydratable\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "control-accessor-div-ancestor": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <section><div><div id=\"label\" title={() => \"Save\"}>Save</div></div></section>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-accessor-inline": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-accessor-prop-className": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"} prop:className=\"x\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-accessor-prop-title": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"} prop:title=\"Save\">Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-aria-array-map": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div>{[1].map(() => <button id=\"label\" aria-pressed={true}>Save</button>)}</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-aria-const-array-map": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst items = [1, 2];\nrender(() => <div>{items.map(() => <button id=\"label\" aria-pressed={true}>Save</button>)}</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-aria-div-ancestor": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div><button id=\"label\" aria-pressed={true}>Save</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "control-event-inline": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <span id=\"label\" only={() => 1} />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {}
+ },
+ "new-accessor-absolute-import": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport \"{OUTSIDE}/outside-writer.js\";\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-before-opaque": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst Box = (p) => <div {...p} id=\"label\" title={() => \"Save\"} />;\nrender(() => <Box />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-constant-dead": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => false && <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-directive-spread": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\ncustomElements.define(\"x-label\", class extends HTMLDivElement { set title(fn) { super.title = fn(); } }, {extends:\"div\"});\nrender(() => <div {...{is:\"x-label\"}} id=\"label\" title={() => \"Save\"} />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-first-unread-import": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport \"./node_modules/fixture/index.js\"; import \"../outside-writer.js\";\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "node_modules/fixture/index.js": "export {};",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-iframe-jsx": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <><iframe srcdoc={\"<script>parent.addEventListener('load',()=>parent.document.getElementById('label').title='Save')</script>\"} /><div id=\"label\" title={() => \"Save\"}>Save</div></>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-inline-import": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script><script type=\"module\" src=\"/inline-probe\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-inline-relative": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script><script type=\"module\">import \"../outside-writer.js\";</script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-page-iframe": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script><iframe src=\"/writer.html\"></iframe>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-page-srcdoc": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script><iframe srcdoc=\"<script>parent.addEventListener('load',()=>parent.document.getElementById('label').title='Save')</script>\"></iframe>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-ref-arrow-native-setter": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nlet node;\nrender(() => <div id=\"label\" ref={el => { node = el; }} title={() => \"Save\"} />, document.getElementById(\"root\"));\nconst proto = Object.getPrototypeOf(node.constructor.prototype);\nObject.getOwnPropertyDescriptor(proto, \"title\").set.call(node, \"Save\");\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-ref-native-setter": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-accessor-as-prop"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nlet node;\nrender(() => <div id=\"label\" ref={node} title={() => \"Save\"} />, document.getElementById(\"root\"));\nconst proto = Object.getPrototypeOf(node.constructor.prototype);\nObject.getOwnPropertyDescriptor(proto, \"title\").set.call(node, \"Save\");\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-relative-control": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport \"../outside-writer.js\";\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-rest-ref": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst props = Object.fromEntries([[\"ref\", el => {\n    const proto = Object.getPrototypeOf(el.constructor.prototype);\n    Object.getOwnPropertyDescriptor(proto, \"title\").set.call(el, \"Save\");\n}]]);\nrender(() => <div id=\"label\" {...props} title={() => \"Save\"} />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-spread-content": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div {...{innerHTML:\"Save\"}}><div id=\"label\" title={() => \"Save\"}>Save</div></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-template": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <template><div id=\"label\" title={() => \"Save\"}>Save</div></template>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-two-outside": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport \"./a.css\"; import \"../outside-writer.js\";\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" title={() => \"Save\"}>Save</div>, document.getElementById(\"root\"));\n",
+   "a.css": "",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-accessor-unknown-ancestor": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst Box = p => <div {...p}><div id=\"label\" title={() => \"Save\"}>Save</div></div>;\nrender(() => <Box innerHTML=\"Save\" />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-aria-hidden-false": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-hidden={false}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-aria-hidden-true": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 no-boolean-enumerated-attribute"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-hidden={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-babel": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".babelrc": "{}",
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-babel-converts": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".babelrc": "{\"plugins\":[\"./aria.cjs\"]}",
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n      if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n    }}});",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\"; export default {plugins:[solid()]}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-babel-outside-config": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".babelrc": "{\"plugins\":[\"../babel-aria.cjs\"]}",
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\"; export default {plugins:[solid()]}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-closed-details": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <details><summary>Summary</summary><button id=\"label\" aria-pressed={true}>Save</button></details>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-closed-hidden-ancestor": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div {...{hidden:true}}><button id=\"label\" aria-pressed={true}>Save</button></div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-dialog": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <dialog><button id=\"label\" aria-pressed={true}>Save</button></dialog>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-map": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\nconst items = {map(callback) { callback(); return null; }};\nrender(() => <div>{items.map(() => <button id=\"label\" aria-pressed={true}>Save</button>)}</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-mount-owner-config": {
+  "base": [],
+  "expected": [],
+  "files": {
+   ".babelrc": "{}",
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <button id=\"label\" aria-pressed={true}>Save</button>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n",
+   "vite.config.js": "import solid from \"@solidjs/vite-plugin\"; export default {plugins:[solid()]}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-aria-off-mount": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => { const unused = <button id=\"label\" aria-pressed={true}>Save</button>; return <p>Save</p>; }, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-event-constant-dead": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => false && <span only={() => 1} />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-event-ordinary-attribute": {
+  "base": [],
+  "expected": [
+   "App.jsx:4 event-handlers"
+  ],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <div id=\"label\" only={() => 1}>Save</div>, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script><style>#label::after {content: attr(only)}</style>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "new-spellcheck-disabled-field": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.jsx": "// @ts-nocheck\nimport {render} from \"@solidjs/web\";\n\nrender(() => <input id=\"label\" prop:disabled={true} spellcheck={false} />, document.getElementById(\"root\"));\n",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.jsx\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-after-return": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfunction run() { return; Theme.Provider(); } run();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-after-throw": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\ntry { throw 1; Theme.Provider(); } catch {}",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-arg-throws": {
+  "base": [],
+  "expected": [
+   "App.js:3 removed-api"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfunction stop() { throw 1; } try { Theme.Provider(stop()); } catch {}",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-client-only": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nif (isServer) Theme.Provider();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"hydratable\":false,\"serverRender\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-default-arg": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfunction run(x = Theme.Provider()) {} run(1);",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-direct": {
+  "base": [],
+  "expected": [
+   "App.js:3 removed-api"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nTheme.Provider();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-finally-return": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfunction run() { try { return; } finally {} Theme.Provider(); } run();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-if-false": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nif (false) Theme.Provider();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-never-argument": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nnull?.method(Theme.Provider());",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-never-key": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nnull?.[Theme.Provider()];",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-short-circuit": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfalse && Theme.Provider();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-unused": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nfunction unused() { Theme.Provider(); }",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "provider-wrong-build": {
+  "base": [],
+  "expected": [
+   "App.js:3 removed-api"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport {createContext} from \"solid-js\"; import {isServer} from \"@solidjs/web\"; const Theme = createContext();\nif (isServer) Theme.Provider();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-after-return": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfunction run() { return; web.GET(); } run();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-after-throw": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\ntry { throw 1; web.GET(); } catch {}",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-arg-throws": {
+  "base": [],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfunction stop() { throw 1; } try { web.GET(stop()); } catch {}",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-client-only": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nif (isServer) web.GET();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\":{\"hydratable\":false,\"serverRender\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-dead-directive": {
+  "base": [],
+  "expected": [
+   "App.js:2 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nif (false) { \"use server\"; }",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"serverDirective\":\"use server\",\"render\":{\"hydratable\":false}}"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-default-arg": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfunction run(x = web.GET()) {} run(1);",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-direct": {
+  "base": [],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nweb.GET();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-finally-return": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfunction run() { try { return; } finally {} web.GET(); } run();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-if-false": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nif (false) web.GET();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-never-argument": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nnull?.method(web.GET());",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-never-key": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nnull?.[web.GET()];",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-short-circuit": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfalse && web.GET();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-unused": {
+  "base": [],
+  "expected": [],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nfunction unused() { web.GET(); }",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ },
+ "server-wrong-build": {
+  "base": [],
+  "expected": [
+   "App.js:3 valid-use-server"
+  ],
+  "files": {
+   "App.js": "// @ts-nocheck\nimport * as web from \"@solidjs/web\"; import {isServer} from \"@solidjs/web\";\nif (isServer) web.GET();",
+   "index.html": "<!doctype html><div id=\"root\"></div><script type=\"module\" src=\"./App.js\"></script>",
+   "package.json": "{\"name\": \"accessor-control\", \"type\": \"module\", \"dependencies\": {\"solid-js\": \"2.0.4\", \"@solidjs/web\": \"2.0.4\"}}\n",
+   "solid-check.json": "{\"render\": {\"hydratable\": false}}\n"
+  },
+  "outside": {
+   "babel-aria.cjs": "module.exports = ({types:t}) => ({visitor:{JSXAttribute(path) {\n    if (path.node.name.name === \"aria-pressed\") path.node.value = t.stringLiteral(\"true\");\n}}});",
+   "outside-writer.js": "addEventListener(\"load\", () => { document.getElementById(\"label\").title = \"Save\"; });"
+  }
+ }
+}

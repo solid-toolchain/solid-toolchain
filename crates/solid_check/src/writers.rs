@@ -108,12 +108,17 @@ fn nullish(expression: &Expression<'_>) -> bool {
 pub struct Last<'e, 'a> {
     pub known: Option<(At, Written<'e, 'a>)>,
     pub unknown_after: bool,
+    /// A writer the model cannot name anywhere on the element, before the last too (a spread
+    /// may hold a `ref` whose code writes after Solid: review 7 B7).
+    pub unknown_any: bool,
 }
 
 impl Last<'_, '_> {
-    /// Whether the writer at `at` is proven what the element keeps, its value not nullish.
+    /// Whether the writer at `at` is proven what the element keeps, its value not nullish, on
+    /// an element with no writer the model cannot name.
     pub fn kept(&self, at: At) -> bool {
         !self.unknown_after
+            && !self.unknown_any
             && matches!(self.known, Some((last, written)) if last == at && !written.nullish())
     }
 
@@ -166,12 +171,86 @@ fn may_fold(tag: &str) -> bool {
     !SVG_TAGS.contains(&tag) && !tag.starts_with("fe")
 }
 
-/// Whether `prop:name` may write the attribute `name` (its property may reflect it): not an
-/// `on…` handler property (an event handler's IDL attribute, or an expando, reflects none). A
-/// name with `-` is no property either, but the official compiler writes `el.data-x = v`,
-/// which does not parse: nothing is claimed of it.
+/// Whether `prop:name` may write an attribute (its property may reflect one): not an `on…`
+/// handler property (an event handler's IDL attribute, or an expando, reflects none). A name
+/// with `-` is no property either, but the official compiler writes `el.data-x = v`, which
+/// does not parse: nothing is claimed of it.
 fn prop_may_reflect(name: &str) -> bool {
     !name.starts_with("on")
+}
+
+/// The global HTML properties, spelled exactly as their IDL attribute, that reflect the content
+/// attribute of their lowercased name on every HTML element (review 7 B1: `prop:TITLE` is an
+/// expando, `prop:className` writes `class`, `prop:ariaPressed` writes `aria-pressed`; only
+/// these are a proof of which attribute a forced property writes).
+const REFLECTING: [&str; 15] = [
+    "title",
+    "lang",
+    "dir",
+    "hidden",
+    "id",
+    "accessKey",
+    "tabIndex",
+    "draggable",
+    "spellcheck",
+    "translate",
+    "inert",
+    "autocapitalize",
+    "enterKeyHint",
+    "inputMode",
+    "slot",
+];
+
+/// The attributes `prop:name` on `tag` may write, where no reflection is proven
+/// ([`prop_reflects`]): on a plain HTML element its name lowercased, and the attribute an IDL
+/// attribute of another spelling reflects (`className`, `htmlFor`, `ariaPressed`, ...);
+/// `None` (any attribute) for a content or token-list setter, `dataset`, or another element.
+fn prop_may_write(tag: &str, name: &str) -> Option<Vec<String>> {
+    let html = !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && may_fold(tag);
+    let content = [
+        "innerHTML",
+        "outerHTML",
+        "textContent",
+        "innerText",
+        "outerText",
+        "dataset",
+        "attributes",
+    ];
+    if !html || content.contains(&name) {
+        return None;
+    }
+    let mut names = vec![name.to_ascii_lowercase()];
+    let renamed = match name {
+        "className" | "classList" => Some("class".to_owned()),
+        "htmlFor" => Some("for".to_owned()),
+        "httpEquiv" => Some("http-equiv".to_owned()),
+        "acceptCharset" => Some("accept-charset".to_owned()),
+        "defaultValue" => Some("value".to_owned()),
+        "defaultChecked" => Some("checked".to_owned()),
+        "defaultSelected" => Some("selected".to_owned()),
+        "relList" => Some("rel".to_owned()),
+        _ => name
+            .strip_prefix("aria")
+            .filter(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+            .map(|rest| format!("aria-{}", rest.to_ascii_lowercase())),
+    };
+    names.extend(renamed);
+    Some(names)
+}
+
+/// The attribute `prop:name` on `tag` is proven to write: a plain HTML element (lowercase, no
+/// `-`, not SVG) and a [`REFLECTING`] property spelled exactly.
+fn prop_reflects(tag: &str, name: &str) -> Option<String> {
+    let html = !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && may_fold(tag);
+    (html && REFLECTING.contains(&name)).then(|| name.to_ascii_lowercase())
 }
 
 /// The module's `const` object literals a spread may read keys from ([`ConstObjects::of`]).
@@ -372,6 +451,13 @@ pub struct Writers<'e, 'a> {
     listeners: FxHashMap<String, (Key, Written<'e, 'a>)>,
     /// The last writer the model cannot name (it may write any sink).
     unknown: Option<Key>,
+    /// The last forced property not proven to reflect a named attribute ([`prop_reflects`])
+    /// that may write any attribute ([`prop_may_write`]: content, a non-HTML element's).
+    unknown_attribute: Option<Key>,
+    /// Per attribute name (folded), the last forced property not proven to reflect it that
+    /// may write it ([`prop_may_write`]): no proof, never a replacement (review 7 B1).
+    maybe: FxHashMap<String, Key>,
+    tag: String,
     fold: bool,
     /// What code outside the element may write after it is rendered (a `ref`, a query, ...).
     outside: &'e crate::Outside,
@@ -404,6 +490,9 @@ impl<'e, 'a> Writers<'e, 'a> {
             attributes: FxHashMap::default(),
             listeners: FxHashMap::default(),
             unknown: None,
+            unknown_attribute: None,
+            maybe: FxHashMap::default(),
+            tag: tag.to_owned(),
             fold: may_fold(tag),
             outside,
         };
@@ -490,8 +579,25 @@ impl<'e, 'a> Writers<'e, 'a> {
             if !prop_may_reflect(property) {
                 return;
             }
-            let property = self.folded(property);
-            (&mut self.attributes, property)
+            let Some(attribute) = prop_reflects(&self.tag, property) else {
+                match prop_may_write(&self.tag, property) {
+                    Some(names) => {
+                        for name in names {
+                            let entry = self.maybe.entry(self.folded(&name)).or_insert(key);
+                            if key > *entry {
+                                *entry = key;
+                            }
+                        }
+                    }
+                    None => {
+                        if self.unknown_attribute.is_none_or(|unknown| key > unknown) {
+                            self.unknown_attribute = Some(key);
+                        }
+                    }
+                }
+                return;
+            };
+            (&mut self.attributes, attribute)
         } else {
             match binding(name) {
                 Binding::Listener { event } => (&mut self.listeners, event),
@@ -525,11 +631,17 @@ impl<'e, 'a> Writers<'e, 'a> {
             Sink::Attribute(name) => self.outside.writes(name),
             Sink::Listener(event) => self.outside.writes(&format!("on{event}")),
         };
+        let unknown = match sink {
+            Sink::Attribute(name) => self
+                .unknown
+                .max(self.unknown_attribute)
+                .max(self.maybe.get(&self.folded(name)).copied()),
+            Sink::Listener(_) => self.unknown,
+        };
         Last {
             unknown_after: outside
-                || self
-                    .unknown
-                    .is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
+                || unknown.is_some_and(|unknown| best.is_none_or(|(best, _)| unknown > *best)),
+            unknown_any: unknown.is_some(),
             known: best.map(|((_, at), written)| (*at, *written)),
         }
     }

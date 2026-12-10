@@ -36,7 +36,7 @@ impl RootFacts {
         Self {
             spell_checker: config.render.0.spell_checker,
             jsx_packages: config.jsx_packages,
-            program: Arc::new(config.program.unwrap_or_default()),
+            program: Arc::new(config.program.unwrap_or_else(|| ProgramScan::unknown(root))),
         }
     }
 
@@ -105,8 +105,14 @@ pub(crate) fn of(root: &str) -> Arc<RootFacts> {
     let facts = Arc::new(RootFacts::read(&root));
     let mut guard = roots();
     READING.fetch_sub(1, Ordering::SeqCst);
+    // A read an invalidation ran across may have read the files before the event: its
+    // program scan is not this request's either (review 7 note), so nothing of it is known.
     if GENERATION.load(Ordering::SeqCst) != generation {
-        return facts;
+        return Arc::new(RootFacts {
+            spell_checker: Known::Unknown,
+            jsx_packages: facts.jsx_packages.clone(),
+            program: Arc::new(ProgramScan::unknown(&root)),
+        });
     }
     guard
         .get_or_insert_default()

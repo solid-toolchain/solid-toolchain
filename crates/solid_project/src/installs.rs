@@ -117,12 +117,32 @@ pub fn vscode_extension(root: &Path) -> bool {
 /// owns is compiled by that runtime's transform (`@vitejs/plugin-react`, Preact's preset),
 /// which prints `aria-checked={true}` as `"true"`, not by Solid's. A manifest that cannot be
 /// read is no such package.
+///
+/// A Babel configuration (review 7 B9: a `.babelrc`, a `babel.config.*`, a manifest's `babel`
+/// key, at or above the root or anywhere under it) leaves the compiler of the modules below it
+/// unknown (a plugin may rewrite the JSX before Solid's transform, `{}` included): its
+/// directory and every package below it are such packages too, and one at or above the root
+/// makes every package one.
 pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
+    let babel_name = |name: &std::ffi::OsStr| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with(".babelrc") || name.starts_with("babel.config."))
+    };
+    let babel_in = |directory: &Path| {
+        std::fs::read_dir(directory).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| babel_name(&entry.file_name()))
+        })
+    };
     let mut directories: Vec<std::path::PathBuf> = root
         .ancestors()
         .filter(|directory| directory.join("package.json").is_file())
         .map(Path::to_path_buf)
         .collect();
+    // Above the root: every module below.
+    let mut babel_everywhere = root.ancestors().skip(1).any(babel_in);
+    let mut babel: Vec<std::path::PathBuf> = Vec::new();
     for entry in ignore::WalkBuilder::new(root)
         .require_git(false)
         .hidden(false)
@@ -131,6 +151,15 @@ pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
         .flatten()
     {
         solid_kernel::work::tick();
+        if babel_name(entry.file_name())
+            && let Some(directory) = entry.path().parent()
+        {
+            if directory == root {
+                babel_everywhere = true;
+            } else {
+                babel.push(directory.to_path_buf());
+            }
+        }
         if entry.file_name() == "package.json"
             && entry.file_type().is_some_and(|kind| kind.is_file())
             && let Some(directory) = entry.path().parent()
@@ -142,18 +171,54 @@ pub fn jsx_packages(root: &Path) -> Vec<(String, bool)> {
     let mut packages: Vec<(String, bool)> = directories
         .into_iter()
         .filter_map(|directory| {
-            let elsewhere = std::fs::read_to_string(directory.join("package.json"))
+            let package = std::fs::read_to_string(directory.join("package.json"))
                 .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .is_some_and(|package| other_jsx_runtime(&package));
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            let babel_key = package
+                .as_ref()
+                .is_some_and(|package| package.get("babel").is_some());
+            if babel_key {
+                if directory.starts_with(root) && directory != root {
+                    babel.push(directory.clone());
+                } else {
+                    babel_everywhere = true;
+                }
+            }
+            let elsewhere = package.is_some_and(|package| other_jsx_runtime(&package));
             Some((
                 directory.to_str()?.trim_end_matches('/').to_owned(),
                 elsewhere,
             ))
         })
         .collect();
+    for directory in &babel {
+        if let Some(directory) = directory.to_str() {
+            packages.push((directory.trim_end_matches('/').to_owned(), true));
+        }
+    }
     packages.sort_unstable();
-    packages.dedup_by(|a, b| a.0 == b.0);
+    // A Babel directory (`true`) wins over its manifest's own entry.
+    packages.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 |= later.1;
+        }
+        same
+    });
+    for (package, elsewhere) in &mut packages {
+        let path = Path::new(package.as_str());
+        if babel_everywhere || babel.iter().any(|directory| path.starts_with(directory)) {
+            *elsewhere = true;
+        }
+    }
+    // Every module under the root, Babel above it or at it: the root's own entry (a module
+    // with no nearer package finds it).
+    if babel_everywhere && let Some(root) = root.to_str() {
+        let root = root.trim_end_matches('/').to_owned();
+        if let Err(at) = packages.binary_search_by(|(package, _)| package.cmp(&root)) {
+            packages.insert(at, (root, true));
+        }
+    }
     packages
 }
 
@@ -264,6 +329,11 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
             .and_then(|path| path.to_str().map(crate::normalize_path))
     };
     let mut scan = program::ProgramScan::bare(&frame(root).unwrap_or_default());
+    // A root that is no directory read whole (missing, a file, unreadable): nothing is known of
+    // the program (review 7 B4).
+    if !std::fs::metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return program::ProgramScan::unknown(&scan.root);
+    }
     for entry in ignore::WalkBuilder::new(root)
         .standard_filters(false)
         .hidden(false)
@@ -274,9 +344,13 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
                 .is_some_and(|name| UNSCANNED.contains(&name))
         })
         .build()
-        .flatten()
     {
         solid_kernel::work::tick();
+        // A part of the tree the walk could not read: anything may be there (review 7 B4).
+        let Ok(entry) = entry else {
+            scan.page_marks |= program::flags::UNREAD;
+            continue;
+        };
         // A link the walk does not follow: what it names is not read (review lane-a B1, B2).
         if entry.path_is_symlink() {
             match frame(entry.path()) {
@@ -297,15 +371,18 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         let read = || read_scanned(path);
         let directory = path.parent().unwrap_or(root);
         if SOURCES.contains(&extension.as_str()) {
-            let (flags, names) = match read() {
+            let (flags, names, imports) = match read() {
                 Some(text) => {
                     let scanned = scan_file(root, path, &text);
-                    (scanned.0, scanned.2)
+                    (scanned.0, scanned.2, Some(scanned.3))
                 }
-                None => (program::flags::UNREAD, Vec::new()),
+                None => (program::flags::UNREAD, Vec::new(), None),
             };
             match frame(path) {
                 Some(path) => {
+                    if let Some(imports) = imports {
+                        scan.imports.push((path.clone().into(), imports));
+                    }
                     if !names.is_empty() {
                         scan.module_names.push((
                             path.clone().into(),
@@ -364,6 +441,7 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
         }
     }
     scan.modules.sort_unstable();
+    scan.imports.sort_unstable();
     scan.module_names.sort_unstable();
     scan.page_ids.sort_unstable();
     scan.page_ids.dedup();
@@ -384,25 +462,59 @@ pub fn program_scan(root: &Path) -> solid_semantic::program::ProgramScan {
 /// [`program::scan_module`]: solid_semantic::program::scan_module
 /// [`flags::OUTSIDE`]: solid_semantic::program::flags::OUTSIDE
 /// [`flags::BUILD`]: solid_semantic::program::flags::BUILD
-fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>, Vec<String>) {
+fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>, Vec<String>, u64) {
     use solid_semantic::program;
     let directory = path.parent().unwrap_or(root);
     let source_type =
         oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
     let scanned = program::scan_module(text, source_type);
-    let outside = scanned.specifiers.into_iter().find(|specifier| {
-        (specifier.starts_with("./") || specifier.starts_with("../"))
-            && !resolves_inside(root, directory, specifier)
-    });
+    let imports = program::imports_hash(&scanned.specifiers);
+    // Every import, not the first outside only (review 7 B4: an empty package module first,
+    // then a page writer): a path (relative, or absolute, which Vite reads against the root
+    // and then the file system) landing on no file the scan reads, or a project alias
+    // (`~/`, `@/`, `#…`) or a `file:` URL, which the scan does not resolve.
+    let reaches = program::flags::DOM | program::flags::OUTSIDE_DOM;
+    let mut outside = None;
+    let mut dom = 0;
+    for specifier in &scanned.specifiers {
+        let relative = specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier == "."
+            || specifier == "..";
+        let lands_outside = if specifier.starts_with("~/")
+            || specifier.starts_with("@/")
+            || specifier.starts_with('#')
+            || specifier.starts_with("file:")
+        {
+            dom = reaches;
+            true
+        } else if relative {
+            let inside = resolves_inside(root, directory, specifier);
+            if !inside && lands_on_page_code(directory, specifier) {
+                dom = reaches;
+            }
+            !inside
+        } else if let Some(rest) = specifier.strip_prefix('/') {
+            // `/x`: the root's `x` where it is a file, else the file system's `/x`.
+            let from_root = landing(root, rest);
+            let inside = from_root
+                .as_ref()
+                .is_some_and(|candidate| read_under(root, candidate));
+            if !inside && (from_root.is_some() || landing(Path::new("/"), rest).is_some()) {
+                dom = reaches;
+            }
+            !inside
+        } else {
+            false
+        };
+        if lands_outside && outside.is_none() {
+            outside = Some(specifier.clone());
+        }
+    }
     match outside {
         Some(outside) => {
             // What it loads is not read: it may branch on the build, and may write a mark;
             // project code there may reach the DOM too.
-            let dom = if lands_on_page_code(directory, &outside) {
-                program::flags::DOM | program::flags::OUTSIDE_DOM
-            } else {
-                0
-            };
             (
                 scanned.flags
                     | program::flags::OUTSIDE
@@ -412,9 +524,10 @@ fn scan_file(root: &Path, path: &Path, text: &str) -> (u8, Option<String>, Vec<S
                     | dom,
                 Some(outside),
                 scanned.names,
+                imports,
             )
         }
-        None => (scanned.flags, None, scanned.names),
+        None => (scanned.flags, None, scanned.names, imports),
     }
 }
 
@@ -454,6 +567,24 @@ pub fn program_moved(
             .is_some_and(|part| UNSCANNED.contains(&part))
     }) {
         return false;
+    }
+    // A Babel configuration: it moves which packages another compiler may own
+    // ([`jsx_packages`], read with the scan; review 7 B9).
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".babelrc") || name.starts_with("babel.config."))
+    {
+        return true;
+    }
+    // A link at the path or on the way to it: the scan reads none and the reads below would
+    // follow it (review 7 B12: a module replaced by a link to a file outside).
+    let mut on_the_way = root.to_path_buf();
+    for part in rest.components() {
+        on_the_way.push(part);
+        if std::fs::symlink_metadata(&on_the_way).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return true;
+        }
     }
     let extension = path
         .extension()
@@ -510,7 +641,16 @@ pub fn program_moved(
     };
     // An import landing outside: read again; one that landed outside (`OUTSIDE` kept) and now
     // lands inside changes the flags too.
-    let (flags, outside, names) = scan_file(root, path, &text);
+    let (flags, outside, names, imports) = scan_file(root, path, &text);
+    // The specifiers it loads moved: a host's live text is trusted against them (review 7 B4).
+    let imports_before = scan
+        .imports
+        .iter()
+        .find(|(module, _)| **module == *framed)
+        .map(|(_, imports)| *imports);
+    if imports_before != Some(imports) {
+        return true;
+    }
     let names_before = scan
         .module_names
         .iter()

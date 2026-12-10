@@ -58,6 +58,119 @@ const IN_PLACE: [&str; 10] = [
     "NoHydration",
 ];
 
+/// The HTML elements that always render their children in place, never hiding them (review 7
+/// B8): an element below any other (`<dialog>`, `<details>`, `<template>`, `<iframe>`,
+/// `<select>`, `<noscript>`, `<video>`'s fallback, a custom element's shadow root without a
+/// slot, an SVG or MathML element) is not proven exposed.
+const ALWAYS_RENDERS: [&str; 68] = [
+    "a",
+    "abbr",
+    "address",
+    "article",
+    "aside",
+    "b",
+    "bdi",
+    "bdo",
+    "blockquote",
+    "body",
+    "button",
+    "caption",
+    "cite",
+    "code",
+    "data",
+    "dd",
+    "del",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "i",
+    "ins",
+    "kbd",
+    "label",
+    "legend",
+    "li",
+    "main",
+    "mark",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "samp",
+    "search",
+    "section",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "u",
+    "ul",
+    "var",
+];
+
+/// The attribute names (any case, any `prop:`/`attr:` namespace) that replace an element's
+/// children with text or markup: nothing written below it is placed.
+const REPLACES_CHILDREN: [&str; 5] = [
+    "innerhtml",
+    "outerhtml",
+    "textcontent",
+    "innertext",
+    "children",
+];
+
+/// Whether a native element `element` renders its children where they stand, as far as the
+/// module proves (review 7 B7, B8): an [`ALWAYS_RENDERS`] tag, every spread closed
+/// ([`CheckCx::spreads_closed`]: a component's `{...props}` or a literal `innerHTML` key is
+/// not), no attribute that replaces its children ([`REPLACES_CHILDREN`]).
+fn renders_children(cx: &CheckCx<'_, '_>, element: &JSXElement<'_>) -> bool {
+    let JSXElementName::Identifier(tag) = &element.opening_element.name else {
+        return false;
+    };
+    ALWAYS_RENDERS.contains(&tag.name.as_str())
+        && cx.spreads_closed(element, &[])
+        && element
+            .opening_element
+            .attributes
+            .iter()
+            .all(|item| match item {
+                JSXAttributeItem::Attribute(attribute) => {
+                    let name = match &attribute.name {
+                        JSXAttributeName::Identifier(name) => name.name.as_str(),
+                        JSXAttributeName::NamespacedName(name) => name.name.name.as_str(),
+                    };
+                    !REPLACES_CHILDREN
+                        .iter()
+                        .any(|replaces| replaces.eq_ignore_ascii_case(name))
+                }
+                JSXAttributeItem::SpreadAttribute(_) => true,
+            })
+}
+
 /// The function a JSX element is the result of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
@@ -135,6 +248,12 @@ impl CheckCx<'_, '_> {
     /// up to a mount point ([`Mounts`]), and what the pages and the program's modules write
     /// (`ProgramScan::marks`). With no root read, unknown.
     pub(crate) fn mounted_marks(&self, element: &JSXElement<'_>) -> Option<u8> {
+        self.mounted_marks_at(element.span)
+    }
+
+    /// [`CheckCx::mounted_marks`] of the element at `span` (its opening element's will do: the
+    /// same start).
+    fn mounted_marks_at(&self, span: oxc_span::Span) -> Option<u8> {
         let facts = self.program_facts()?;
         let mounts = self.shared.mounts.get_or_init(|| {
             let mut walk = Walk {
@@ -148,9 +267,51 @@ impl CheckCx<'_, '_> {
             walk.visit_program(&self.module.program);
             walk.mounts
         });
-        let position = *mounts.positions.get(&element.span.start)?;
+        let position = *mounts.positions.get(&span.start)?;
         let around = mounts.marks(position, &mut Vec::new())?;
+        // JSX no build renders (`false && <div />`: review 7 B7) is placed nowhere.
+        if self.dead(span, solid_semantic::host::Build::Client) {
+            return None;
+        }
         Some(around | facts.marks)
+    }
+
+    /// Whether `element` is proven placed in a page ([`CheckCx::mounted_marks`] known: every
+    /// element around it up to a mount point renders it in place, its JSX not dead): what a
+    /// report base (main) never made on it needs (review 7 B7), whatever marks it has.
+    pub(crate) fn placed(&self, span: oxc_span::Span) -> bool {
+        self.mounted_marks_at(span).is_some()
+    }
+
+    /// Every JSX element of the module [`CheckCx::placed`] proves placed, kept for the module's
+    /// host rule ([`crate::Shared::placed`]); only where code outside the elements is known
+    /// (`CheckCx::outside_writers`), which every such report needs too.
+    pub(crate) fn prime_placed(&self) {
+        self.shared.placed.get_or_init(|| {
+            let mut placed = FxHashSet::default();
+            if self.outside_writers().any() || !self.source().contains('<') {
+                return placed;
+            }
+            struct Elements<'s, 'x, 'y> {
+                cx: &'s CheckCx<'x, 'y>,
+                placed: &'s mut FxHashSet<u32>,
+            }
+            impl<'a> Visit<'a> for Elements<'_, '_, '_> {
+                fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+                    solid_kernel::work::tick();
+                    if self.cx.placed(element.span) {
+                        self.placed.insert(element.span.start);
+                    }
+                    walk::walk_jsx_element(self, element);
+                }
+            }
+            Elements {
+                cx: self,
+                placed: &mut placed,
+            }
+            .visit_program(&self.module.program);
+            placed
+        });
     }
 
     /// The marks `element` itself may write but its attributes named in `except`: an attribute
@@ -440,6 +601,34 @@ impl Walk<'_, '_, '_, '_> {
         })
     }
 
+    /// Whether `expression` is proven an array: an array literal, `Array.from`/`Array.of`,
+    /// `Object.keys`/`values`/`entries` (the globals unbound), a top-level `const` bound to one.
+    fn array(&self, expression: &Expression<'_>, depth: usize) -> bool {
+        match expression.without_parentheses().get_inner_expression() {
+            Expression::ArrayExpression(_) => true,
+            Expression::CallExpression(call) => {
+                let Some(member) = call.callee.as_member_expression() else {
+                    return false;
+                };
+                let Expression::Identifier(object) = member.object().without_parentheses() else {
+                    return false;
+                };
+                let method = member.static_property_name();
+                let method = method.as_ref().and_then(|name| name.as_str());
+                self.unbound(object)
+                    && match object.name.as_str() {
+                        "Array" => matches!(method, Some("from" | "of")),
+                        "Object" => matches!(method, Some("keys" | "values" | "entries")),
+                        _ => false,
+                    }
+            }
+            Expression::Identifier(identifier) if depth == 0 => self
+                .symbol(identifier)
+                .is_some_and(|symbol| self.const_init(symbol, |init| self.array(init, depth + 1))),
+            _ => false,
+        }
+    }
+
     fn unbound(&self, identifier: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
         identifier
             .reference_id
@@ -480,6 +669,9 @@ impl Walk<'_, '_, '_, '_> {
             match kind {
                 AstKind::JSXElement(parent) => {
                     if native(&parent.opening_element.name) {
+                        if !renders_children(self.cx, parent) {
+                            return unknown;
+                        }
                         marks |= own_marks(self.cx, parent, &[]);
                     } else if !self.in_place(&parent.opening_element.name) {
                         return unknown;
@@ -534,15 +726,17 @@ impl Walk<'_, '_, '_, '_> {
                 AstKind::CallExpression(call) => {
                     // `items.map((item) => <li />)` as a child: the callback's result is
                     // inserted where the call stands.
-                    let mapped = call
-                        .callee
-                        .as_member_expression()
-                        .and_then(|member| member.static_property_name())
-                        .is_some_and(|name| matches!(name.as_str(), Some("map" | "flatMap")))
-                        && call
-                            .arguments
-                            .first()
-                            .is_some_and(|first| first.span().contains_inclusive(child));
+                    // Only an array's: another object's `map` may drop what its callback
+                    // returns (review 7 B8).
+                    let mapped = call.callee.as_member_expression().is_some_and(|member| {
+                        member
+                            .static_property_name()
+                            .is_some_and(|name| matches!(name.as_str(), Some("map" | "flatMap")))
+                            && self.array(member.object(), 0)
+                    }) && call
+                        .arguments
+                        .first()
+                        .is_some_and(|first| first.span().contains_inclusive(child));
                     if !mapped {
                         return unknown;
                     }
@@ -648,6 +842,16 @@ impl Walk<'_, '_, '_, '_> {
 }
 
 use oxc_span::GetSpan;
+
+impl crate::Shared {
+    /// [`CheckCx::placed`] for a host's rule that has no facts of the module (`solid_project`'s
+    /// no-accessor-as-prop): the primed answer ([`CheckCx::prime_placed`]), else `false`.
+    pub fn placed(&self, start: u32) -> bool {
+        self.placed
+            .get()
+            .is_some_and(|placed| placed.contains(&start))
+    }
+}
 
 impl<'a> Visit<'a> for Walk<'_, '_, '_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
