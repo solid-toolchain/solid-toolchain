@@ -318,7 +318,7 @@ pub fn program<R: Resolver>(
     while !wave.is_empty() {
         modules += wave.len();
         let chunk = wave.len().div_ceil(threads);
-        let results: Vec<(Vec<Reason>, Vec<(String, Node)>)> = std::thread::scope(|scope| {
+        let results: Vec<ChunkRead> = std::thread::scope(|scope| {
             let handles: Vec<_> = wave
                 .chunks(chunk.max(1))
                 .map(|chunk| {
@@ -608,6 +608,9 @@ impl Module {
         }
     }
 }
+
+/// What one thread of [`program`]'s wave read: the reasons, and each module's [`Node`] by name.
+type ChunkRead = (Vec<Reason>, Vec<(String, Node)>);
 
 /// What [`visit`] read of one module, for the realms ([`realms`]): the premises its own hooks
 /// break, whether it may load a module the host does not follow, and the files it loads.
@@ -1473,8 +1476,15 @@ mod tests {
         let routes = Routes {
             hook: Premises::READ,
             loads: vec!["./a".to_owned(), "pkg/x".to_owned()],
+            opaque: false,
         };
         assert_eq!(decode(&encode(&routes)), Some(routes));
+        let opaque = Routes {
+            hook: Premises::ALL,
+            loads: Vec::new(),
+            opaque: true,
+        };
+        assert_eq!(decode(&encode(&opaque)), Some(opaque));
         let plain = Routes::default();
         assert_eq!(decode(&encode(&plain)), Some(plain));
         assert_eq!(decode(&[8]), None);
