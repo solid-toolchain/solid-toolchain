@@ -4090,6 +4090,11 @@ fn a_deferred_import_is_worked_out_before_the_props_answer() {
             ),
             ("config/paths.json", paths),
             (
+                "node_modules/row/package.json",
+                r#"{ "name": "row", "type": "module", "main": "index.js" }"#,
+            ),
+            ("node_modules/row/index.js", "export const row = 1;\n"),
+            (
                 "node_modules/solid-js/package.json",
                 r#"{ "name": "solid-js", "type": "module", "main": "index.js" }"#,
             ),
@@ -4117,4 +4122,100 @@ fn a_deferred_import_is_worked_out_before_the_props_answer() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Review 4 (pr2-a): `--eager-packages` promises the lazy run's diagnostics. A package's own
+/// computed load (`@solidjs/web`'s hydration `import(url)`) is read by neither: with constant
+/// sites the world closes in both modes. A changing site keeps the report in both.
+#[test]
+fn eager_packages_agree_on_the_props_answer() {
+    let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
+    let constant = "import { Row } from './Row.jsx';\nimport { render } from '@solidjs/web';\nexport const App = () => <Row label=\"a\" />;\nrender(() => <App />, document.getElementById('app'));\n";
+    let changing = "import { Row } from './Row.jsx';\nimport { render } from '@solidjs/web';\nimport { createSignal } from 'solid-js';\nconst [n] = createSignal(0);\nexport const App = () => <Row label={n()} />;\nrender(() => <App />, document.getElementById('app'));\n";
+    // A package named like the module (`row`): the lazy run reads the specifier as text, and so
+    // must the eager one, which resolves it to the package's file.
+    let named = "import { Row } from './Row.jsx';\nimport { render } from '@solidjs/web';\nimport 'row';\nexport const App = () => <Row label=\"a\" />;\nrender(() => <App />, document.getElementById('app'));\n";
+    for (test, app, expected) in [
+        ("eager-constant", constant, false),
+        ("eager-changing", changing, true),
+        ("eager-named", named, true),
+    ] {
+        let dir =
+            std::env::temp_dir().join(format!("solid-check-cli-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in [
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "package.json",
+                r#"{ "name": "app", "private": true, "type": "module" }"#,
+            ),
+            (
+                "index.html",
+                "<div id=\"app\"></div><script type=\"module\" src=\"/src/App.jsx\"></script>\n",
+            ),
+            (
+                "node_modules/@solidjs/web/package.json",
+                r#"{ "name": "@solidjs/web", "type": "module", "main": "index.js" }"#,
+            ),
+            (
+                "node_modules/@solidjs/web/index.js",
+                "export function render(fn) { return fn(); }\nexport function hydrate(entry) { return import(entry); }\n",
+            ),
+            (
+                "node_modules/row/package.json",
+                r#"{ "name": "row", "type": "module", "main": "index.js" }"#,
+            ),
+            ("node_modules/row/index.js", "export const row = 1;\n"),
+            (
+                "node_modules/solid-js/package.json",
+                r#"{ "name": "solid-js", "type": "module", "main": "index.js" }"#,
+            ),
+            (
+                "node_modules/solid-js/index.js",
+                "export const createSignal = (v) => [() => v, () => {}];\n",
+            ),
+            ("src/Row.jsx", row),
+            ("src/App.jsx", app),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        for args in [&["--no-cache"][..], &["--no-cache", "--eager-packages"][..]] {
+            let (_, out, _) = run(&dir, args);
+            let reported = out.contains("src/Row.jsx") && out.contains("solid/reactivity");
+            assert_eq!(reported, expected, "{test} {args:?}: {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Review 4, blocker 7 (pr2-a): a callback imported from another module, returning `true`,
+/// called through a `const` holding the prop: no evidence the branch changes (main is silent).
+#[test]
+fn an_imported_constant_callback_is_no_evidence() {
+    let dir = std::env::temp_dir().join(format!(
+        "solid-check-cli-{}-imported-callback",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (
+            "package.json",
+            r#"{ "name": "app", "private": true, "type": "module" }"#,
+        ),
+        ("src/helpers.js", "export const constantYes = () => true;\n"),
+        (
+            "src/App.jsx",
+            "import { constantYes } from './helpers.js';\nfunction Child(props) {\n  const choose = props.choose;\n  if (choose(true)) return <div>yes</div>;\n  return <div>no</div>;\n}\nexport function App() { return <Child choose={constantYes} />; }\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let (_, out, _) = run(&dir, &["--no-cache", "--no-types"]);
+    assert!(!out.contains("components-return-once"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

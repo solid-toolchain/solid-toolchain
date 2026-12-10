@@ -28,17 +28,22 @@
 //!   a graph file no graph file imports, every code file the graph does not hold, every file of
 //!   a cycle no root reaches) must be recognised, or the world is open. Recognised: a
 //!   TypeScript declaration file; a test or a story by the runners' default globs; a module an
-//!   HTML page's `<script src>` loads; a config read in full (`*.config.*`, a bundler's
-//!   driver, every file one imports, at any depth: [`crate::foreign_config`]); and a script no
+//!   HTML page's `<script src>` loads, or an inline script imports (tags case aside); a config
+//!   read in full (`*.config.*`, a bundler's driver, every file one imports, at any depth:
+//!   [`crate::foreign_config`]); and a script no
 //!   tool reads as its config ([`configurable`]: no default export, no CommonJS export, no
 //!   loader hook, no hook registration, no Bun runtime, no Babel; not in `.storybook`, not a
-//!   gulp, Grunt or Jake file). A config is read in full: every plugin modelled, every alias
-//!   value a literal path, every import placed (a file read as a config, a Node built-in, a
-//!   bundler, a modelled plugin), no computed load, no `createRequire`, no `JSON.parse`, no key
-//!   naming a config it does not read (`projects` but inline ones, `extends` but `true`,
-//!   `root`, `configFile`, `viteFinal`). A `package.json` script handing a tool a config
-//!   (`--config`, `-c`, `--config-dir`) or a runtime a preload (`node --import`, …) names a
-//!   config the walk reads, or the world is open.
+//!   gulp, Grunt or Jake file). A config is read in full and by value
+//!   ([`crate::foreign_config`]): every plugin modelled (resolved through its binding), every
+//!   string it builds evaluated and read for the module's name, nothing from outside its text
+//!   (no `fs`, no `JSON` but `stringify`, no call of an unmodelled function, the environment
+//!   only as a boolean), every import placed, no computed load, no key naming a config it does
+//!   not read (`projects` but inline ones, `extends` but `true`, `root`, `configFile`,
+//!   `viteFinal`). A `package.json` script handing a tool a config (`--config`, `-c`,
+//!   `--config-dir`) or a runtime a preload (`node --import`, …) names a config the walk reads
+//!   in full whatever its name, or the world is open; each such path is a dependency, there or
+//!   not. A package's module (under `node_modules`, held only with `--eager-packages`) is not
+//!   read: its imports count as the lazy load's externals do.
 //!
 //!   A file the graph does not hold is judged by the literal specifiers it names (code), or by
 //!   its text (a config, `package.json`, `tsconfig*.json` and every config its `extends` chain
@@ -410,7 +415,7 @@ impl FileFacts {
             globals: globals_of(scoping),
             rendered_here,
             bundler_open: crate::foreign_config::drives_bundler(program)
-                && crate::foreign_config::program_opens(program),
+                && crate::foreign_config::program_opens(program, scoping),
             configurable: configurable(text, program, scoping),
         }
     }
@@ -516,6 +521,19 @@ impl Index {
         index
     }
 
+    /// [`Index::of`] `text`, and of each of `strings` (what a text builds or decodes, as a
+    /// quoted specifier: a name at its start counts).
+    pub(crate) fn with_strings(text: &str, strings: &[String]) -> Self {
+        let mut index = Index::of(text);
+        for string in strings {
+            solid_kernel::work::add(string.len());
+            index.add(&format!("\"{string}\""));
+            let last = string.rsplit('/').next().unwrap_or(string);
+            index.dots |= matches!(last, "." | "..");
+        }
+        index
+    }
+
     /// The runs of `text`, added.
     fn add(&mut self, text: &str) {
         let lower = text.to_lowercase();
@@ -618,6 +636,9 @@ enum Kind {
     /// A build tool's config (code named `*.config.*`; read so too: code that drives a
     /// bundler, and code a config imports): its text is watched, its aliases read.
     Config,
+    /// A config a `package.json` script hands a tool by name (`--config`, `-c`): read in full
+    /// whatever its name ([`Kind::Config`] but an inert tool's name read too).
+    Selected,
     /// A manifest (`package.json`, `tsconfig*.json`, …): its text is watched.
     Manifest,
     /// A TypeScript config another extends (any name): its text is watched, its `paths` read.
@@ -967,7 +988,8 @@ impl Part {
         let name = path.file_name()?.to_str()?;
         let typescript = name.starts_with("tsconfig") || name.starts_with("jsconfig");
         match kind {
-            Kind::Page if !text.contains("<script") => Some(Part::default()),
+            // HTML lowercases tag names: `<SCRIPT>` is a script (review 4).
+            Kind::Page if !text.to_ascii_lowercase().contains("<script") => Some(Part::default()),
             Kind::Page => Some(Part {
                 scripts: page_scripts(&text),
                 watched: Some(Arc::new(Index::of(&text))),
@@ -977,16 +999,23 @@ impl Part {
             // A config whose plugins or aliases may add a way to the module the graph does not
             // see ([`crate::foreign_config`]): `None`. What it imports is a config too (an
             // inert tool's aside: its imports never reach the app's build).
-            Kind::Config => Some(Part {
-                aliases: crate::foreign_config::config_read(path.to_str()?, &text)?,
-                imports: if crate::foreign_config::inert(name) {
-                    Vec::new()
-                } else {
-                    specifiers(path.to_str()?, &text)?
-                },
-                watched: Some(Arc::new(Index::of(&text))),
-                ..Part::default()
-            }),
+            Kind::Config | Kind::Selected => {
+                let read = crate::foreign_config::config_read(
+                    path.to_str()?,
+                    &text,
+                    kind == Kind::Selected,
+                )?;
+                Some(Part {
+                    aliases: read.keys,
+                    imports: if kind == Kind::Config && crate::foreign_config::inert(name) {
+                        Vec::new()
+                    } else {
+                        specifiers(path.to_str()?, &text)?
+                    },
+                    watched: Some(Arc::new(Index::with_strings(&text, &read.strings))),
+                    ..Part::default()
+                })
+            }
             Kind::Manifest if crate::foreign_config::manifest_opens(name, &text) => None,
             Kind::Manifest => Some(Part {
                 named: if name == "package.json" {
@@ -1229,6 +1258,34 @@ impl World {
                 typescript.push((path.clone(), part));
             }
         }
+        // Each file a manifest's script hands a tool as its config is a config the walk reads in
+        // full, whatever its name (an explicit `--config release.config.mjs` overrides the
+        // inert tools' names, review 4); a directory (Storybook's `-c`) holds configs the walk
+        // does not read. Each path asked about is a dependency, there or not (a preload
+        // created or deleted moves the walk, review 4).
+        for path in &named {
+            solid_kernel::work::tick();
+            disk.probed.insert(path.clone());
+            if path.is_dir() {
+                return None;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            if listing.files.get(path) != Some(&Kind::Config) {
+                return None;
+            }
+            // A config of an inert tool's name was read by its name only: read it in full.
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(crate::foreign_config::inert)
+            {
+                let part = disk.part(path, Kind::Selected, texts)?;
+                gathered.add(&part);
+                configs.push((path.clone(), part));
+            }
+        }
         // Every file a config imports, at any depth, is read as a config: a `mergeConfig` base,
         // an alias table. One the walk cannot place opens the world.
         let mut seen: FxHashSet<PathBuf> = configs.iter().map(|(path, _)| path.clone()).collect();
@@ -1274,6 +1331,13 @@ impl World {
         let mut edges: Vec<(FileId, FileId)> = Vec::new();
         for file in graph.files() {
             solid_kernel::work::tick();
+            // A package's module (under `node_modules`): the default lazy load never holds one
+            // (its imports stay outside the project, read below as external), and `--eager-packages`
+            // promises the same diagnostics, so its own loads are not read either (review 4:
+            // `@solidjs/web`'s hydration `import(entryUrl)` opened the eager world only).
+            if graph.path(file).is_some_and(in_packages) {
+                continue;
+            }
             let found = match facts(file) {
                 Some(found) => found,
                 // A module held summaries only (a package's, an ignored or outside file, no
@@ -1345,10 +1409,6 @@ impl World {
             // walk reads like any other; one elsewhere may import anything: the world is open.
             let deferred: FxHashSet<*const crate::scan::ImportRecord> =
                 graph.deferred(file).map(std::ptr::from_ref).collect();
-            // A package's module: its bare imports name packages (no `paths` there).
-            let package_module = graph
-                .path(file)
-                .is_some_and(|path| path.split('/').any(|part| part == "node_modules"));
             let unloaded: FxHashMap<*const crate::scan::ImportRecord, &str> = graph
                 .unloaded(file)
                 .map(|(record, answer)| (std::ptr::from_ref(record), answer))
@@ -1363,7 +1423,7 @@ impl World {
                     edges.push((file, to));
                 }
                 let key = std::ptr::from_ref(record);
-                if deferred.contains(&key) && !package_module {
+                if deferred.contains(&key) {
                     deferred_left.push((file, record.specifier.clone()));
                     continue;
                 }
@@ -1377,6 +1437,15 @@ impl World {
                     }
                 }
                 match target {
+                    // A package's module (`--eager-packages`): named as the lazy load names an
+                    // import it leaves outside the project.
+                    Target::File(to) if graph.path(to).is_some_and(in_packages) => {
+                        let package = package_name(&record.specifier);
+                        if valid_package_name(package) {
+                            world.packages.insert(package.to_owned());
+                        }
+                        specifiers.insert(record.specifier.clone());
+                    }
                     Target::File(_) => {}
                     Target::External | Target::Unresolved
                         if record.specifier.starts_with('.')
@@ -1412,13 +1481,6 @@ impl World {
         // Default-deny: every code file nothing imports is recognised, or the world is open.
         if !recognised_roots(&candidates, &edges, &disk_roots, &entries, &seen) {
             return None;
-        }
-        // Each file a manifest's script hands a tool as its config is a config the walk read; a
-        // directory (Storybook's `-c`) holds configs the walk does not read.
-        for path in &named {
-            if path.is_dir() || path.is_file() && listing.files.get(path) != Some(&Kind::Config) {
-                return None;
-            }
         }
         if !unexplained.iter().all(|specifier| {
             aliases
@@ -1624,6 +1686,11 @@ fn drives<R: Resolver>(graph: &ModuleGraph<R>, facts: FactsOf<'_>, file: FileId)
             .iter()
             .any(|specifier| crate::foreign_config::is_bundler(specifier))
     })
+}
+
+/// Whether `path` is a package's module (under a `node_modules` directory).
+fn in_packages(path: &str) -> bool {
+    path.split('/').any(|part| part == "node_modules")
 }
 
 /// `path` with its `.` and `..` segments worked out as written.
@@ -1868,7 +1935,9 @@ fn declaration_file(path: &Path) -> bool {
         })
 }
 
-/// The `src` of each `<script>` of an HTML page (`text`), as written.
+/// The `src` of each `<script>` of an HTML page (`text`), as written, and each literal
+/// specifier an inline script (one with no `src`) imports (`import "/src/App.jsx"`): the
+/// modules the page loads (tag and attribute names case aside, as HTML reads them).
 fn page_scripts(text: &str) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
@@ -1879,6 +1948,21 @@ fn page_scripts(text: &str) -> Vec<String> {
         };
         let tag = &text[at..at + end];
         let tag_lower = &lower[at..at + end];
+        let before = found.len();
+        page_script_src(tag, tag_lower, &mut found);
+        if found.len() == before {
+            // An inline script: the modules its code imports by name.
+            let body = &text[at + end + 1..];
+            let close = lower[at + end + 1..].find("</script").unwrap_or(body.len());
+            found.extend(specifiers("inline.mjs", &body[..close]).unwrap_or_default());
+        }
+    }
+    found
+}
+
+/// The `src` attribute of one `<script` tag (`tag`, `tag_lower` its lowercase), if any.
+fn page_script_src(tag: &str, tag_lower: &str, found: &mut Vec<String>) {
+    {
         let mut from = 0;
         while let Some(found_at) = tag_lower[from..].find("src") {
             let start = from + found_at;
@@ -1906,7 +1990,6 @@ fn page_scripts(text: &str) -> Vec<String> {
             break;
         }
     }
-    found
 }
 
 /// The names `scoping`'s program reads as values with no binding, sorted.
@@ -1943,7 +2026,7 @@ fn disk_loads(path: &str, text: &str) -> Option<DiskRead> {
         loads: loads_of(text, &module.program, semantic.scoping()),
         globals: globals_of(semantic.scoping()),
         bundler_open: crate::foreign_config::drives_bundler(&module.program)
-            && crate::foreign_config::program_opens(&module.program),
+            && crate::foreign_config::program_opens(&module.program, semantic.scoping()),
         configurable: configurable(text, &module.program, semantic.scoping()),
     })
 }
@@ -1967,8 +2050,9 @@ fn loads_of(text: &str, program: &Program<'_>, scoping: &Scoping) -> LoadFacts {
         "Actual",
         "import.meta",
     ];
-    let dynamic_import = occurrences(text, "import")
-        .any(|at| skip_space(&text[at + "import".len()..]).starts_with('('));
+    // The graph's own prefilter (`crate::scan`): a comment may sit between `import` and its
+    // `(` (`import /* c */ (…)`, review 4).
+    let dynamic_import = solid_summary::shape::spells_import_expression(program, &['(', '/']);
     if !dynamic_import && !needles.iter().any(|needle| text.contains(needle)) {
         return facts;
     }
@@ -2003,22 +2087,6 @@ fn loads_of(text: &str, program: &Program<'_>, scoping: &Scoping) -> LoadFacts {
     }
     facts.evaluates = evaluates;
     facts
-}
-
-/// The byte offsets of `needle` in `text` not preceded by an identifier character or a `.`.
-fn occurrences<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    text.match_indices(needle)
-        .map(|(at, _)| at)
-        .filter(move |&at| {
-            !text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_alphanumeric() || matches!(before, '_' | '$' | '.'))
-        })
-}
-
-fn skip_space(text: &str) -> &str {
-    text.trim_start()
 }
 
 /// Whether the glob `pattern` (one path segment: `*`, `?`, `{a,b}`, `[…]` and `**`) may match

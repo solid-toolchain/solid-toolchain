@@ -1671,14 +1671,19 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
     }
 
     /// `callee`, called where `order` reads it, is a member of one of the component's props
-    /// objects at a key it does not hide (written in place, or a `const` of the component's own
-    /// run holding exactly that member read: `const g = props.f; g()`), under the props premise,
-    /// and some render site may pass there a function whose calls return different values
-    /// (not [`PropConstancy::inert_method`]: an arrow or function literal of no parameter
-    /// returning a constant, a primitive, nothing). Whether the member itself changes is
-    /// [`Evidence::props_member`]'s; this is the call's value (PR2 P1: the props object handed
-    /// to a this-free method as `this` is no longer a hand-off, so a constant function there
-    /// no longer hides that its calls may change).
+    /// objects at a key it does not hide, called as a method (`props.f()`, `props.f?.()`), under
+    /// the props premise, and some render site may pass there a function whose calls return
+    /// different values (not [`PropConstancy::inert_method`]: an arrow or function literal of
+    /// no parameter returning a constant, a primitive, nothing). Whether the member itself
+    /// changes is [`Evidence::props_member`]'s; this is the call's value (PR2 P1: the props
+    /// object handed to a this-free method as `this` is no longer a hand-off, so a constant
+    /// function there no longer hides that its calls may change; main reported these calls
+    /// through the hand-off).
+    ///
+    /// A failed [`PropConstancy::inert_method`] proof proves nothing changes: it is evidence
+    /// only where main had the hand-off (a method call). A plain call of a `const` holding the
+    /// member (`const g = props.f; g(true)`) hands nothing off, and main is silent there: so
+    /// is this (review 4, blocker 7: `(flag) => flag` called with `true` never changes).
     ///
     /// [`PropConstancy::inert_method`]: solid_semantic::prop_constancy::PropConstancy::inert_method
     fn called_prop_changes(&self, callee: &Expression<'_>, order: &Order) -> bool {
@@ -1687,28 +1692,10 @@ impl<'s, 'c, 'a, 'f> Evidence<'s, 'c, 'a, 'f> {
         if !order.reads(callee.span()) {
             return false;
         }
-        let member =
-            match callee {
-                node @ match_member_expression!(Expression) => node.to_member_expression(),
-                Expression::Identifier(identifier) => {
-                    let Some(symbol) = identifier.reference_id.get().and_then(|reference| {
-                        cx.facts.scoping.get_reference(reference).symbol_id()
-                    }) else {
-                        return false;
-                    };
-                    let Some((_, init)) = self.consts().iter().find(|(held, _)| {
-                        solid_kernel::work::tick();
-                        *held == symbol
-                    }) else {
-                        return false;
-                    };
-                    match super::unwrap_ts(init.without_parentheses()) {
-                        node @ match_member_expression!(Expression) => node.to_member_expression(),
-                        _ => return false,
-                    }
-                }
-                _ => return false,
-            };
+        let member = match callee {
+            node @ match_member_expression!(Expression) => node.to_member_expression(),
+            _ => return false,
+        };
         let Expression::Identifier(object) = member.object() else {
             return false;
         };

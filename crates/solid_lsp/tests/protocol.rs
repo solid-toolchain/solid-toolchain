@@ -2305,3 +2305,61 @@ fn a_deferred_import_naming_a_project_file_is_an_importer() {
         client.shutdown();
     }
 }
+
+/// Review 4, blocker 8 (pr2-a): a file a `package.json` script hands a runtime as a preload
+/// (`node --require ./preload.data`) is asked about on disk, there or not: creating it (no
+/// config the walk reads: the world opens) brings `Row`'s report back, deleting it settles it
+/// again. Each direction starts from a fresh server, whose first answer is the disk's.
+#[test]
+fn a_named_preload_created_or_deleted_settles_again() {
+    const RULE: &str = "solid/reactivity";
+    let row = "export function Row(props) {\n  const label = props.label;\n  return <div>{label}</div>;\n}\n";
+    let app = "import { Row } from './Row';\nexport const App = () => <Row label=\"a\" />;\n";
+    let manifest = r#"{ "name": "app", "private": true, "scripts": { "test": "node --require ./preload.data --test" } }"#;
+    for (present, typ) in [(false, 1), (true, 3)] {
+        let mut files = vec![
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("package.json", manifest),
+            ("src/Row.jsx", row),
+            ("src/App.jsx", app),
+        ];
+        if present {
+            files.push(("preload.data", "globalThis.preloaded = true;\n"));
+        }
+        let project = Project::new("props-preload", &files);
+        let mut client = Client::start(&project.root, json!({}), &[]);
+        let file = project.path("src/Row.jsx");
+        client.open(&file, row);
+        client.wait_loaded();
+        let reported = |published: &[(String, Vec<Value>)]| {
+            published
+                .iter()
+                .rev()
+                .find(|(at, _)| *at == uri(&file))
+                .map(|(_, diagnostics)| codes(diagnostics).contains(&RULE.to_owned()))
+        };
+        let published = client.take_published();
+        assert_eq!(
+            reported(&published),
+            Some(present),
+            "{present}: {published:#?}"
+        );
+        let preload = project.path("preload.data");
+        if present {
+            std::fs::remove_file(&preload).unwrap();
+        } else {
+            project.write("preload.data", "globalThis.preloaded = true;\n");
+        }
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri(&preload), "type": typ }] }),
+        );
+        let published = client.take_published();
+        assert_eq!(
+            reported(&published),
+            Some(!present),
+            "{present}: {published:#?}"
+        );
+        client.shutdown();
+    }
+}

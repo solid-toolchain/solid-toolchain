@@ -1942,8 +1942,16 @@ fn review_3_closed_world_holes_keep_the_report() {
     };
     let r_env = vite("`/src/${env.UI_COMPONENT}.tsx`");
     let r_env2 = vite("process.env.UI_ENTRY");
-    let literal = vite("'/lib/other.ts'");
-    let resolved = vite("fileURLToPath(new URL('./lib/other.ts', import.meta.url))").replace(
+    // `loadEnv` reads `.env` files: data from outside the config's text (review 4's value-based
+    // reading), whatever the alias.
+    let env_literal = vite("'/lib/other.ts'");
+    let plain = |alias: &str| {
+        format!(
+            "import {{ defineConfig }} from 'vite';\nimport solid from 'vite-plugin-solid';\nexport default defineConfig(({{ mode }}) => {{\n  return {{ plugins: [solid()], resolve: {{ alias: {{ ui: {alias} }} }} }};\n}});\n"
+        )
+    };
+    let literal = plain("'/lib/other.ts'");
+    let resolved = plain("fileURLToPath(new URL('./lib/other.ts', import.meta.url))").replace(
         "import solid",
         "import { fileURLToPath } from 'node:url';\nimport solid",
     );
@@ -2050,6 +2058,7 @@ fn review_3_closed_world_holes_keep_the_report() {
             1,
         ),
         ("r_env2", vec![("vite.config.js", &r_env2)], 1),
+        ("env_literal", vec![("vite.config.js", &env_literal)], 1),
         ("literal", vec![("vite.config.js", &literal)], 0),
         ("resolved", vec![("vite.config.js", &resolved)], 0),
         (
@@ -2348,4 +2357,300 @@ fn a_change_the_walk_never_read_settles_nothing_again() {
         unread * 10 < read,
         "an unrelated JSON edit: {unread} units, a page edit: {read}"
     );
+}
+
+/// Review 4: the closed world read configs by their text, so a config that builds a path, takes
+/// data from outside its text or calls a local function named like a plugin passed; an
+/// uppercase `<SCRIPT>`, a comment inside `import (…)` and an explicitly selected config of an
+/// inert tool's name were never read. Each missed caller (a changing site through `ui`, or an
+/// inline module) keeps `Row`'s report; the controls show which part of each check decides.
+#[test]
+fn review_4_value_based_configs_and_pages_keep_the_report() {
+    let vite = |head: &str, body: &str| {
+        format!(
+            "import solid from 'vite-plugin-solid';\n{head}\nexport default {{ plugins: [solid()], {body} }};\n"
+        )
+    };
+    let url = "import { fileURLToPath } from 'node:url';";
+    let path = "import path from 'node:path';";
+    let alias = |value: &str| vite(url, &format!("resolve: {{ alias: {{ ui: {value} }} }}"));
+    let concatenated = alias("fileURLToPath(new URL('./src/' + 'R' + 'ow.tsx', import.meta.url))");
+    let contiguous = alias("fileURLToPath(new URL('./src/Row.tsx', import.meta.url))");
+    let percent = alias("fileURLToPath(new URL('./src/%52ow.tsx', import.meta.url))");
+    let escaped = alias("'/src/R\\u006fw.tsx'");
+    let template = alias("`/src/${'R'}ow.tsx`");
+    let joined = vite(
+        path,
+        "resolve: { alias: { ui: path.join(__dirname, 'src', 'R' + 'ow.tsx') } }",
+    );
+    let built_other = alias("fileURLToPath(new URL('./lib/' + 'oth' + 'er.ts', import.meta.url))");
+    // `URL` imported from `node:url` is the global (synkopa's `site/redesign-react` config).
+    let imported_url = |path: &str| {
+        vite(
+            "import { fileURLToPath, URL } from 'node:url';",
+            &format!(
+                "resolve: {{ alias: {{ ui: fileURLToPath(new URL({path}, import.meta.url)) }} }}"
+            ),
+        )
+    };
+    let imported_other = imported_url("'./lib/other.ts'");
+    let imported_row = imported_url("'./src/' + 'R' + 'ow.tsx'");
+    let unknown = alias("fileURLToPath(new URL('./src/' + globalThis.name, import.meta.url))");
+    // Data from outside the text: any `JSON` but `stringify`, any `fs` read, any call not
+    // resolved to a modelled function.
+    let options = r#"{ "alias": { "ui": "./src/Row.tsx" } }"#;
+    let parse = |head: &str, call: &str| {
+        vite(
+            &format!(
+                "import {{ readFileSync }} from 'node:fs';\n{head}\nconst options = {call}(readFileSync(new URL('./build-options.json', import.meta.url), 'utf8'));"
+            ),
+            "resolve: options",
+        )
+    };
+    let destructured = parse("const { parse } = JSON;", "parse");
+    let direct = parse("", "JSON.parse");
+    let applied = vite(
+        "import { readFileSync } from 'node:fs';",
+        "resolve: Reflect.apply(JSON.parse, null, [readFileSync('./build-options.json', 'utf8')])",
+    );
+    let computed = parse("", "JSON['parse']");
+    let certificate = vite(
+        "import { readFileSync } from 'node:fs';",
+        "server: { https: { key: readFileSync('./key.pem') } }",
+    );
+    let stringified = vite("", "define: { __VERSION__: JSON.stringify('1') }");
+    let assembled = vite(
+        "",
+        "resolve: Object.fromEntries([['alias', { ui: '/lib/other.ts' }]])",
+    );
+    let method = vite(
+        "",
+        "resolve: { alias: { ui: '/lib/other.ts'.replace('other', 'x') } }",
+    );
+    let environment = vite("", "resolve: { mainFiles: [process.env.MAIN] }");
+    let environment_test = vite(
+        "",
+        "build: { minify: !!process.env.CI, sourcemap: process.env.CI ? true : false }",
+    );
+    // A local function named like a modelled plugin's import: no plugin.
+    let shadowed = |name: &str| {
+        format!(
+            "import compile from 'vite-plugin-solid';\nimport solid from 'vite-plugin-solid';\nexport default function configure() {{\n  function {name}() {{\n    return {{ name: 'local-paths', resolveId(id) {{ if (id === 'ui') return process.env.UI_TARGET ? '' : ''; }} }};\n  }}\n  return {{ plugins: [compile(), {name}()] }};\n}}\n"
+        )
+    };
+    let shadowing = shadowed("solid");
+    let renamed = shadowed("resolverPlugin");
+    let modelled = "import compile from 'vite-plugin-solid';\nimport solid from 'vite-plugin-solid';\nexport default function configure() {\n  return { plugins: [compile(), solid()] };\n}\n";
+    // An explicitly selected config of an inert tool's name.
+    let selected = |config: &str, program: &str| {
+        format!(
+            r#"{{ "name": "app", "private": true, "type": "module", "scripts": {{ "build": "{program} --config {config}" }} }}"#
+        )
+    };
+    let release = "import solid from 'vite-plugin-solid';\nimport resolve from './build-options.json';\nexport default { plugins: [solid()], resolve };\n";
+    let release_vite = selected("release.config.mjs", "vite");
+    let production_vite = selected("production.config.mjs", "vite");
+    let release_eslint = selected("release.config.mjs", "eslint");
+    let other_options = r#"{ "alias": { "ui": "./lib/other.ts" } }"#;
+    // Pages: an uppercase tag, an inline module.
+    let inline = |tag: &str| {
+        format!(
+            "<div id=\"app\"></div>\n<{tag} type=\"module\">\n  import {{ createSignal, createComponent }} from 'solid-js';\n  import {{ render }} from '@solidjs/web';\n  import {{ Row }} from './src/Row.tsx';\n  const [n, setN] = createSignal(0);\n  render(() => createComponent(Row, {{ get label() {{ return n(); }} }}), document.body);\n</{tag}>\n"
+        )
+    };
+    let upper = inline("SCRIPT");
+    let lower = inline("script");
+    // A comment between `import` and `(`.
+    let loader = |call: &str| {
+        format!(
+            "import {{ createSignal }} from 'solid-js';\nexport async function main() {{\n  const kind = 'Row';\n  const {{ Row: View }} = await {call}(`./${{kind}}.tsx`);\n  const [n] = createSignal(0);\n  return <View label={{n()}} />;\n}}\n"
+        )
+    };
+    let commented = loader("import /* selected widget */ ");
+    let plain = loader("import");
+    // One check each: an unknown global, a value of `fs`, a string built from a parameter, a
+    // compound assignment, a flag after an inert tool's name in a command.
+    let global = vite("", "resolve: hiddenResolve");
+    let fs_value = vite("import * as fs from 'node:fs';", "resolve: fs.hidden");
+    let built_unknown = "import solid from 'vite-plugin-solid';\nexport default ({ mode }) => ({ plugins: [solid()], resolve: { mainFiles: [mode + 'ow'] } });\n";
+    let compound = vite(
+        "let main = 'R';\nmain += 'ow';",
+        "resolve: { mainFiles: [main] }",
+    );
+    let inert_word = r#"{ "name": "app", "private": true, "type": "module", "scripts": { "build": "vite --config cfg --mode lint-staged" } }"#;
+    let joined_method = vite(
+        "const parts = ['R', 'ow'];",
+        "resolve: { mainFiles: [parts.join('')] } ",
+    );
+    let cases: Vec<Case<'_>> = vec![
+        ("global", vec![("vite.config.js", &global)], 1),
+        ("fs-value", vec![("vite.config.js", &fs_value)], 1),
+        ("built-unknown", vec![("vite.config.js", built_unknown)], 1),
+        ("compound", vec![("vite.config.js", &compound)], 1),
+        // A directory handed as the config (configs the walk does not read): the tool after
+        // an inert tool's name in the command is still the program's.
+        (
+            "inert-word",
+            vec![("package.json", inert_word), ("cfg/notes.txt", "x")],
+            1,
+        ),
+        ("joined-method", vec![("vite.config.js", &joined_method)], 1),
+        ("concatenated", vec![("vite.config.js", &concatenated)], 1),
+        ("contiguous", vec![("vite.config.js", &contiguous)], 1),
+        ("percent", vec![("vite.config.js", &percent)], 1),
+        ("escaped", vec![("vite.config.js", &escaped)], 1),
+        ("template", vec![("vite.config.js", &template)], 1),
+        ("joined", vec![("vite.config.js", &joined)], 1),
+        ("built-other", vec![("vite.config.js", &built_other)], 0),
+        (
+            "imported-url-other",
+            vec![("vite.config.js", &imported_other)],
+            0,
+        ),
+        (
+            "imported-url-row",
+            vec![("vite.config.js", &imported_row)],
+            1,
+        ),
+        ("unknown-part", vec![("vite.config.js", &unknown)], 1),
+        (
+            "destructured",
+            vec![
+                ("vite.config.js", &destructured),
+                ("build-options.json", options),
+            ],
+            1,
+        ),
+        (
+            "direct",
+            vec![("vite.config.js", &direct), ("build-options.json", options)],
+            1,
+        ),
+        (
+            "applied",
+            vec![
+                ("vite.config.js", &applied),
+                ("build-options.json", options),
+            ],
+            1,
+        ),
+        (
+            "computed-json",
+            vec![
+                ("vite.config.js", &computed),
+                ("build-options.json", options),
+            ],
+            1,
+        ),
+        ("certificate", vec![("vite.config.js", &certificate)], 1),
+        ("stringified", vec![("vite.config.js", &stringified)], 0),
+        ("assembled", vec![("vite.config.js", &assembled)], 1),
+        ("method", vec![("vite.config.js", &method)], 1),
+        ("environment", vec![("vite.config.js", &environment)], 1),
+        (
+            "environment-test",
+            vec![("vite.config.js", &environment_test)],
+            0,
+        ),
+        ("shadowing", vec![("vite.config.js", &shadowing)], 1),
+        ("renamed", vec![("vite.config.js", &renamed)], 1),
+        ("modelled", vec![("vite.config.js", modelled)], 0),
+        (
+            "release",
+            vec![
+                ("package.json", &release_vite),
+                ("release.config.mjs", release),
+                ("build-options.json", options),
+            ],
+            1,
+        ),
+        (
+            "production",
+            vec![
+                ("package.json", &production_vite),
+                ("production.config.mjs", release),
+                ("build-options.json", options),
+            ],
+            1,
+        ),
+        (
+            "release-other",
+            vec![
+                ("package.json", &release_vite),
+                ("release.config.mjs", release),
+                ("build-options.json", other_options),
+            ],
+            0,
+        ),
+        (
+            "release-eslint",
+            vec![
+                ("package.json", &release_eslint),
+                ("release.config.mjs", release),
+                ("build-options.json", options),
+            ],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (test, files, expected) in cases {
+        let mut files = files;
+        files.push(("src/Other.tsx", UI_OTHER));
+        // The configs on disk only (a JSON import the test resolver leaves unresolved would
+        // open the world in a held config).
+        let found = row_reports(
+            test,
+            &files,
+            Some(&["src/Row.tsx", "src/App.tsx", "src/Other.tsx"]),
+        );
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    let pages: Vec<Case<'_>> = vec![
+        ("upper", vec![("other.html", &upper)], 1),
+        ("lower", vec![("other.html", &lower)], 1),
+        ("commented", vec![("src/Loader.tsx", &commented)], 1),
+        ("plain", vec![("src/Loader.tsx", &plain)], 1),
+    ];
+    for (test, files, expected) in pages {
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Review 4 (note): an inline module script's import is a page entry, as a `<script src>` is:
+/// an `App` that exports a default is no unknown tool's config when a page imports it.
+#[test]
+fn an_inline_module_s_import_is_a_page_entry() {
+    let app = "import { Row } from './Row';\nconst App = () => <Row label=\"a\" />;\nexport default App;\n";
+    let mut wrong = Vec::new();
+    for (test, page, expected) in [
+        (
+            "inline",
+            Some(
+                "<div id=\"app\"></div><script type=\"module\">import \"/src/App.tsx\";</script>\n",
+            ),
+            0,
+        ),
+        (
+            "inline-upper",
+            Some(
+                "<div id=\"app\"></div><SCRIPT TYPE=\"module\">import \"/src/App.tsx\";</SCRIPT>\n",
+            ),
+            0,
+        ),
+        ("none", None, 1),
+    ] {
+        let mut files = vec![("src/App.tsx", app)];
+        files.extend(page.map(|page| ("index.html", page)));
+        let found = reports_with(test, &files);
+        if found != expected {
+            wrong.push(format!("{test}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

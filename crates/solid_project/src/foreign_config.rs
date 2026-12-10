@@ -5,37 +5,58 @@
 //! may be invisible, so the world is open whatever the module.
 //!
 //! Read in full, each config refuses the world unless every one of these holds (default-deny,
-//! review 3):
+//! review 3; read by value, review 4):
 //!
 //! - it mentions no Babel (case aside: a name, `babel-loader`, `babel-jest`, `@babel/*`, a
 //!   comment): Babel is detected, never modelled (owner ruling, 2026-12-10);
+//! - nothing in it brings data from outside its text: every call resolves through its binding
+//!   (a local `function solid()` is no plugin) to a function the config declares, a modelled
+//!   plugin, a file's export (read as a config in turn), `path`'s and `url`'s functions, a
+//!   bundler's `defineConfig`/`mergeConfig`/`createServer`/`build`/`preview`, or a global's
+//!   member that reads nothing (`JSON.stringify`, `Object.keys`, `Math.*`; never
+//!   `JSON.parse` in any form, `Object.assign`, `Object.fromEntries`, `Reflect`, `globalThis`,
+//!   `loadEnv`, a method of a value); no value of a Node built-in but `path`, `url` and
+//!   `process` (`fs` reads files) is named; `process.env` and `import.meta.env` are read only
+//!   where a boolean comes of them (a test, `!`, a comparison); no compound assignment, no
+//!   tagged template;
+//! - every string it builds (a `+`, a template with parts, a call of `path`'s or `url`'s
+//!   functions, `new URL(…)`) is evaluated, from literals, `__dirname`, `import.meta.url` and
+//!   `const`s of such values, and its value (decoded: `fileURLToPath` decodes `%52`, a literal
+//!   its escapes) is read beside the text for the module's name ([`ConfigRead::strings`]); one
+//!   that cannot be evaluated opens the world;
 //! - every `plugins` array (at any depth) holds only calls of a plugin modelled as adding no
 //!   import of a project module ([`MODELLED_PLUGINS`]), imported by name from its package and
 //!   given plain data only (no `projects`, `root`, `configFile`: the files they name are not
 //!   read);
 //! - no `presets` array holds anything, and no key is `babel`, `inject` or `moduleNameMapper`;
 //! - every `alias` (and webpack's `fallback`), written as a key or assigned
-//!   (`config.resolve.alias = …`), maps static keys (or `find` strings) to literal paths
-//!   (strings, `__dirname`, `import.meta.dirname`, `path`'s and `url`'s functions over them,
-//!   `new URL(…, import.meta.url)`, `process.cwd()`): what it names is in the config's text;
+//!   (`config.resolve.alias = …`), maps static keys (or `find` strings) to paths the config
+//!   evaluates;
 //! - no key names a config the walk does not read: `projects` and `workspace` but arrays of
 //!   inline projects, `extends` but `true`, `root`, `configFile` but `false`, `viteFinal`,
 //!   `webpackFinal`; no object spreads what is not an object literal (or a bundler's or
 //!   Playwright's data);
 //! - every import is placed: a file (read as a config in turn), a Node built-in, a bundler, a
 //!   modelled plugin, Playwright's or Vitest's package; no `import()` or `require` of no
-//!   literal, no `createRequire`, no `JSON.parse` (data from outside the text).
+//!   literal, no `createRequire`.
+//!
+//! The environment is a premise: what a variable holds is not the repository's, and a config
+//! may read it only as a boolean.
 //!
 //! Configs of tools whose `plugins` cannot touch a module's imports (linters, formatters, CSS
-//! tools: [`INERT_PREFIXES`]) are not read: their text is watched as any config's.
+//! tools: [`INERT_PREFIXES`]) are not read: their text is watched as any config's. A config a
+//! `package.json` script hands a tool explicitly (`vite --config release.config.mjs`) is read in
+//! full whatever its name.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrayExpressionElement, Expression, ImportDeclarationSpecifier, ObjectExpression,
-    ObjectPropertyKind, Program, Statement,
+    ArrayExpressionElement, BindingPattern, Expression, IdentifierReference,
+    ImportDeclarationSpecifier, ObjectExpression, ObjectPropertyKind, Program, Statement,
 };
 use oxc_ast_visit::Visit;
-use rustc_hash::FxHashMap;
+use oxc_semantic::{Scoping, SemanticBuilder};
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::builds::{key_name, plain_data};
 
@@ -123,16 +144,30 @@ pub(crate) fn inert(name: &str) -> bool {
     INERT_PREFIXES.contains(&prefix)
 }
 
+/// What a config read in full gives the walk ([`config_read`]).
+#[derive(Default)]
+pub(crate) struct ConfigRead {
+    /// The alias keys it declares ([`alias_keys`]).
+    pub(crate) keys: Vec<String>,
+    /// Every string it builds, evaluated (a concatenation, a template with parts, a call of
+    /// `path`'s or `url`'s functions, `new URL(…)`), and every literal written with an escape,
+    /// as the bundler sees them: the walk's index reads them beside the text, so a path the
+    /// config never spells whole (`'R' + 'ow.jsx'`, `'Row'`) still names the module
+    /// (review 4).
+    pub(crate) strings: Vec<String>,
+}
+
 /// The code config at `path` (`text`) read: `None` when it opens the world (it does not
-/// parse, or it does what the module documentation lists), else the alias keys it declares
-/// ([`alias_keys`]).
-pub(crate) fn config_read(path: &str, text: &str) -> Option<Vec<String>> {
+/// parse, or it does what the module documentation lists), else what it declares and builds
+/// ([`ConfigRead`]). A config of an inert tool's name ([`inert`]) is not read, unless a
+/// script names it explicitly (`selected`: `vite --config release.config.mjs`).
+pub(crate) fn config_read(path: &str, text: &str, selected: bool) -> Option<ConfigRead> {
     let name = path.rsplit('/').next().unwrap_or(path);
     if mentions_babel(text) {
         return None;
     }
-    if inert(name) {
-        return Some(Vec::new());
+    if inert(name) && !selected {
+        return Some(ConfigRead::default());
     }
     let allocator = Allocator::default();
     let module =
@@ -141,10 +176,15 @@ pub(crate) fn config_read(path: &str, text: &str) -> Option<Vec<String>> {
     if !solid_semantic::depth::within(&module.program, solid_check::depth::MAX_PLANNED_DEPTH) {
         return None;
     }
-    if program_opens(&module.program) {
-        return None;
-    }
-    Some(alias_keys(&module.program))
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(false)
+        .build(&module.program)
+        .semantic;
+    let strings = read_program(&module.program, semantic.scoping(), path)?;
+    Some(ConfigRead {
+        keys: alias_keys(&module.program),
+        strings,
+    })
 }
 
 /// The keys of every `alias` a config declares (an object's static keys, an array's `find`
@@ -290,78 +330,405 @@ fn config_may_import(specifier: &str) -> bool {
         || CONFIG_PACKAGES.contains(&specifier)
 }
 
-/// [`config_read`]'s checks of a parsed program: whether it opens the world.
-pub(crate) fn program_opens(program: &Program<'_>) -> bool {
-    // The local name of each value import, by its package.
-    let mut imported: FxHashMap<&str, &str> = FxHashMap::default();
-    let mut open = false;
-    // Top-level `const` bindings and what they are initialised to: a path built from literals.
-    let mut consts: FxHashMap<&str, &Expression<'_>> = FxHashMap::default();
-    for statement in &program.body {
-        let declaration = match statement {
-            Statement::VariableDeclaration(declaration) => Some(&**declaration),
-            Statement::ExportDeclaration(export) => match &export.declaration {
-                oxc_ast::ast::Declaration::VariableDeclaration(declaration) => Some(&**declaration),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(declaration) = declaration
-            && declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const
-        {
-            for declarator in &declaration.declarations {
-                if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id
-                    && let Some(init) = &declarator.init
-                {
-                    consts.insert(id.name.as_str(), init);
+/// [`config_read`]'s checks of a parsed program (`scoping` its semantic's): whether it opens
+/// the world. A driver the graph holds is checked here (its strings are read by the walk,
+/// which reads it as a config: `foreign_props`).
+pub(crate) fn program_opens(program: &Program<'_>, scoping: &Scoping) -> bool {
+    read_program(program, scoping, "/config.mjs").is_none()
+}
+
+/// The functions of `path` and `url` a config may call: each evaluated ([`Keys::eval`]).
+const PATH_FUNCTIONS: [&str; 7] = [
+    "resolve",
+    "join",
+    "dirname",
+    "basename",
+    "normalize",
+    "fileURLToPath",
+    "pathToFileURL",
+];
+
+/// The functions of a bundler's or a runner's package a config (or a driver) may call: they
+/// hand back the data they are given (merged), or run the bundler on it, reading no file but
+/// the configs the walk reads (`configFile` is read as a key: `UNREAD_KEYS`). `loadEnv` reads
+/// `.env` files: not one.
+const BUNDLER_FUNCTIONS: [&str; 8] = [
+    "defineConfig",
+    "defineProject",
+    "defineWorkspace",
+    "mergeConfig",
+    "createServer",
+    "build",
+    "preview",
+    "createBuilder",
+];
+
+/// The globals a config may name as values: none reads data from outside the config's text.
+/// `process`, `JSON`, `Object`, `module` and `exports` only through [`GLOBAL_MEMBERS`].
+const GLOBALS: [&str; 26] = [
+    "undefined",
+    "NaN",
+    "Infinity",
+    "__dirname",
+    "__filename",
+    "String",
+    "Number",
+    "Boolean",
+    "Symbol",
+    "URL",
+    "Set",
+    "Map",
+    "WeakMap",
+    "WeakSet",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "Date",
+    "Math",
+    "console",
+    "Array",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+];
+
+/// The globals a config may call: their results are its own data, converted.
+const CALLABLE_GLOBALS: [&str; 7] = [
+    "String",
+    "Number",
+    "Boolean",
+    "Symbol",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+];
+
+/// The globals a config may construct.
+const NEW_GLOBALS: [&str; 10] = [
+    "URL",
+    "Set",
+    "Map",
+    "WeakMap",
+    "WeakSet",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "Date",
+];
+
+/// The members of a global a config may read (`*`: any), and call when a function. A
+/// global's other members (`JSON.parse`, `Object.assign`, `Object.fromEntries`,
+/// `process.getBuiltinModule`) bring data from outside the text or build an object whose keys
+/// the walk cannot read. `process.env` only where its value is a boolean's ([`Keys::test`]).
+const GLOBAL_MEMBERS: [(&str, &str); 19] = [
+    ("Math", "*"),
+    ("console", "*"),
+    ("Number", "*"),
+    ("Symbol", "*"),
+    ("JSON", "stringify"),
+    ("Object", "keys"),
+    ("Object", "values"),
+    ("Object", "entries"),
+    ("Object", "freeze"),
+    ("Array", "isArray"),
+    ("Array", "from"),
+    ("Array", "of"),
+    ("Date", "now"),
+    ("Promise", "resolve"),
+    ("Promise", "all"),
+    ("process", "cwd"),
+    ("process", "platform"),
+    ("module", "exports"),
+    ("exports", "*"),
+];
+
+/// Whether `source` is Node's `process` module (its default or namespace is the global).
+fn process_module(source: &str) -> bool {
+    matches!(source.strip_prefix("node:").unwrap_or(source), "process")
+}
+
+/// A reference's binding, as the config's checks read it.
+#[derive(Clone, Copy)]
+enum Bound<'p> {
+    /// An import's local binding: the source and the name imported (`default`, `*`).
+    Import(&'p str, &'p str),
+    /// A binding declared in the config.
+    Local(SymbolId),
+    /// No binding: a global.
+    Global,
+}
+
+/// A value the config's text builds ([`Keys::eval`]).
+#[derive(Clone)]
+enum Value {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+}
+
+impl Value {
+    fn text(self) -> String {
+        match self {
+            Value::Text(text) => text,
+            Value::Number(number) => number.to_string(),
+            Value::Boolean(boolean) => boolean.to_string(),
+        }
+    }
+}
+
+/// `path` with its `.` and `..` segments worked out (POSIX: a leading `/` kept).
+fn normalize(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
                 }
             }
+            part => parts.push(part),
         }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_owned()
+    } else {
+        joined
+    }
+}
+
+/// `text` with its `%XX` escapes decoded (as `fileURLToPath` decodes a URL's path).
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(hex) = text.get(at + 1..at + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            at += 3;
+            continue;
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `reference` resolved against the URL `base`, as `new URL(reference, base)` does for the
+/// paths a config writes; `None` when the base has no scheme.
+fn url_join(reference: &str, base: &str) -> Option<String> {
+    if let Some((scheme, _)) = reference.split_once(':')
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return Some(reference.to_owned());
+    }
+    let (scheme, rest) = base.split_once("://")?;
+    let (host, path) = match rest.find('/') {
+        Some(slash) => (&rest[..slash], &rest[slash..]),
+        None => (rest, "/"),
+    };
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let joined = if reference.starts_with('/') {
+        reference.to_owned()
+    } else {
+        let directory = &path[..=path.rfind('/').unwrap_or(0)];
+        format!("{directory}{reference}")
+    };
+    let trailing = joined.ends_with('/') || joined.ends_with("/.") || joined.ends_with("/..");
+    let mut normalized = normalize(&joined);
+    if trailing && !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    Some(format!("{scheme}://{host}{normalized}"))
+}
+
+/// The config's checks: `None` when it opens the world, else the strings it builds
+/// ([`ConfigRead::strings`]). `path` is the config's (`__dirname`, `import.meta.url`).
+fn read_program(program: &Program<'_>, scoping: &Scoping, path: &str) -> Option<Vec<String>> {
+    // Each value import's local binding: its source and the name imported.
+    let mut imports: FxHashMap<SymbolId, (&str, &str)> = FxHashMap::default();
+    for statement in &program.body {
         let Statement::ImportDeclaration(import) = statement else {
             continue;
         };
         if import.import_kind.is_type() {
             continue;
         }
-        let Some(source) = import.source.value.as_str() else {
-            continue;
-        };
+        let source = import.source.value.as_str()?;
         if !config_may_import(source) {
-            open = true;
+            return None;
         }
         for specifier in import.specifiers.iter().flatten() {
-            match specifier {
-                ImportDeclarationSpecifier::ImportSpecifier(named)
-                    if !named.import_kind.is_type() =>
-                {
-                    imported.insert(named.local.name.as_str(), source);
+            let (local, name) = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                    if named.import_kind.is_type() {
+                        continue;
+                    }
+                    (&named.local, named.imported.name().as_str())
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
-                    imported.insert(default.local.name.as_str(), source);
+                    (&default.local, "default")
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
-                    imported.insert(namespace.local.name.as_str(), source);
+                    (&namespace.local, "*")
                 }
-                _ => {}
-            }
+            };
+            imports.insert(local.symbol_id.get()?, (source, name));
         }
     }
-    if open {
-        return true;
+    let mut declared = Declared::default();
+    declared.visit_program(program);
+    // `const { createServer } = require('vite')`, `const path = require('node:path')`: bound as
+    // an import's (the `require` itself is read as an import is: `Keys::visit_call_expression`).
+    for (symbol, source, name) in &declared.required {
+        imports.insert(*symbol, (source.as_str(), name.as_str()));
     }
+    let directory = path
+        .rsplit_once('/')
+        .map_or("/", |(directory, _)| directory);
     let mut keys = Keys {
-        imported: &imported,
-        consts: &consts,
+        scoping,
+        imports: &imports,
+        consts: FxHashMap::default(),
+        functions: &declared.functions,
+        file: path,
+        directory: if directory.is_empty() { "/" } else { directory },
         open: false,
+        strings: Vec::new(),
+        building: 0,
     };
     keys.visit_program(program);
-    keys.open
+    (!keys.open).then_some(keys.strings)
 }
 
-struct Keys<'i, 'a> {
-    imported: &'i FxHashMap<&'i str, &'i str>,
-    consts: &'i FxHashMap<&'i str, &'i Expression<'a>>,
+/// The functions and classes a config declares (a `function`, a `class`, a `const` holding a
+/// function or an arrow): what a call may name (hoisted: collected before the walk).
+#[derive(Default)]
+struct Declared {
+    functions: FxHashSet<SymbolId>,
+    /// The bindings a `const` declares from a `require` of a literal: each one's source and the
+    /// name it reads (`default` for the whole module).
+    required: Vec<(SymbolId, String, String)>,
+}
+
+impl<'a> Visit<'a> for Declared {
+    fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if it.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+            for declarator in &it.declarations {
+                if let Some(Expression::CallExpression(call)) = declarator
+                    .init
+                    .as_ref()
+                    .map(Expression::get_inner_expression)
+                    && matches!(call.callee.get_inner_expression(),
+                        Expression::Identifier(callee) if callee.name == "require")
+                    && let [argument] = call.arguments.as_slice()
+                    && let Some(Expression::StringLiteral(source)) = argument.as_expression()
+                    && let Some(source) = source.value.as_str()
+                {
+                    match &declarator.id {
+                        BindingPattern::BindingIdentifier(id) => {
+                            self.required.extend(
+                                id.symbol_id.get().map(|symbol| {
+                                    (symbol, source.to_owned(), "default".to_owned())
+                                }),
+                            );
+                        }
+                        BindingPattern::ObjectPattern(pattern) => {
+                            for property in &pattern.properties {
+                                if let Ok(Some(name)) = key_name(&property.key)
+                                    && let BindingPattern::BindingIdentifier(id) = &property.value
+                                    && let Some(symbol) = id.symbol_id.get()
+                                {
+                                    self.required.push((
+                                        symbol,
+                                        source.to_owned(),
+                                        name.to_owned(),
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for declarator in &it.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                    && let Some(init) = &declarator.init
+                    && let Some(symbol) = id.symbol_id.get()
+                    && matches!(
+                        init.get_inner_expression(),
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    )
+                {
+                    self.functions.insert(symbol);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declaration(self, it);
+    }
+
+    fn visit_function(
+        &mut self,
+        it: &oxc_ast::ast::Function<'a>,
+        flags: oxc_syntax::scope::ScopeFlags,
+    ) {
+        if it.is_declaration()
+            && let Some(id) = &it.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.functions.insert(symbol);
+        }
+        oxc_ast_visit::walk::walk_function(self, it, flags);
+    }
+
+    fn visit_class(&mut self, it: &oxc_ast::ast::Class<'a>) {
+        if let Some(id) = &it.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.functions.insert(symbol);
+        }
+        oxc_ast_visit::walk::walk_class(self, it);
+    }
+}
+
+/// What the walk knows of a `const` binding, from its initialiser (read where declared: a use
+/// before is in its temporal dead zone).
+#[derive(Clone, Default)]
+struct Const {
+    /// Its value, where the config's text builds it ([`Keys::eval`]).
+    value: Option<Value>,
+    /// An object literal, or data a bundler's or a runner's package exports
+    /// ([`Keys::literal_object`]): a spread of it hands the config only keys the walk reads.
+    object: bool,
+}
+
+struct Keys<'p> {
+    scoping: &'p Scoping,
+    imports: &'p FxHashMap<SymbolId, (&'p str, &'p str)>,
+    consts: FxHashMap<SymbolId, Const>,
+    functions: &'p FxHashSet<SymbolId>,
+    /// The config's path, and its directory.
+    file: &'p str,
+    directory: &'p str,
     open: bool,
+    strings: Vec<String>,
+    /// Inside a string being built (evaluated whole where it starts).
+    building: u32,
 }
 
 /// The keys whose value names another config or project a tool reads (a `root` a resolver
@@ -400,8 +767,341 @@ fn path_module(source: &str) -> bool {
     )
 }
 
-impl Keys<'_, '_> {
-    /// Whether one element of a `plugins` array is a modelled plugin's call.
+impl Keys<'_> {
+    /// `identifier`'s binding.
+    fn bound(&self, identifier: &IdentifierReference<'_>) -> Bound<'_> {
+        match identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        {
+            Some(symbol) => match self.imports.get(&symbol) {
+                Some(&(source, name)) => Bound::Import(source, name),
+                None => Bound::Local(symbol),
+            },
+            None => Bound::Global,
+        }
+    }
+
+    /// The global `identifier` names (`process` imported from `node:process`, `URL` from
+    /// `node:url` too), if any.
+    fn global<'i>(&self, identifier: &'i IdentifierReference<'_>) -> Option<&'i str> {
+        match self.bound(identifier) {
+            Bound::Global => Some(identifier.name.as_str()),
+            Bound::Import(source, "default" | "*") if process_module(source) => Some("process"),
+            Bound::Import(source, "URL")
+                if matches!(source.strip_prefix("node:").unwrap_or(source), "url") =>
+            {
+                Some("URL")
+            }
+            _ => None,
+        }
+    }
+
+    /// The function of `path` or `url` `callee` names (`resolve`, `path.resolve`,
+    /// `path.posix.join`, `posix.join`), resolved through its binding; `process.cwd` too.
+    fn path_function<'e>(&self, callee: &'e Expression<'_>) -> Option<&'e str> {
+        match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => match self.bound(identifier) {
+                Bound::Import(source, name)
+                    if path_module(source) && PATH_FUNCTIONS.contains(&name) =>
+                {
+                    PATH_FUNCTIONS.iter().find(|known| **known == name).copied()
+                }
+                _ => None,
+            },
+            Expression::StaticMemberExpression(member) => {
+                let method = member.property.name.as_str();
+                let mut object = member.object.get_inner_expression();
+                let mut posix = false;
+                if let Expression::StaticMemberExpression(inner) = object
+                    && inner.property.name == "posix"
+                {
+                    object = inner.object.get_inner_expression();
+                    posix = true;
+                }
+                let Expression::Identifier(object) = object else {
+                    return None;
+                };
+                if !posix && self.global(object) == Some("process") {
+                    return (method == "cwd").then_some("cwd");
+                }
+                match self.bound(object) {
+                    Bound::Import(source, name)
+                        if path_module(source)
+                            && (matches!(name, "default" | "*") || (name == "posix" && !posix))
+                            && PATH_FUNCTIONS.contains(&method) =>
+                    {
+                        Some(method)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a call of `callee` reads nothing from outside the config's text: a function the
+    /// config declares, a modelled plugin, a file's export (read as a config in turn),
+    /// `path`'s and `url`'s functions, a bundler's [`BUNDLER_FUNCTIONS`], a global's member
+    /// in [`GLOBAL_MEMBERS`], or a [`CALLABLE_GLOBALS`] one, each resolved through its binding
+    /// (a local `function solid()` is no plugin, review 4). Any other call (a method of a
+    /// value, `fs`, `JSON.parse` aliased or applied) may bring in anything.
+    fn callable(&self, callee: &Expression<'_>) -> bool {
+        if self.path_function(callee).is_some() {
+            return true;
+        }
+        let importable = |source: &str, name: &str| {
+            MODELLED_PLUGINS.contains(&source)
+                || source.starts_with('.')
+                || source.starts_with('/')
+                || ((BUNDLERS.contains(&source) || CONFIG_PACKAGES.contains(&source))
+                    && BUNDLER_FUNCTIONS.contains(&name))
+        };
+        match callee.get_inner_expression() {
+            Expression::Identifier(identifier) => match self.bound(identifier) {
+                Bound::Import(source, name) => importable(source, name),
+                Bound::Local(symbol) => self.functions.contains(&symbol),
+                Bound::Global => CALLABLE_GLOBALS.contains(&identifier.name.as_str()),
+            },
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(object) = member.object.get_inner_expression() else {
+                    return false;
+                };
+                let method = member.property.name.as_str();
+                if let Some(global) = self.global(object) {
+                    return global_member(global, method);
+                }
+                match self.bound(object) {
+                    Bound::Import(source, "default" | "*") => importable(source, method),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` reads the environment (`process.env`, `import.meta.env`, or a
+    /// member of one): a string from outside the config's text.
+    fn environment(&self, expression: &Expression<'_>) -> bool {
+        let expression = expression.get_inner_expression();
+        let object = match expression {
+            Expression::StaticMemberExpression(member) if member.property.name == "env" => {
+                return match member.object.get_inner_expression() {
+                    Expression::Identifier(object) => self.global(object) == Some("process"),
+                    Expression::ImportMeta(_) => true,
+                    _ => false,
+                };
+            }
+            expression => match expression.as_member_expression() {
+                Some(member) => member.object(),
+                None => return false,
+            },
+        };
+        matches!(object.get_inner_expression(),
+        Expression::StaticMemberExpression(member) if member.property.name == "env"
+            && match member.object.get_inner_expression() {
+                Expression::Identifier(object) => self.global(object) == Some("process"),
+                Expression::ImportMeta(_) => true,
+                _ => false,
+            })
+    }
+
+    /// A test's expression (a condition's, an `if`'s, a loop's, an operand of `!`): an
+    /// environment read there gives only a boolean, which names no module (`process.env.CI ?
+    /// a : b`, `!!process.env.CI`).
+    fn test(&mut self, expression: &Expression<'_>) {
+        match expression.get_inner_expression() {
+            expression if self.environment(expression) => {}
+            Expression::LogicalExpression(logical) => {
+                self.test(&logical.left);
+                self.test(&logical.right);
+            }
+            Expression::UnaryExpression(unary)
+                if unary.operator == oxc_syntax::operator::UnaryOperator::LogicalNot =>
+            {
+                self.test(&unary.argument);
+            }
+            Expression::BinaryExpression(binary) if binary.operator.is_equality() => {
+                self.test(&binary.left);
+                self.test(&binary.right);
+            }
+            _ => self.visit_expression(expression),
+        }
+    }
+
+    /// The value `expression` builds from the config's text: literals, `__dirname`,
+    /// `__filename`, `import.meta.url`, `dirname` and `filename`, `process.cwd()` (the config's
+    /// directory: what it names is what the walk reads), `const` bindings of such values,
+    /// `+`, templates, `path`'s and `url`'s functions ([`PATH_FUNCTIONS`]), `new URL(…)` and
+    /// its `href` or `pathname`; `None` for anything else.
+    fn eval(&self, expression: &Expression<'_>, depth: u32) -> Option<Value> {
+        solid_kernel::work::tick();
+        if depth > 16 {
+            return None;
+        }
+        let text = |expression: &Expression<'_>| Some(self.eval(expression, depth + 1)?.text());
+        match expression.get_inner_expression() {
+            Expression::StringLiteral(literal) => {
+                Some(Value::Text(literal.value.as_str()?.to_owned()))
+            }
+            Expression::NumericLiteral(literal) => Some(Value::Number(literal.value)),
+            Expression::BooleanLiteral(literal) => Some(Value::Boolean(literal.value)),
+            Expression::TemplateLiteral(template) => {
+                let mut out = String::new();
+                for (at, quasi) in template.quasis.iter().enumerate() {
+                    out.push_str(quasi.value.cooked.as_ref()?.as_str()?);
+                    if let Some(part) = template.expressions.get(at) {
+                        out.push_str(&text(part)?);
+                    }
+                }
+                Some(Value::Text(out))
+            }
+            Expression::Identifier(identifier) => match self.bound(identifier) {
+                Bound::Global => match identifier.name.as_str() {
+                    "__dirname" => Some(Value::Text(self.directory.to_owned())),
+                    "__filename" => Some(Value::Text(self.file.to_owned())),
+                    _ => None,
+                },
+                Bound::Local(symbol) => self.consts.get(&symbol)?.value.clone(),
+                Bound::Import(..) => None,
+            },
+            Expression::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                if let Expression::ImportMeta(_) = member.object.get_inner_expression() {
+                    return match name {
+                        "url" => Some(Value::Text(format!("file://{}", self.file))),
+                        "dirname" => Some(Value::Text(self.directory.to_owned())),
+                        "filename" => Some(Value::Text(self.file.to_owned())),
+                        _ => None,
+                    };
+                }
+                let url = text(&member.object)?;
+                let rest = url.split_once("://")?.1;
+                match name {
+                    "href" => Some(Value::Text(url.clone())),
+                    "pathname" => Some(Value::Text(rest[rest.find('/')?..].to_owned())),
+                    _ => None,
+                }
+            }
+            Expression::BinaryExpression(binary)
+                if binary.operator == oxc_syntax::operator::BinaryOperator::Addition =>
+            {
+                let left = self.eval(&binary.left, depth + 1)?;
+                let right = self.eval(&binary.right, depth + 1)?;
+                Some(match (left, right) {
+                    (Value::Number(left), Value::Number(right)) => Value::Number(left + right),
+                    (left, right) => Value::Text(left.text() + &right.text()),
+                })
+            }
+            Expression::NewExpression(new) => {
+                let Expression::Identifier(url) = new.callee.get_inner_expression() else {
+                    return None;
+                };
+                if self.global(url) != Some("URL") {
+                    return None;
+                }
+                let mut arguments = new
+                    .arguments
+                    .iter()
+                    .map(|argument| text(argument.as_expression()?));
+                let reference = arguments.next()??;
+                let base = match arguments.next() {
+                    Some(base) => Some(base?),
+                    None => None,
+                };
+                if arguments.next().is_some() {
+                    return None;
+                }
+                match base {
+                    Some(base) => url_join(&reference, &base).map(Value::Text),
+                    None => reference
+                        .split_once("://")
+                        .map(|_| Value::Text(reference.clone())),
+                }
+            }
+            Expression::CallExpression(call) => {
+                let function = self.path_function(&call.callee)?;
+                let mut arguments = Vec::new();
+                for argument in &call.arguments {
+                    arguments.push(text(argument.as_expression()?)?);
+                }
+                let one = || match arguments.as_slice() {
+                    [one] => Some(one.clone()),
+                    _ => None,
+                };
+                let value = match function {
+                    "cwd" => arguments.is_empty().then(|| self.directory.to_owned())?,
+                    "resolve" => {
+                        let mut out = self.directory.to_owned();
+                        for argument in &arguments {
+                            if argument.starts_with('/') {
+                                out.clone_from(argument);
+                            } else if !argument.is_empty() {
+                                out = format!("{out}/{argument}");
+                            }
+                        }
+                        normalize(&out)
+                    }
+                    "join" => normalize(&arguments.join("/")),
+                    "normalize" => normalize(&one()?),
+                    "dirname" => {
+                        let path = one()?;
+                        match path.trim_end_matches('/').rsplit_once('/') {
+                            Some(("", _)) => "/".to_owned(),
+                            Some((directory, _)) => directory.to_owned(),
+                            None => ".".to_owned(),
+                        }
+                    }
+                    "basename" => {
+                        let path = arguments.first()?.trim_end_matches('/');
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        match arguments.get(1) {
+                            Some(extension) => name
+                                .strip_suffix(extension.as_str())
+                                .unwrap_or(name)
+                                .to_owned(),
+                            None => name.to_owned(),
+                        }
+                    }
+                    "fileURLToPath" => percent_decode(one()?.strip_prefix("file://")?),
+                    "pathToFileURL" => {
+                        let path = one()?;
+                        let path = if path.starts_with('/') {
+                            path
+                        } else {
+                            format!("{}/{path}", self.directory)
+                        };
+                        format!("file://{}", normalize(&path))
+                    }
+                    _ => return None,
+                };
+                Some(Value::Text(value))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `expression` builds a string the walk evaluates where it starts ([`Keys::eval`]).
+    fn builds(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::BinaryExpression(binary) => {
+                binary.operator == oxc_syntax::operator::BinaryOperator::Addition
+            }
+            Expression::TemplateLiteral(template) => !template.expressions.is_empty(),
+            Expression::CallExpression(call) => self.path_function(&call.callee).is_some(),
+            Expression::NewExpression(new) => matches!(new.callee.get_inner_expression(),
+                Expression::Identifier(url) if self.global(url) == Some("URL")),
+            Expression::StaticMemberExpression(member) => {
+                matches!(member.property.name.as_str(), "href" | "pathname")
+                    && self.builds(&member.object)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether one element of a `plugins` array is a modelled plugin's call: its callee
+    /// resolved through its binding to a modelled plugin's import.
     fn modelled(&self, element: &ArrayExpressionElement<'_>) -> bool {
         let ArrayExpressionElement::CallExpression(call) = element else {
             return false;
@@ -409,9 +1109,7 @@ impl Keys<'_, '_> {
         let Expression::Identifier(callee) = call.callee.without_parentheses() else {
             return false;
         };
-        self.imported
-            .get(callee.name.as_str())
-            .is_some_and(|source| MODELLED_PLUGINS.contains(source))
+        matches!(self.bound(callee), Bound::Import(source, _) if MODELLED_PLUGINS.contains(&source))
             && call.arguments.iter().all(|argument| {
                 argument.as_expression().is_some_and(|argument| {
                     plain_data(argument) && !names_unmodelled_keys(argument)
@@ -419,103 +1117,15 @@ impl Keys<'_, '_> {
             })
     }
 
-    /// Whether `expression` is a path written from literals: a string, a template whose parts
-    /// are such paths, `__dirname`, `__filename`, `import.meta.dirname`, `filename` or `url`,
-    /// `process.cwd()`, a call of `path`'s or `url`'s functions (`resolve`, `join`,
-    /// `fileURLToPath`, …) on such paths, `new URL(…)` of them (or its `pathname` or `href`), a
-    /// `+` of them, or a top-level `const` bound to one. What it names is in the config's text.
-    fn literal_path(&self, expression: &Expression<'_>, depth: u32) -> bool {
-        solid_kernel::work::tick();
-        if depth > 8 {
-            return false;
-        }
-        match expression.without_parentheses() {
-            Expression::StringLiteral(_) => true,
-            Expression::TemplateLiteral(template) => template
-                .expressions
-                .iter()
-                .all(|part| self.literal_path(part, depth + 1)),
-            Expression::Identifier(identifier) => match identifier.name.as_str() {
-                "__dirname" | "__filename" => true,
-                name => self
-                    .consts
-                    .get(name)
-                    .is_some_and(|init| self.literal_path(init, depth + 1)),
-            },
-            Expression::StaticMemberExpression(member) => match &member.object {
-                Expression::ImportMeta(_) => {
-                    matches!(
-                        member.property.name.as_str(),
-                        "dirname" | "filename" | "url"
-                    )
-                }
-                Expression::NewExpression(_) => {
-                    matches!(member.property.name.as_str(), "pathname" | "href")
-                        && self.literal_path(&member.object, depth + 1)
-                }
-                _ => false,
-            },
-            Expression::BinaryExpression(binary) => {
-                binary.operator == oxc_syntax::operator::BinaryOperator::Addition
-                    && self.literal_path(&binary.left, depth + 1)
-                    && self.literal_path(&binary.right, depth + 1)
-            }
-            Expression::NewExpression(new) => {
-                matches!(new.callee.without_parentheses(), Expression::Identifier(url) if url.name == "URL")
-                    && new.arguments.iter().all(|argument| {
-                        argument
-                            .as_expression()
-                            .is_some_and(|argument| self.literal_path(argument, depth + 1))
-                    })
-            }
-            Expression::CallExpression(call) => {
-                let callee = match call.callee.without_parentheses() {
-                    // `resolve(…)`, `fileURLToPath(…)`: imported from `path` or `url`.
-                    Expression::Identifier(callee) => self
-                        .imported
-                        .get(callee.name.as_str())
-                        .is_some_and(|source| path_module(source)),
-                    // `path.resolve(…)`, `path.posix.join(…)`, `process.cwd()`.
-                    Expression::StaticMemberExpression(member) => {
-                        let mut object = &member.object;
-                        if let Expression::StaticMemberExpression(inner) = object
-                            && inner.property.name == "posix"
-                        {
-                            object = &inner.object;
-                        }
-                        match object.without_parentheses() {
-                            Expression::Identifier(object) if object.name == "process" => {
-                                member.property.name == "cwd" && call.arguments.is_empty()
-                            }
-                            Expression::Identifier(object) => self
-                                .imported
-                                .get(object.name.as_str())
-                                .is_some_and(|source| path_module(source)),
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
-                callee
-                    && call.arguments.iter().all(|argument| {
-                        argument
-                            .as_expression()
-                            .is_some_and(|argument| self.literal_path(argument, depth + 1))
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether an `alias` (or `fallback`) value maps by literal keys to literal paths only: an
-    /// object with static keys whose values are literal paths, or an array of objects whose
-    /// `find` is a string and whose `replacement` is a literal path.
+    /// Whether an `alias` (or `fallback`) value maps by literal keys to paths the config's text
+    /// builds ([`Keys::eval`]): an object with static keys, or an array of objects whose `find`
+    /// is a string and whose `replacement` is such a path.
     fn alias_literal(&self, value: &Expression<'_>) -> bool {
+        let path = |value: &Expression<'_>| matches!(self.eval(value, 0), Some(Value::Text(_)));
         match value.without_parentheses() {
             Expression::ObjectExpression(aliases) => aliases.properties.iter().all(|alias| {
                 matches!(alias, ObjectPropertyKind::ObjectProperty(alias)
-                    if matches!(key_name(&alias.key), Ok(Some(_)))
-                        && self.literal_path(&alias.value, 0))
+                    if matches!(key_name(&alias.key), Ok(Some(_))) && path(&alias.value))
             }),
             Expression::ArrayExpression(aliases) => {
                 aliases.elements.iter().all(|alias| match alias {
@@ -524,7 +1134,7 @@ impl Keys<'_, '_> {
                             && alias.properties.iter().all(|item| {
                                 matches!(item, ObjectPropertyKind::ObjectProperty(item)
                                     if !matches!(key_name(&item.key), Ok(Some("replacement")))
-                                        || self.literal_path(&item.value, 0))
+                                        || path(&item.value))
                             })
                     }
                     _ => false,
@@ -557,6 +1167,38 @@ impl Keys<'_, '_> {
             _ => Some(()),
         }
     }
+
+    /// Whether a spread's argument is an object literal, or a `const` bound to one (its keys
+    /// read as the config's own), or data a bundler's or a runner's package exports
+    /// (Playwright's `devices[…]`, Vitest's `configDefaults`: its own defaults, naming no
+    /// project file).
+    fn literal_object(&self, expression: &Expression<'_>) -> bool {
+        let mut object = expression.without_parentheses();
+        while let Some(member) = object.as_member_expression() {
+            object = member.object().without_parentheses();
+            if let Expression::Identifier(identifier) = object
+                && matches!(self.bound(identifier), Bound::Import(source, _)
+                    if BUNDLERS.contains(&source) || CONFIG_PACKAGES.contains(&source))
+            {
+                return true;
+            }
+        }
+        match expression.get_inner_expression() {
+            Expression::ObjectExpression(_) => true,
+            Expression::Identifier(identifier) => match self.bound(identifier) {
+                Bound::Local(symbol) => self.consts.get(&symbol).is_some_and(|known| known.object),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Whether a config may read (or call) the global `global`'s `member` ([`GLOBAL_MEMBERS`]).
+fn global_member(global: &str, member: &str) -> bool {
+    GLOBAL_MEMBERS
+        .iter()
+        .any(|&(name, allowed)| name == global && (allowed == "*" || allowed == member))
 }
 
 /// Whether plain data holds a key this module refuses (`inject`, `moduleNameMapper`, a key
@@ -627,7 +1269,28 @@ fn find_is_string(alias: &ObjectExpression<'_>) -> bool {
     })
 }
 
-impl<'a> Visit<'a> for Keys<'_, '_> {
+impl<'a> Visit<'a> for Keys<'_> {
+    // Types run nothing.
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if it.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+            for declarator in &it.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                    && let Some(init) = &declarator.init
+                    && let Some(symbol) = id.symbol_id.get()
+                {
+                    let known = Const {
+                        value: self.eval(init, 0),
+                        object: self.literal_object(init),
+                    };
+                    self.consts.insert(symbol, known);
+                }
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declaration(self, it);
+    }
+
     fn visit_object_property(&mut self, it: &oxc_ast::ast::ObjectProperty<'a>) {
         solid_kernel::work::tick();
         let key = match key_name(&it.key) {
@@ -704,10 +1367,10 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         // A spread may hand the config any key (`{ ...table }`): only a spread of an object
-        // literal, or of a top-level `const` bound to one, is read.
+        // literal, or of a `const` bound to one, is read.
         for item in &it.properties {
             if let ObjectPropertyKind::SpreadProperty(spread) = item
-                && !self.literal_object(&spread.argument, 0)
+                && !self.literal_object(&spread.argument)
             {
                 self.open = true;
             }
@@ -716,6 +1379,10 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
     }
 
     fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
+        // `s += 'ow'` builds a string the walk does not evaluate.
+        if it.operator != oxc_syntax::operator::AssignmentOperator::Assign {
+            self.open = true;
+        }
         // `config.resolve.alias = …`, `config.resolve.alias.ui = …` (Storybook's `viteFinal`,
         // tsup's `esbuildOptions`): the value must be a literal map, or path.
         if let Some(target) = it.left.as_simple_assignment_target()
@@ -735,7 +1402,7 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
                         let literal = if at + 1 == names.len() {
                             self.alias_literal(&it.right)
                         } else {
-                            self.literal_path(&it.right, 0)
+                            matches!(self.eval(&it.right, 0), Some(Value::Text(_)))
                         };
                         if !literal {
                             self.open = true;
@@ -768,6 +1435,27 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
         if ALIAS_KEYS.contains(&it.property.name.as_str()) || it.property.name == "plugins" {
             self.open = true;
         }
+        match it.object.get_inner_expression() {
+            Expression::Identifier(object) => {
+                if let Some(global) = self.global(object) {
+                    // `process.env` read where a string may come of it (a test's reads are
+                    // not visited: [`Keys::test`]); a member [`GLOBAL_MEMBERS`] does not list.
+                    if !global_member(global, it.property.name.as_str()) {
+                        self.open = true;
+                    }
+                    return;
+                }
+            }
+            // `import.meta.url`, `dirname`, `filename` only (no `env` outside a test, no
+            // `glob`, no `resolve`).
+            Expression::ImportMeta(_) => {
+                if !matches!(it.property.name.as_str(), "url" | "dirname" | "filename") {
+                    self.open = true;
+                }
+                return;
+            }
+            _ => {}
+        }
         oxc_ast_visit::walk::walk_static_member_expression(self, it);
     }
 
@@ -778,6 +1466,12 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
         if let Expression::StringLiteral(key) = it.expression.without_parentheses()
             && let Some(key) = key.value.as_str()
             && (ALIAS_KEYS.contains(&key) || key == "plugins")
+        {
+            self.open = true;
+        }
+        // `process['env']`, `JSON['parse']`: a global's member by a computed key.
+        if let Expression::Identifier(object) = it.object.get_inner_expression()
+            && self.global(object).is_some()
         {
             self.open = true;
         }
@@ -803,6 +1497,7 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
     fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
         if let Expression::Identifier(callee) = it.callee.without_parentheses()
             && callee.name == "require"
+            && matches!(self.bound(callee), Bound::Global)
         {
             // `require` of a literal the walk places; any other is not placed.
             let placed = it.arguments.len() == 1
@@ -817,55 +1512,132 @@ impl<'a> Visit<'a> for Keys<'_, '_> {
             }
             return;
         }
-        // Structured data from outside the config's text (`JSON.parse(readFileSync(…))`): any
-        // key may be in it.
-        if let Expression::StaticMemberExpression(member) = it.callee.without_parentheses()
-            && matches!(member.object.without_parentheses(), Expression::Identifier(json) if json.name == "JSON")
-            && member.property.name == "parse"
-        {
+        if !self.callable(&it.callee) {
             self.open = true;
         }
         oxc_ast_visit::walk::walk_call_expression(self, it);
     }
 
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
-        // `require` passed on, or a `require` made (`createRequire`): its loads are not placed.
-        if matches!(it.name.as_str(), "require" | "createRequire") {
+    fn visit_new_expression(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
+        let constructible = match it.callee.get_inner_expression() {
+            Expression::Identifier(callee) if self.global(callee) == Some("URL") => true,
+            Expression::Identifier(callee) => match self.bound(callee) {
+                Bound::Global => NEW_GLOBALS.contains(&callee.name.as_str()),
+                Bound::Local(symbol) => self.functions.contains(&symbol),
+                Bound::Import(source, _) => source.starts_with('.') || source.starts_with('/'),
+            },
+            _ => false,
+        };
+        if !constructible {
             self.open = true;
         }
+        oxc_ast_visit::walk::walk_new_expression(self, it);
     }
-}
 
-impl Keys<'_, '_> {
-    /// Whether a spread's argument is an object literal, or a top-level `const` bound to one
-    /// (its keys read as the config's own), or data a bundler's or a runner's package exports
-    /// (Playwright's `devices[…]`, Vitest's `configDefaults`: its own defaults, naming no
-    /// project file).
-    fn literal_object(&self, expression: &Expression<'_>, depth: u32) -> bool {
-        if depth > 8 {
-            return false;
+    fn visit_tagged_template_expression(
+        &mut self,
+        it: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
+        // `String.raw` and any tag: a call building a string the walk does not evaluate.
+        self.open = true;
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, it);
+    }
+
+    fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
+        // `import.meta` whole (its members are read by `visit_static_member_expression`).
+        self.open = true;
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        match self.bound(it) {
+            // `require` passed on (its calls are read above), and every global but the ones
+            // that read nothing from outside the config's text ([`GLOBALS`]): `JSON`,
+            // `Reflect`, `globalThis`, `fetch`, `process` whole.
+            Bound::Global => {
+                if !GLOBALS.contains(&it.name.as_str()) {
+                    self.open = true;
+                }
+            }
+            // Node's built-ins but `path` and `url`: `fs` reads files, `module` makes a
+            // `require`, `child_process` runs commands.
+            Bound::Import(source, _) => {
+                let bare = source.strip_prefix("node:").unwrap_or(source);
+                if BUILTINS.contains(&bare) && !path_module(source) {
+                    self.open = true;
+                }
+            }
+            Bound::Local(_) => {}
         }
-        let mut object = expression.without_parentheses();
-        while let Some(member) = object.as_member_expression() {
-            object = member.object().without_parentheses();
-            if let Expression::Identifier(identifier) = object
-                && self
-                    .imported
-                    .get(identifier.name.as_str())
-                    .is_some_and(|source| {
-                        BUNDLERS.contains(source) || CONFIG_PACKAGES.contains(source)
-                    })
+    }
+
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        // An escape spells what the text does not (`'R\u006fw'`).
+        if it.raw.is_some_and(|raw| raw.contains('\\'))
+            && let Some(value) = it.value.as_str()
+        {
+            self.strings.push(value.to_owned());
+        }
+    }
+
+    fn visit_template_literal(&mut self, it: &oxc_ast::ast::TemplateLiteral<'a>) {
+        for quasi in &it.quasis {
+            if quasi.value.raw.contains('\\')
+                && let Some(cooked) = quasi
+                    .value
+                    .cooked
+                    .as_ref()
+                    .and_then(|cooked| cooked.as_str())
             {
-                return true;
+                self.strings.push(cooked.to_owned());
             }
         }
-        match expression.without_parentheses() {
-            Expression::ObjectExpression(_) => true,
-            Expression::Identifier(identifier) => self
-                .consts
-                .get(identifier.name.as_str())
-                .is_some_and(|init| self.literal_object(init, depth + 1)),
-            _ => false,
+        oxc_ast_visit::walk::walk_template_literal(self, it);
+    }
+
+    fn visit_if_statement(&mut self, it: &oxc_ast::ast::IfStatement<'a>) {
+        self.test(&it.test);
+        self.visit_statement(&it.consequent);
+        if let Some(alternate) = &it.alternate {
+            self.visit_statement(alternate);
+        }
+    }
+
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        solid_kernel::work::tick();
+        // A string built from parts: evaluated whole where it starts.
+        let starts = self.building == 0 && self.builds(it);
+        if starts {
+            match self.eval(it, 0) {
+                Some(value) => self.strings.push(value.text()),
+                None => self.open = true,
+            }
+            self.building += 1;
+        }
+        match it {
+            Expression::ConditionalExpression(conditional) => {
+                self.test(&conditional.test);
+                self.visit_expression(&conditional.consequent);
+                self.visit_expression(&conditional.alternate);
+            }
+            Expression::UnaryExpression(unary)
+                if matches!(
+                    unary.operator,
+                    oxc_syntax::operator::UnaryOperator::LogicalNot
+                        | oxc_syntax::operator::UnaryOperator::Typeof
+                ) =>
+            {
+                self.test(&unary.argument);
+            }
+            Expression::BinaryExpression(binary)
+                if binary.operator.is_equality() || binary.operator.is_compare() =>
+            {
+                self.test(&binary.left);
+                self.test(&binary.right);
+            }
+            _ => oxc_ast_visit::walk::walk_expression(self, it),
+        }
+        if starts {
+            self.building -= 1;
         }
     }
 }
@@ -907,8 +1679,8 @@ pub(crate) fn manifest_opens(name: &str, text: &str) -> bool {
 
 /// The files a `package.json`'s scripts hand a tool as its config (`--config X`, `--config=X`,
 /// `-c X`) or a runtime as code to run first (`--require`, `-r`, `--import`, `--loader`,
-/// `--experimental-loader`), as written (relative to the manifest's directory). A tool whose
-/// configs are never read ([`INERT_PREFIXES`]) in the same command is passed over.
+/// `--experimental-loader`), as written (relative to the manifest's directory). A command whose
+/// program is a tool whose configs are never read ([`INERT_PREFIXES`]) is passed over.
 pub(crate) fn manifest_named_configs(text: &str) -> Vec<String> {
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
@@ -926,12 +1698,6 @@ pub(crate) fn manifest_named_configs(text: &str) -> Vec<String> {
                 .split_whitespace()
                 .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
                 .collect();
-            if words.iter().any(|word| {
-                let tool = word.rsplit('/').next().unwrap_or(word);
-                INERT_PREFIXES.contains(&tool)
-            }) {
-                continue;
-            }
             // The command's program: past variable assignments and runners (`npx`, `pnpm
             // exec`, `cross-env`).
             let program = words
@@ -954,6 +1720,12 @@ pub(crate) fn manifest_named_configs(text: &str) -> Vec<String> {
                         )
                 })
                 .map(|word| word.rsplit('/').next().unwrap_or(word));
+            // An inert tool's own config ([`INERT_PREFIXES`]: `eslint -c …`). Only the
+            // program counts: a file named after one (`vite --config release.config.mjs`) is
+            // read in full (review 4).
+            if program.is_some_and(|program| INERT_PREFIXES.contains(&program)) {
+                continue;
+            }
             // A runtime's preload flags; any program's config flags.
             let runtime = matches!(
                 program,

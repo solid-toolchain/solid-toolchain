@@ -997,11 +997,13 @@ fn methods_of_props_rendered_alone() {
     // PR2 P1: a this-free method whose calls return a changing value. The props object reaches
     // no code (`props.n`, absent at the one site, is `undefined` for good: silent), but the
     // call's value is no constant ([`PropConstancy::inert_method`] does not hold): the early
-    // return on it stays reported, written in place, through a `const` alias or a `?.()`.
-    for local in [
-        "if (props.f()) return null;",
-        "const g = props.f; if (g()) return null;",
-        "if (props.f?.()) return null;",
+    // return on it stays reported, written in place or through a `?.()` (main reported these
+    // through the hand-off). Through a `const` alias (`g()`, no `this`) a failed proof proves
+    // nothing changes: silent, as on main (review 4, blocker 7).
+    for (local, expected) in [
+        ("if (props.f()) return null;", 1),
+        ("const g = props.f; if (g()) return null;", 0),
+        ("if (props.f?.()) return null;", 1),
     ] {
         let source = module(
             "const [count, setCount] = createSignal(0);\nsetTimeout(() => setCount(1));",
@@ -1009,8 +1011,55 @@ fn methods_of_props_rendered_alone() {
             "<Child f={() => count()} />",
             "",
         );
-        assert_eq!(reported(RETURN_ONCE, &source), 1, "{local}:\n{source}");
+        assert_eq!(
+            reported(RETURN_ONCE, &source),
+            expected,
+            "{local}:\n{source}"
+        );
     }
+}
+
+/// Review 4, blocker 7: a callback called through a `const` holding the prop (`const choose =
+/// props.choose; choose(true)`) whose only site returns its argument, or `true` however
+/// written, never changes the branch. The `inert_method` proof failing (a parameter, a block
+/// body, a binding) is no proof that it changes: silent, as on main. The in-place method call
+/// (`props.choose(true)`) keeps main's report (main's hand-off).
+#[test]
+fn a_constant_callback_through_a_const_is_no_evidence() {
+    let module = |declarations: &str, local: &str, site: &str| {
+        format!(
+            "{declarations}\nfunction Child(props) {{\n  {local}\n  return <div>no</div>;\n}}\nexport function App() {{ return <Child choose={{{site}}} />; }}\n"
+        )
+    };
+    let alias = "const choose = props.choose;\n  if (choose(true)) return <div>yes</div>;";
+    let in_place = "if (props.choose(true)) return <div>yes</div>;";
+    let mut wrong = Vec::new();
+    for (why, declarations, local, site, expected) in [
+        ("argument", "", alias, "(flag) => flag", 0),
+        (
+            "block",
+            "",
+            alias,
+            "() => { const flag = true; return flag; }",
+            0,
+        ),
+        (
+            "same-module const",
+            "const constantYes = () => true;",
+            alias,
+            "constantYes",
+            0,
+        ),
+        ("literal control", "", alias, "() => true", 0),
+        ("in place", "", in_place, "(flag) => flag", 1),
+    ] {
+        let source = module(declarations, local, site);
+        let found = reported(RETURN_ONCE, &source);
+        if found != expected {
+            wrong.push(format!("{why}: {found}, not {expected}\n{source}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// #385 (audit R1, devtools icons.tsx): the icons live in a module-private object, rendered
