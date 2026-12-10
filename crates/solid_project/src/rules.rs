@@ -328,8 +328,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         &element.attributes,
                         tag,
                         self.namespaces.space(element.span.start),
-                        self.options.host.render.generate.known()
-                            != Some(&solid_semantic::host::OutputMode::Dom),
+                        solid_check::writers::Markup::of(self.options.host.render),
                         self.scoping,
                         self.consts,
                         self.shared.outside_writers(),

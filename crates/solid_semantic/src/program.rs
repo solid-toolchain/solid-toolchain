@@ -1658,6 +1658,14 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
             Some(name) if name.as_str().is_some_and(inline_handler_name) => {
                 self.handler_value(Some(&property.value));
             }
+            // A `javascript:` URL (`href: "javascript:…"`): code the scan does not read
+            // (review 10 B4).
+            Some(name)
+                if name.as_str().is_some_and(url_attribute)
+                    && spelled_key(&property.value).is_some_and(|text| script_url(&text)) =>
+            {
+                self.dom();
+            }
             Some(_) => {}
             None => self.dom(),
         }
@@ -1718,6 +1726,17 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleWalk<'_> {
         // as a handler's body runs nothing.
         if name.is_some_and(inline_handler_name) {
             self.handler_value(value);
+        }
+        // A `javascript:` URL (`href="javascript:…"`): code the scan does not read, as an
+        // inline handler's (review 10 B4).
+        let spelled = match &attribute.value {
+            Some(oxc_ast::ast::JSXAttributeValue::StringLiteral(literal)) => {
+                Some(literal.value.display().to_string())
+            }
+            _ => value.and_then(spelled_key),
+        };
+        if url_attribute(local) && spelled.is_some_and(|text| script_url(&text)) {
+            self.dom();
         }
         // `children={props.children}`: handed on as the receiver's own `children`.
         if name == Some("children")
@@ -1796,13 +1815,16 @@ pub fn page_marks(text: &str, script: &dyn Fn(&str) -> bool) -> (u8, Vec<Box<str
     let mut ids = Vec::new();
     let mut names = Vec::new();
     for tag in tags(text) {
-        for (attribute, _) in &tag.attributes {
+        for (attribute, value) in &tag.attributes {
             marks |= attribute_mark(attribute);
             if matches!(attribute.as_str(), "style" | "popover") {
                 marks |= flags::HIDES;
             }
-            // An event handler's code (`<body onload="…">`): not read.
+            // An event handler's code (`<body onload="…">`), a `javascript:` URL's: not read.
             if attribute.starts_with("on") {
+                marks |= unknown;
+            }
+            if url_attribute(attribute) && value.is_some_and(script_url) {
                 marks |= unknown;
             }
         }
@@ -1978,11 +2000,43 @@ pub fn markup_runs_code(text: &str) -> bool {
             tag.name == "script"
                 || tag.name == "base"
                 || FRAMES.contains(&tag.name.as_str())
-                || tag
-                    .attributes
-                    .iter()
-                    .any(|(attribute, _)| attribute.starts_with("on"))
+                || tag.attributes.iter().any(|(attribute, value)| {
+                    attribute.starts_with("on")
+                        || (url_attribute(attribute) && value.is_some_and(script_url))
+                })
         })
+}
+
+/// Whether the attribute `name` (any spelling, any namespace) takes a URL a `javascript:` one
+/// runs from: a link's, a form's, a frame's or an object's.
+pub fn url_attribute(name: &str) -> bool {
+    ["href", "src", "action", "formaction", "data"]
+        .iter()
+        .any(|url| url.eq_ignore_ascii_case(local_name(name)))
+}
+
+/// Whether `value` may be a `javascript:` URL (review 10 B4: a link's or a form's code, run
+/// when followed, as an inline handler's): as the URL parser reads it, its leading spaces and
+/// C0 controls dropped, tabs and newlines removed, the scheme in any case; or a character
+/// reference (`&`) before the scheme could end, which may spell it.
+pub fn script_url(value: &str) -> bool {
+    let mut scheme = String::new();
+    for c in value
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+    {
+        match c {
+            '&' => return true,
+            ':' => return scheme.eq_ignore_ascii_case("javascript"),
+            c if c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') => scheme.push(c),
+            _ => return false,
+        }
+        if scheme.len() > "javascript".len() {
+            return false;
+        }
+    }
+    false
 }
 
 /// The module specifiers `text` imports, re-exports or requires (`from "x"`, `import "x"`,
@@ -2547,6 +2601,71 @@ mod tests {
             ("export const App = () => <div hidden />;", 0),
         ] {
             assert_eq!(marks(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn script_urls() {
+        for url in [
+            "javascript:x()",
+            "JavaScript:x()",
+            " \u{1}javascript:x()",
+            "java\tscript:x()",
+            "java\nscript:x()",
+            "&#106;avascript:x()",
+            "javascript&colon;x()",
+        ] {
+            assert!(script_url(url), "{url:?}");
+        }
+        for url in [
+            "",
+            "/a?b=1&c=2",
+            "https://x.test/?a&b",
+            "#top",
+            "mailto:a@b.test",
+            "javascripts:x()",
+            "x javascript:x()",
+            "./javascript:x()",
+        ] {
+            assert!(!script_url(url), "{url:?}");
+        }
+        let all = |_: &str| true;
+        assert_eq!(
+            page_marks("<a href=\" JAVASCRIPT:document.title='x'\">x</a>", &all).0,
+            flags::SPELLCHECK | flags::HIDES | flags::DOM
+        );
+        assert_eq!(page_marks("<a href=\"/docs?a=1&b=2\">x</a>", &all).0, 0);
+        assert_eq!(page_marks("<a title=\"javascript:x\">x</a>", &all).0, 0);
+        assert!(markup_runs_code("<a href='javascript:x()'>x</a>"));
+        for (source, dom) in [
+            (
+                "export const A = () => <a href=\"javascript:x()\">x</a>;",
+                true,
+            ),
+            (
+                "export const A = () => <a href={\"javascript:x()\"}>x</a>;",
+                true,
+            ),
+            (
+                "export const A = () => <button formaction={`javascript:x()`} />;",
+                true,
+            ),
+            (
+                "export const A = () => <a {...{ href: \"javascript:x()\" }}>x</a>;",
+                true,
+            ),
+            (
+                "export const A = () => <svg><a xlink:href=\"javascript:x()\" /></svg>;",
+                true,
+            ),
+            ("export const A = () => <a href=\"/docs\">x</a>;", false),
+            (
+                "export const A = () => <a title=\"javascript:x()\">x</a>;",
+                false,
+            ),
+        ] {
+            let flags = scan_module(source, SourceType::jsx()).flags;
+            assert_eq!(flags & flags::DOM != 0, dom, "{source}");
         }
     }
 

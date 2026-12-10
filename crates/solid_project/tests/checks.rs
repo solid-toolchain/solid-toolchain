@@ -1185,11 +1185,6 @@ fn functions_written_as_attributes() {
             "const go = () => {};\nlet el = <input value={go} VALUE=\"configured\" />;",
             "go",
         ),
-        // A `prop:` write before the attribute's.
-        (
-            "const go = () => {};\nlet el = <div prop:title=\"configured\" title={go} />;",
-            "go",
-        ),
         // A `const` object's keys, known, none of them `data-x` (`onfoo: 0`: a string there
         // is inline handler code, which may reach any element: review 8).
         (
@@ -1213,6 +1208,9 @@ fn functions_written_as_attributes() {
         "const go = () => {};\nlet el = <my-el title={go} />;",
         "const go = () => {};\nlet el = <div is=\"my-el\" title={go} />;",
         "const go = () => {};\nlet el = <div prop:title={go} />;",
+        // A `prop:` write before the attribute's: hydrated (`hydratable` not known `false`),
+        // the property applies and the attribute's write is skipped (review 10 B2).
+        "const go = () => {};\nlet el = <div prop:title=\"configured\" title={go} />;",
         "let el = <div class={() => \"a\"} style={() => ({})} />;",
         "let el = <div title={props.f} />;",
         "let el = <div title={make()} />;",

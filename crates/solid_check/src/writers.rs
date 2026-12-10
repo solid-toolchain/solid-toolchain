@@ -582,26 +582,59 @@ pub struct Writers<'e, 'a> {
     /// The last forced property not proven to reflect a named attribute ([`prop_reflects`])
     /// that may write any attribute ([`prop_may_write`]: content, a non-HTML element's).
     unknown_attribute: Option<Key>,
-    /// Per attribute name (folded), the last forced property not proven to reflect it that
+    /// Per attribute name (ASCII-lowercased: any spelling may be the attribute, review 10 B1),
+    /// the last forced property not proven to reflect it that
     /// may write it ([`prop_may_write`]): no proof, never a replacement (review 7 B1).
     maybe: FxHashMap<String, Key>,
-    /// On an element whose namespace is not proven ([`Space::Unknown`]), per lowercased
-    /// attribute name, its spellings and their last writers: another spelling may be the same
-    /// attribute (HTML) or not (foreign), so it is a writer the model cannot name.
-    spellings: FxHashMap<String, Vec<(String, Key)>>,
+    /// On an element whose namespace is not proven ([`Space::Unknown`]) or whose printed
+    /// markup may stand ([`Markup::printed`]), per lowercased attribute name, its spellings
+    /// (a reflecting `prop:` as its own, `prop:name`) and their last writers: another spelling
+    /// may be the same attribute or not, so it is a writer the model cannot name. Each with
+    /// its last writer in the compiler's order and its first place in the source (the server
+    /// prints in source order).
+    spellings: FxHashMap<String, Vec<(String, Key, At)>>,
     tag: String,
     space: Space,
-    /// The server may print the element's markup (the build's `render.generate` not known
-    /// `"dom"`; review 9 B1): Solid's server compile drops a `prop:` write and prints each
-    /// spelling of a name as its own attribute, of which the HTML parser keeps the first. So
-    /// neither a forced property nor another spelling is a proof either way there.
-    server_markup: bool,
+    /// Which builds the config allows ([`Markup`]).
+    markup: Markup,
     /// What code outside the element may write after it is rendered (a `ref`, a query, ...).
     outside: &'e crate::Outside,
 }
 
 /// A writer's order: dynamic after the template's statics, then its place.
 type Key = (bool, At);
+
+/// Which builds the config allows for an element's markup (review 10): a client-only build
+/// (every writer applied in the compiler's order), a server's (Solid's server compile drops a
+/// `prop:` write and prints each spelling of a name as its own attribute, of which the HTML
+/// parser keeps the first) and a server's hydrated (`@solidjs/web` 2.0.4 skips `setAttribute`
+/// while hydrating, so the printed attribute stays, but applies a `prop:` write). A proof
+/// holds only where it holds in every build allowed; unknown allows every build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Markup {
+    /// A server may print the markup: `render.generate` not known `"dom"`.
+    pub server: bool,
+    /// Printed markup may stand: a server's, or one the client hydrates (`render.hydratable`
+    /// not known `false`).
+    pub printed: bool,
+}
+
+impl Markup {
+    /// The builds `render` allows.
+    pub fn of(render: &solid_semantic::host::RenderConfig) -> Markup {
+        let server = render.generate.known() != Some(&solid_semantic::host::OutputMode::Dom);
+        Markup {
+            server,
+            printed: server || render.hydratable.known() != Some(&false),
+        }
+    }
+
+    /// A client-only build: every writer applied in the compiler's order.
+    pub const CLIENT: Markup = Markup {
+        server: false,
+        printed: false,
+    };
+}
 
 impl<'e, 'a> Writers<'e, 'a> {
     /// The writers of a native element `tag` with `items`, in the compiler's order (the
@@ -617,7 +650,7 @@ impl<'e, 'a> Writers<'e, 'a> {
         items: &'e [JSXAttributeItem<'a>],
         tag: &str,
         space: Space,
-        server_markup: bool,
+        markup: Markup,
         scoping: &Scoping,
         consts: &ConstObjects,
         outside: &'e crate::Outside,
@@ -635,7 +668,7 @@ impl<'e, 'a> Writers<'e, 'a> {
             spread,
             tag: tag.to_owned(),
             space,
-            server_markup,
+            markup,
             outside,
         };
         let mut halted = false;
@@ -723,14 +756,14 @@ impl<'e, 'a> Writers<'e, 'a> {
             }
             // The server's markup keeps the attribute the property would have replaced: a
             // writer of it, never a proof (review 9 B1).
-            if self.server_markup {
+            if self.markup.server {
                 let names = prop_reflects(&self.tag, self.space, property)
                     .map(|name| vec![name])
                     .or_else(|| prop_may_write(&self.tag, self.space, property));
                 match names {
                     Some(names) => {
                         for name in names {
-                            let entry = self.maybe.entry(self.folded(&name)).or_insert(key);
+                            let entry = self.maybe.entry(name.to_ascii_lowercase()).or_insert(key);
                             if key > *entry {
                                 *entry = key;
                             }
@@ -748,7 +781,7 @@ impl<'e, 'a> Writers<'e, 'a> {
                 match prop_may_write(&self.tag, self.space, property) {
                     Some(names) => {
                         for name in names {
-                            let entry = self.maybe.entry(self.folded(&name)).or_insert(key);
+                            let entry = self.maybe.entry(name.to_ascii_lowercase()).or_insert(key);
                             if key > *entry {
                                 *entry = key;
                             }
@@ -762,6 +795,11 @@ impl<'e, 'a> Writers<'e, 'a> {
                 }
                 return;
             };
+            // Hydrated, the property applies whatever its order, and the attribute it
+            // reflects may be printed in another spelling: a writer of every spelling.
+            if self.markup.printed {
+                self.spell(&format!("prop:{property}"), &attribute, key);
+            }
             (&mut self.attributes, attribute)
         } else {
             match binding(name) {
@@ -770,13 +808,8 @@ impl<'e, 'a> Writers<'e, 'a> {
                     (&mut self.listeners, slot)
                 }
                 Binding::Attribute => {
-                    if self.space == Space::Unknown || self.server_markup {
-                        let spellings =
-                            self.spellings.entry(name.to_ascii_lowercase()).or_default();
-                        match spellings.iter_mut().find(|(spelling, _)| spelling == name) {
-                            Some((_, last)) => *last = (*last).max(key),
-                            None => spellings.push((name.to_owned(), key)),
-                        }
+                    if self.space == Space::Unknown || self.markup.printed {
+                        self.spell(name, name, key);
                     }
                     let name = self.folded(name);
                     (&mut self.attributes, name)
@@ -786,6 +819,18 @@ impl<'e, 'a> Writers<'e, 'a> {
         let entry = table.entry(name).or_insert((key, written));
         if key > entry.0 {
             *entry = (key, written);
+        }
+    }
+
+    /// Records `spelling`'s writer at `key` of the attribute `name` (any spelling).
+    fn spell(&mut self, spelling: &str, name: &str, key: Key) {
+        let spellings = self.spellings.entry(name.to_ascii_lowercase()).or_default();
+        match spellings.iter_mut().find(|(known, _, _)| known == spelling) {
+            Some((_, last, first)) => {
+                *last = (*last).max(key);
+                *first = (*first).min(key.1);
+            }
+            None => spellings.push((spelling.to_owned(), key, key.1)),
         }
     }
 
@@ -806,10 +851,11 @@ impl<'e, 'a> Writers<'e, 'a> {
     }
 
     /// An HTML element's attribute name, ASCII-lowercased: the same attribute in every
-    /// spelling. Not where the server may print the markup: there each spelling is its own
-    /// attribute until the parser keeps the first (review 9 B1).
+    /// spelling. Not where printed markup may stand: there each spelling is its own attribute
+    /// until the parser keeps the first, and hydration does not write it (review 9 B1, review
+    /// 10 B3).
     fn folded(&self, name: &str) -> String {
-        if self.space == Space::Html && !self.server_markup {
+        if self.space == Space::Html && !self.markup.printed {
             name.to_ascii_lowercase()
         } else {
             name.to_owned()
@@ -836,29 +882,39 @@ impl<'e, 'a> Writers<'e, 'a> {
             Sink::Attribute(name) => self
                 .unknown
                 .max(self.unknown_attribute)
-                .max(self.maybe.get(&self.folded(name)).copied()),
+                .max(self.maybe.get(&name.to_ascii_lowercase()).copied()),
             Sink::Listener(_) => self.unknown,
         };
         // Another spelling on an element whose namespace is not proven: the same attribute or
         // another, written where it stands (no code of its own, so never after it is placed).
-        let spelling = match sink {
-            Sink::Attribute(name) => {
-                self.spellings
-                    .get(&name.to_ascii_lowercase())
-                    .and_then(|spellings| {
-                        spellings
-                            .iter()
-                            .filter(|(spelling, _)| spelling != name)
-                            .map(|(_, key)| *key)
-                            .max()
-                    })
-            }
-            Sink::Listener(_) => None,
+        let others: &[(String, Key, At)] = match sink {
+            Sink::Attribute(name) => self
+                .spellings
+                .get(&name.to_ascii_lowercase())
+                .map_or(&[], Vec::as_slice),
+            Sink::Listener(_) => &[],
+        };
+        let others = || {
+            others.iter().filter(move |(spelling, _, _)| match sink {
+                Sink::Attribute(name) => spelling != name,
+                Sink::Listener(_) => false,
+            })
         };
         let after =
             |key: Option<Key>| key.is_some_and(|key| best.is_none_or(|(best, _)| key > *best));
+        // Another spelling after it in the compiler's order (the client's last, where the
+        // element may be HTML: a foreign one keeps the case). Where printed markup may stand,
+        // also one before it in the source (the tokenizer folds every name and the parser
+        // keeps the first) and a `prop:` anywhere (hydration applies it whatever its order;
+        // review 10 B2).
+        let spelling_unknown = (self.space != Space::Foreign
+            && after(others().map(|(_, key, _)| *key).max()))
+            || (self.markup.printed
+                && others().any(|(spelling, _, first)| {
+                    spelling.starts_with("prop:") || best.is_none_or(|((_, at), _)| first < at)
+                }));
         Last {
-            unknown_after: outside || after(unknown) || after(spelling),
+            unknown_after: outside || after(unknown) || spelling_unknown,
             unknown_any: unknown.is_some(),
             known: best.map(|((_, at), written)| (*at, *written)),
         }

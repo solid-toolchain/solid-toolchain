@@ -703,16 +703,25 @@ fn no_fix_when_two_renames_meet() {
             );
         }
     }
-    // One attribute in two spellings: the later is what the element keeps (review-a B3), and
-    // its rename meets the earlier one's name in another case: reported once, no fix.
+    // One attribute in two spellings: in a client-only build the later is what the element
+    // keeps (review-a B3), and its rename meets the earlier one's name in another case:
+    // reported once, no fix. Where a server's markup may be hydrated (`check`'s unknown
+    // `hydratable`), each spelling is printed and the parser keeps the first: both reported
+    // (review 10 B3).
     for source in [
         "const a = <div onclick={() => a()} oncLick={() => b()} />;",
         "const a = <div {...{ onclick: () => a(), oncLick: () => b() }} />;",
     ] {
         let source = unchecked(source);
-        let diagnostics = check(RULE, &source);
+        let diagnostics = check_spa(RULE, &source);
         assert_eq!(diagnostics.len(), 1, "{source}");
         assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 2, "{source}");
+        assert!(
+            diagnostics.iter().all(|found| found.suggestions.is_empty()),
+            "{source}"
+        );
     }
     // The target in another spelling: `onCLICK` is a listener for `click` too.
     for source in [

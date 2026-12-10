@@ -5631,10 +5631,16 @@ fn review_7_probes() {
 /// controls, each a new report the fixes keep. The `r9-…` probes are review 9's: where a server
 /// may print the markup (`render.generate` not known `"dom"`), a `prop:` write or another
 /// spelling of the name is no proof of replacement (the server drops one and prints the other
-/// beside it), so base's report stands.
+/// beside it), so base's report stands. The `r10-…` probes are review 10's, each run in a
+/// client-only build, a server's and a server's hydrated (`@solidjs/web` 2.0.4 skips
+/// `setAttribute` while hydrating but applies a `prop:`): `generate: "dom"` with `hydratable`
+/// not known `false` keeps base's report for another spelling (B3); a `prop:` or another
+/// spelling in any case, before or after, keeps a new report out where a server may print the
+/// markup (B1, B2); a `javascript:` URL in JSX, a spread or the page is code that may write any
+/// attribute (B4).
 #[test]
 fn review_8_probes() {
-    const NOT_BASE: [&str; 20] = [
+    const NOT_BASE: [&str; 25] = [
         "a3n-event-null-spread",
         "d1-nesting-input",
         "d2c-adds-control",
@@ -5657,9 +5663,17 @@ fn review_8_probes() {
         "r9-dup-ssr",
         "r9-ev-ssr-3",
         "r9-s4-dom-only-prop",
+        // Review 10: a `prop:` applies while hydrating; a same-key merge decides on the server;
+        // the new report where nothing else writes the name, and in a client-only build where
+        // the later-placed spelling is what the element keeps.
+        "r10-h2-domhyd-prop",
+        "r10-s5-ssr-case-c5",
+        "r10-s6-ssr-null-same",
+        "r10-t1c-upper-fn-alone",
+        "r10-t2d-earlier-spelling-dom",
     ];
     // New reports the fixes keep: the gates are not vacuous.
-    const CONTROLS: [&str; 7] = [
+    const CONTROLS: [&str; 9] = [
         "d1-nesting-input",
         "d2c-adds-control",
         "lead-accessor-control",
@@ -5667,6 +5681,8 @@ fn review_8_probes() {
         "lead-event-control",
         "lead-nesting-input-duplicates",
         "lead-nesting-input-visible",
+        "r10-t1c-upper-fn-alone",
+        "r10-t2d-earlier-spelling-dom",
     ];
     let probes: serde_json::Value = serde_json::from_str(include_str!("review8.json")).unwrap();
     let rules = [
